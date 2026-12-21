@@ -129,6 +129,30 @@ impl AppWorkspaceView {
                 let drop_pos = window.mouse_position();
                 view.handle_external_paths_drop(paths.paths(), drop_pos, window, cx);
             }))
+            .on_drop::<crate::launcher::EditionFieldDragPayload>(cx.listener(
+                |view, payload: &crate::launcher::EditionFieldDragPayload, window, cx| {
+                    let drop_pos = window.mouse_position();
+                    if let Some((page_idx, page_pt)) = view.project_drop_point_to_page(drop_pos, cx)
+                    {
+                        let _ = crate::ui::canvas_interaction::hit_test_and_select_at_page_point(
+                            &mut view.state.session,
+                            page_idx,
+                            page_pt,
+                            false,
+                        );
+                    }
+                    let _ = view.state.session.execute_command(
+                        rocx_commands::CommandRequest::new(
+                            rocx_contracts::CommandId::new("edit.insertText").unwrap(),
+                            serde_json::json!({ "text": payload.insert_text }),
+                        ),
+                    );
+                    view.state.sync_chrome_from_session();
+                    view.canvas_view
+                        .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
+                    cx.notify();
+                },
+            ))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, _window, cx| {

@@ -658,6 +658,24 @@ pub(super) fn sync_input_to_dialog_state(
             h.document_properties.custom_new_value = val;
             h.document_properties.validation_error = None;
         }
+        "docprops.edition.0" => {
+            if let Some(f) = h.document_properties.edition_extra_fields.get_mut(0) {
+                f.value = val;
+                h.document_properties.validation_error = None;
+            }
+        }
+        "docprops.edition.1" => {
+            if let Some(f) = h.document_properties.edition_extra_fields.get_mut(1) {
+                f.value = val;
+                h.document_properties.validation_error = None;
+            }
+        }
+        "docprops.edition.2" => {
+            if let Some(f) = h.document_properties.edition_extra_fields.get_mut(2) {
+                f.value = val;
+                h.document_properties.validation_error = None;
+            }
+        }
         "batch_export.dir" => {
             h.batch_export.output_dir = val;
             h.batch_export.validation_error = None;

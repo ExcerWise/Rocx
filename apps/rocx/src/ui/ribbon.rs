@@ -516,6 +516,7 @@ pub struct SidePaneProps<'a> {
     pub version_pane: &'a VersionHistoryPaneProps<'a>,
     pub image_pane: &'a ImagePaneProps<'a>,
     pub table_pane: &'a TablePaneProps<'a>,
+    pub edition_side_pane: &'a crate::ui::edition_side_pane::EditionSidePaneProps<'a>,
     pub on_slot: SlotDispatcher,
     pub on_pane_command: PaneCommandDispatcher,
     pub on_select_styles_filter: StylesFilterCallback,
@@ -571,7 +572,8 @@ impl SidePaneLogicalDividerEdge {
             | ActivePanel::Reviewing
             | ActivePanel::VersionHistory
             | ActivePanel::ImageSettings
-            | ActivePanel::TableSettings => Some(Self::Start),
+            | ActivePanel::TableSettings
+            | ActivePanel::EditionSidePanel => Some(Self::Start),
         }
     }
 

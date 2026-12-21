@@ -121,9 +121,22 @@ pub(crate) fn convert_action_descriptor(
 
 fn convert_action_field(field: EditionActionField) -> AndroidEditionActionField {
     let (kind, options) = match field.kind {
-        EditionFieldKind::Text => ("text", Vec::new()),
+        EditionFieldKind::Text
+        | EditionFieldKind::FilePath { .. }
+        | EditionFieldKind::DirectoryPath
+        | EditionFieldKind::TextWithAction { .. } => ("text", Vec::new()),
         EditionFieldKind::Secret => ("secret", Vec::new()),
         EditionFieldKind::Checkbox => ("checkbox", Vec::new()),
+        EditionFieldKind::Radio { options } => (
+            "select",
+            options
+                .into_iter()
+                .map(|opt| AndroidEditionSelectOption {
+                    value: opt.value,
+                    label: opt.label,
+                })
+                .collect(),
+        ),
         EditionFieldKind::Select { options } => (
             "select",
             options

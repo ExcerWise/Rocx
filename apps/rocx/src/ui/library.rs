@@ -55,13 +55,59 @@ impl AppWorkspaceView {
         self.open_dialog_for_kind(ActiveDialog::ConvertToMasterPrompt, window, cx);
     }
 
-    /// Opens an interactive modal dialog for the edition action matching `action_id`.
+    /// Opens an interactive modal dialog or side panel for the edition action matching `action_id`.
     pub(crate) fn open_edition_action(
         &mut self,
         action_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(file_action) = self
+            .state
+            .edition_hooks
+            .file_menu_actions(&self.state.session)
+            .into_iter()
+            .find(|a| a.id == action_id)
+        {
+            let ctx = crate::launcher::EditionActionContext {
+                session: &mut self.state.session,
+                profile: &self.state.profile,
+                values: &std::collections::BTreeMap::new(),
+            };
+            match self
+                .state
+                .edition_hooks
+                .execute_ui_action(&file_action.id, ctx)
+            {
+                Ok(out) => {
+                    if !out.status_message.is_empty() {
+                        self.state.chrome.last_status_banner = Some(out.status_message);
+                    }
+                    self.state.sync_chrome_from_session();
+                    if self
+                        .state
+                        .edition_hooks
+                        .action_opens_side_panel(&self.state.session, action_id)
+                    {
+                        self.open_edition_side_panel(window, cx);
+                        return;
+                    }
+                }
+                Err(err) => {
+                    self.state.chrome.last_status_banner = Some(err);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if self
+            .state
+            .edition_hooks
+            .action_opens_side_panel(&self.state.session, action_id)
+        {
+            self.open_edition_side_panel(window, cx);
+            return;
+        }
         let Some(mut descriptor) = self
             .state
             .edition_hooks
@@ -152,12 +198,79 @@ impl AppWorkspaceView {
         cx.notify();
     }
 
+    /// Executes an inline field action button inside an open side-panel prompt without closing it.
+    pub(crate) fn execute_edition_field_action(
+        &mut self,
+        callback_cmd_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((panel_id, _)) = self.pending_edition_panel_callback.clone() else {
+            return;
+        };
+        let values = self.dialog_host.edition_action.values.clone();
+        let outcome = {
+            let ctx = crate::launcher::EditionActionContext {
+                session: &mut self.state.session,
+                profile: &self.state.profile,
+                values: &values,
+            };
+            self.state
+                .edition_hooks
+                .execute_side_panel_command(&panel_id, callback_cmd_id, ctx)
+        };
+        match outcome {
+            Ok(out) => {
+                self.dialog_host.edition_action.validation_error = None;
+                self.dialog_host.edition_action.result_message =
+                    out.status_message.or_else(|| Some("OK".to_owned()));
+            }
+            Err(err) => {
+                self.dialog_host.edition_action.result_message = None;
+                self.dialog_host.edition_action.validation_error = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
     /// Executes the active [`ActiveDialog::EditionAction`] form against [`EditionHooks`].
     pub(crate) fn execute_active_edition_action(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some((panel_id, callback_cmd_id)) = self.pending_edition_panel_callback.clone() {
+            let values = self.dialog_host.edition_action.values.clone();
+            let outcome = {
+                let ctx = crate::launcher::EditionActionContext {
+                    session: &mut self.state.session,
+                    profile: &self.state.profile,
+                    values: &values,
+                };
+                self.state
+                    .edition_hooks
+                    .execute_side_panel_command(&panel_id, &callback_cmd_id, ctx)
+            };
+            match outcome {
+                Ok(out) => {
+                    self.pending_edition_panel_callback = None;
+                    self.state.chrome.active_dialog = ActiveDialog::None;
+                    if let Some(msg) = out.status_message {
+                        self.state.chrome.last_status_banner = Some(msg);
+                    }
+                    if let Some(effect) = out.effect {
+                        self.apply_edition_side_panel_effect(&panel_id, effect, window, cx);
+                    }
+                    self.state.sync_chrome_from_session();
+                    self.canvas_view
+                        .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
+                }
+                Err(err) => {
+                    self.dialog_host.edition_action.validation_error = Some(err);
+                }
+            }
+            cx.notify();
+            return;
+        }
         let mut dialog_state = self.dialog_host.edition_action.clone();
         let res = crate::ui::dialogs::edition_action_dialog::execute_edition_action_state(
             &mut self.state,

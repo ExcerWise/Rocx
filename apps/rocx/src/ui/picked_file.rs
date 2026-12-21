@@ -809,4 +809,188 @@ impl AppWorkspaceView {
                 &errors,
             ));
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_native_edition_path_dialog(
+        &mut self,
+        panel_id: String,
+        callback_cmd_id: String,
+        title: String,
+        filters: Vec<(String, Vec<String>)>,
+        save_mode: bool,
+        directory_only: bool,
+        default_filename: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.async_file_dialog_active {
+            return;
+        }
+        self.async_file_dialog_active = true;
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title(&title)
+            .set_parent(window);
+        if let Some(dir) = self
+            .state
+            .session
+            .lifecycle()
+            .source_path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|p| p.is_dir())
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        if !directory_only {
+            for (label, exts) in &filters {
+                let refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+                dialog = dialog.add_filter(label, &refs);
+            }
+            if save_mode && let Some(name) = default_filename.as_deref() {
+                dialog = dialog.set_file_name(name);
+            }
+        }
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let picked = if directory_only {
+                dialog.pick_folder().await
+            } else if save_mode {
+                dialog.save_file().await
+            } else {
+                dialog.pick_file().await
+            };
+            let chosen = picked.map(|h| {
+                let path = h.path().to_path_buf();
+                if directory_only
+                    && let Some(fname) = default_filename.as_deref()
+                    && !fname.is_empty()
+                {
+                    path.join(fname)
+                } else {
+                    path
+                }
+            });
+            cx.update(|app| {
+                let _ = weak.update(app, |view, cx| {
+                    view.async_file_dialog_active = false;
+                    if let Some(path) = chosen {
+                        let mut values = std::collections::BTreeMap::new();
+                        values.insert("value".to_owned(), path.to_string_lossy().into_owned());
+                        let outcome = {
+                            let ctx = crate::launcher::EditionActionContext {
+                                session: &mut view.state.session,
+                                profile: &view.state.profile,
+                                values: &values,
+                            };
+                            view.state.edition_hooks.execute_side_panel_command(
+                                &panel_id,
+                                &callback_cmd_id,
+                                ctx,
+                            )
+                        };
+                        match outcome {
+                            Ok(out) => {
+                                if let Some(msg) = out.status_message {
+                                    view.state.chrome.last_status_banner = Some(msg);
+                                }
+                                view.state.sync_chrome_from_session();
+                            }
+                            Err(err) => {
+                                view.state.chrome.last_status_banner = Some(err);
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_native_edition_field_path_dialog(
+        &mut self,
+        field_id: String,
+        input_key: &'static str,
+        filters: Vec<(String, Vec<String>)>,
+        save_mode: bool,
+        directory_only: bool,
+        default_filename: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.async_file_dialog_active {
+            return;
+        }
+        self.async_file_dialog_active = true;
+        let mut dialog = rfd::AsyncFileDialog::new().set_parent(window);
+        if let Some(dir) = self
+            .state
+            .session
+            .lifecycle()
+            .source_path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|p| p.is_dir())
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        if !directory_only {
+            for (label, exts) in &filters {
+                let refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+                dialog = dialog.add_filter(label, &refs);
+            }
+            if save_mode && let Some(name) = default_filename.as_deref() {
+                dialog = dialog.set_file_name(name);
+            }
+        }
+        let win_handle = window.window_handle();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let picked = if directory_only {
+                dialog.pick_folder().await
+            } else if save_mode {
+                dialog.save_file().await
+            } else {
+                dialog.pick_file().await
+            };
+            let chosen = picked.map(|h| {
+                let path = h.path().to_path_buf();
+                if directory_only
+                    && let Some(fname) = default_filename.as_deref()
+                    && !fname.is_empty()
+                {
+                    path.join(fname)
+                } else {
+                    path
+                }
+            });
+            cx.update(|app| {
+                let mut input_update = None;
+                let _ = weak.update(app, |view, cx| {
+                    view.async_file_dialog_active = false;
+                    if let Some(path) = chosen {
+                        let value = path.to_string_lossy().into_owned();
+                        view.dialog_host
+                            .edition_action
+                            .set_value(&field_id, value.clone());
+                        if let Some(input) = view.dialog_host.inputs.get(input_key).cloned() {
+                            let target_win = view
+                                .dialog_host
+                                .dialog_window_handle
+                                .unwrap_or(win_handle);
+                            input_update = Some((target_win, input, value));
+                        }
+                    }
+                    cx.notify();
+                });
+                if let Some((target_win, input, value)) = input_update {
+                    let _ = target_win.update(app, |_, w, cx| {
+                        input.update(cx, |inp, cx| inp.set_value(value, w, cx));
+                    });
+                }
+            });
+        })
+        .detach();
+    }
 }

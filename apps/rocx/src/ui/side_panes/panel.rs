@@ -53,7 +53,8 @@ pub const fn default_dock_for_panel(panel: ActivePanel) -> PaneDockSide {
         | ActivePanel::Reviewing
         | ActivePanel::VersionHistory
         | ActivePanel::ImageSettings
-        | ActivePanel::TableSettings => PaneDockSide::Right,
+        | ActivePanel::TableSettings
+        | ActivePanel::EditionSidePanel => PaneDockSide::Right,
     }
 }
 
@@ -712,6 +713,9 @@ pub(super) fn render_panel_body(
         }
         ActivePanel::ImageSettings => Some(render_image_settings_pane_body(props.image_pane, cx)),
         ActivePanel::TableSettings => Some(render_table_settings_pane_body(props.table_pane, cx)),
+        ActivePanel::EditionSidePanel => Some(
+            crate::ui::edition_side_pane::render_edition_side_pane_body(props.edition_side_pane, cx),
+        ),
     }
 }
 
@@ -728,12 +732,21 @@ pub fn panel_title(panel: ActivePanel, cat: &Catalog) -> String {
         ActivePanel::VersionHistory => cat.translate("versionHistory.title"),
         ActivePanel::ImageSettings => cat.translate("imageSidebar.title"),
         ActivePanel::TableSettings => cat.translate("tableSidebar.title"),
+        ActivePanel::EditionSidePanel => "Smart Document".to_owned(),
     }
 }
 
 pub(super) fn render_slot_header(ctx: &SlotHeaderContext<'_>, cx: &App) -> AnyElement {
     let tokens = ctx.pane_props.tokens;
-    let title = panel_title(ctx.panel, ctx.cat);
+    let title = if ctx.panel == ActivePanel::EditionSidePanel {
+        ctx.pane_props
+            .edition_side_pane
+            .descriptor
+            .map(|d| d.title.clone())
+            .unwrap_or_else(|| panel_title(ctx.panel, ctx.cat))
+    } else {
+        panel_title(ctx.panel, ctx.cat)
+    };
     let close_tip = if ctx.panel == ActivePanel::Navigation {
         ctx.cat.translate("navigation.closeTitle")
     } else {

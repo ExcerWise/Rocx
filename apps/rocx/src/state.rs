@@ -62,6 +62,8 @@ pub enum ActivePanel {
     ImageSettings = 7,
     /// Contextual table settings pane when caret/selection is inside a table.
     TableSettings = 8,
+    /// Generic edition-supplied side panel (e.g., Smart Document Assembly).
+    EditionSidePanel = 9,
     /// No side panel open (also absorbs unknown/edition-specific variants from shared `settings.json`).
     #[default]
     #[serde(other)]

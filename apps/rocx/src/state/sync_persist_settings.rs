@@ -521,7 +521,7 @@ impl DocumentWindowState {
         self
     }
 
-    /// Builds the SDI window title reflecting display name, template badge, and dirty indicator.
+    /// Builds the SDI window title reflecting display name, template/edition badge, and dirty indicator.
     #[must_use]
     pub fn window_title(&self) -> String {
         let doc_name = self
@@ -531,14 +531,22 @@ impl DocumentWindowState {
             .as_deref()
             .unwrap_or("Untitled");
         let dirty_mark = if self.is_dirty() { "*" } else { "" };
+        let hint = self
+            .edition_hooks
+            .window_title_hint(&self.session)
+            .map(|h| format!(" [{h}]"))
+            .unwrap_or_default();
         if self.session.package().package_kind().is_template() {
             let badge = catalog(self.session.locale()).translate("desktop.templateBadge");
             format!(
-                "{doc_name}{dirty_mark} {badge} — {}",
+                "{doc_name}{dirty_mark}{hint} {badge} — {}",
                 self.edition_display_name
             )
         } else {
-            format!("{doc_name}{dirty_mark} — {}", self.edition_display_name)
+            format!(
+                "{doc_name}{dirty_mark}{hint} — {}",
+                self.edition_display_name
+            )
         }
     }
 

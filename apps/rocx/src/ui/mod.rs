@@ -23,6 +23,7 @@ pub mod splash;
 pub mod start_screen;
 pub mod status_bar;
 pub mod table_handles;
+pub mod edition_side_pane;
 pub mod table_pane;
 pub mod template_previews;
 pub mod theme;
@@ -508,6 +509,8 @@ pub struct AppWorkspaceView {
     startup_update_check_started: bool,
     control_poller_started: bool,
     async_file_dialog_active: bool,
+    pending_edition_panel_callback: Option<(String, String)>,
+    pending_docprops_external_path: Option<std::path::PathBuf>,
     zoom_slider: Entity<SliderState>,
     font_size_input: Option<Entity<InputState>>,
     mini_font_size_input: Option<Entity<InputState>>,

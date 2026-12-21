@@ -484,3 +484,144 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
     assert!(dialog.result_items.is_empty());
     assert!(dialog.selected_result_id.is_none());
 }
+
+#[test]
+fn file_and_directory_path_fields_bind_text_slots_and_window_title_hint() {
+    struct HintHooks;
+    impl EditionHooks for HintHooks {
+        fn window_title_hint(&self, _session: &EditorSession) -> Option<String> {
+            Some("Smart Assembly".to_owned())
+        }
+    }
+
+    let mut desc = sample_descriptor();
+    desc.fields = vec![
+        EditionActionField {
+            id: "tpl".to_owned(),
+            label: "Template".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::FilePath {
+                filters: vec![("Word Document".to_owned(), vec!["docx".to_owned()])],
+                save_mode: false,
+                default_filename: None,
+            },
+            default_value: String::new(),
+            required: true,
+        },
+        EditionActionField {
+            id: "out_dir".to_owned(),
+            label: "Output Folder".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::DirectoryPath,
+            default_value: String::new(),
+            required: false,
+        },
+    ];
+    let mut dialog = EditionActionDialogState::default();
+    dialog.open(desc);
+    assert_eq!(dialog.text_slot_bindings().len(), 2);
+    dialog.set_text_slot(0, "C:/docs/a.docx".to_owned());
+    dialog.set_text_slot(1, "C:/out/result.docx".to_owned());
+    assert_eq!(dialog.values.get("tpl").map(String::as_str), Some("C:/docs/a.docx"));
+    assert_eq!(
+        dialog.values.get("out_dir").map(String::as_str),
+        Some("C:/out/result.docx")
+    );
+
+    let session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    let profile = ProfilePaths::from_root(std::env::temp_dir().join("rocx-ea-hint"));
+    let state = DocumentWindowState::from_startup(
+        session,
+        profile,
+        DesktopSettings::default(),
+        rocx_store::TemplateUpdateOutcome::NoAttachedTemplate,
+        false,
+    )
+    .with_edition_hooks(Arc::new(HintHooks));
+    assert!(state.window_title().contains("[Smart Assembly]"));
+}
+
+#[test]
+fn radio_field_controls_visibility_validation_and_keeps_text_slots_stable() {
+    use super::is_field_visible_for_radios;
+    use crate::launcher::EditionRadioOption;
+
+    let mut desc = sample_descriptor();
+    desc.fields = vec![
+        EditionActionField {
+            id: "source_kind".to_owned(),
+            label: "Source".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::Radio {
+                options: vec![
+                    EditionRadioOption {
+                        value: "file".to_owned(),
+                        label: "File".to_owned(),
+                        visible_fields: vec!["data_file".to_owned()],
+                    },
+                    EditionRadioOption {
+                        value: "odbc".to_owned(),
+                        label: "Data Connection".to_owned(),
+                        visible_fields: vec!["odbc_conn".to_owned(), "odbc_query".to_owned()],
+                    },
+                ],
+            },
+            default_value: "file".to_owned(),
+            required: true,
+        },
+        EditionActionField {
+            id: "data_file".to_owned(),
+            label: "Datasource file".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::FilePath {
+                filters: Vec::new(),
+                save_mode: false,
+                default_filename: None,
+            },
+            default_value: String::new(),
+            required: true,
+        },
+        EditionActionField {
+            id: "odbc_conn".to_owned(),
+            label: "ODBC connection string".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::TextWithAction {
+                action_label: "Test connection".to_owned(),
+                callback_cmd_id: "test_odbc".to_owned(),
+            },
+            default_value: String::new(),
+            required: true,
+        },
+        EditionActionField {
+            id: "odbc_query".to_owned(),
+            label: "Query".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::Text,
+            default_value: String::new(),
+            required: true,
+        },
+    ];
+    let mut dialog = EditionActionDialogState::default();
+    dialog.open(desc);
+    let action = dialog.action.as_ref().unwrap();
+    assert!(is_field_visible_for_radios(action, &dialog.values, "data_file"));
+    assert!(!is_field_visible_for_radios(action, &dialog.values, "odbc_conn"));
+    assert!(!is_field_visible_for_radios(action, &dialog.values, "odbc_query"));
+    assert_eq!(dialog.text_slot_bindings().len(), 3);
+    assert_eq!(dialog.text_slot_bindings()[1].1, "odbc_conn");
+
+    // In "file" mode, empty hidden ODBC required fields do not fail validation.
+    dialog.set_value("data_file", "C:/data.json".to_owned());
+    assert!(dialog.validate().is_ok());
+
+    // Switching to "odbc" flips visibility and skips hidden `data_file` requirement.
+    dialog.set_value("source_kind", "odbc".to_owned());
+    dialog.set_value("data_file", String::new());
+    let action = dialog.action.as_ref().unwrap();
+    assert!(!is_field_visible_for_radios(action, &dialog.values, "data_file"));
+    assert!(is_field_visible_for_radios(action, &dialog.values, "odbc_conn"));
+    assert!(dialog.validate().is_err());
+    dialog.set_value("odbc_conn", "DSN=quotes".to_owned());
+    dialog.set_value("odbc_query", "SELECT a FROM t".to_owned());
+    assert!(dialog.validate().is_ok());
+}

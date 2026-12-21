@@ -190,8 +190,41 @@ pub(super) fn prepare_dialog_state_and_inputs(
         }
         ActiveDialog::DocumentProperties => {
             let cat = rocx_i18n::catalog(ws.state.session.locale());
-            let st =
-                shell_dialogs::DocumentPropertiesDialogState::from_session(&mut ws.state.session);
+            let mut st = if let Some(ext_path) = ws.pending_docprops_external_path.take() {
+                match shell_dialogs::DocumentPropertiesDialogState::from_external_docx(
+                    &ws.state.session,
+                    &ext_path,
+                ) {
+                    Ok(ext_st) => ext_st,
+                    Err(err) => {
+                        let mut fallback =
+                            shell_dialogs::DocumentPropertiesDialogState::from_session(
+                                &mut ws.state.session,
+                            );
+                        fallback.validation_error = Some(err);
+                        fallback
+                    }
+                }
+            } else {
+                shell_dialogs::DocumentPropertiesDialogState::from_session(&mut ws.state.session)
+            };
+            let ext_props = st
+                .external_target_path
+                .is_some()
+                .then_some(st.custom_properties.as_slice());
+            st.edition_extra_fields = ws
+                .state
+                .edition_hooks
+                .document_properties_extra_fields(&ws.state.session, ext_props);
+            for (idx, field) in st.edition_extra_fields.iter().enumerate() {
+                let key = match idx {
+                    0 => "docprops.edition.0",
+                    1 => "docprops.edition.1",
+                    2 => "docprops.edition.2",
+                    _ => continue,
+                };
+                sync_input_pair(ws, key, &field.value, &field.placeholder, window, cx);
+            }
             sync_input_pair(ws, "docprops.title", &st.title, "", window, cx);
             sync_input_pair(ws, "docprops.subject", &st.subject, "", window, cx);
             sync_input_pair(ws, "docprops.author", &st.author, "", window, cx);

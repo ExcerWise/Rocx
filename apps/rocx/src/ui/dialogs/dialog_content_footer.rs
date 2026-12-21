@@ -583,6 +583,9 @@ pub(super) fn cancel_pending_prompt_state_for_dialog(
     {
         ws.state.cancel_pending_export_loss();
     }
+    if closed_dialog == ActiveDialog::EditionAction {
+        ws.pending_edition_panel_callback = None;
+    }
     if closed_dialog == ActiveDialog::MergeDocuments {
         ws.dialog_host.merge_browse_target = None;
     }

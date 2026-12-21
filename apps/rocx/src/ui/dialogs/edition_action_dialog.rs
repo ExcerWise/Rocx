@@ -21,7 +21,7 @@ use rocx_i18n::Catalog;
 use crate::launcher::{
     EditionActionChrome, EditionActionCommand, EditionActionContext, EditionActionDescriptor,
     EditionActionOutcome, EditionActionResultItem, EditionFieldKind, EditionHooks,
-    EditionResultAction, EditionSelectOption,
+    EditionRadioOption, EditionResultAction, EditionSelectOption,
 };
 use crate::profile::ProfilePaths;
 use crate::state::DocumentWindowState;
@@ -31,7 +31,7 @@ use crate::ui::slot_widgets::lucide_15_icon;
 use super::{
     DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, error_banner, form_row, info_banner,
     input_control_full_width, mnemonics, option_pill, render_checkbox_line,
-    render_dropdown_menu_with_label, section_heading,
+    render_dropdown_menu_with_label, render_radio_selector, section_heading,
 };
 
 /// Default window width (in logical pixels) for [`crate::state::ActiveDialog::EditionAction`].
@@ -192,12 +192,18 @@ impl EditionActionDialogState {
     /// Updates the descriptor (e.g. dynamic selector options) without clearing output or valid inputs.
     pub fn refresh_descriptor(&mut self, descriptor: EditionActionDescriptor) {
         for field in &descriptor.fields {
-            if let EditionFieldKind::Select { options } = &field.kind
-                && self
+            let stale_choice = match &field.kind {
+                EditionFieldKind::Select { options } => self
                     .values
                     .get(&field.id)
-                    .is_some_and(|current| !options.iter().any(|opt| opt.value == *current))
-            {
+                    .is_some_and(|current| !options.iter().any(|opt| opt.value == *current)),
+                EditionFieldKind::Radio { options } => self
+                    .values
+                    .get(&field.id)
+                    .is_some_and(|current| !options.iter().any(|opt| opt.value == *current)),
+                _ => false,
+            };
+            if stale_choice {
                 self.values
                     .insert(field.id.clone(), field.default_value.clone());
             } else {
@@ -215,7 +221,18 @@ impl EditionActionDialogState {
         self.validation_error = None;
     }
 
-    /// Updates the `slot_idx`-th text/secret field (matching [`EDITION_ACTION_INPUT_KEYS`]).
+    fn is_text_like(kind: &EditionFieldKind) -> bool {
+        matches!(
+            kind,
+            EditionFieldKind::Text
+                | EditionFieldKind::Secret
+                | EditionFieldKind::FilePath { .. }
+                | EditionFieldKind::DirectoryPath
+                | EditionFieldKind::TextWithAction { .. }
+        )
+    }
+
+    /// Updates the `slot_idx`-th text/secret/path field (matching [`EDITION_ACTION_INPUT_KEYS`]).
     pub fn set_text_slot(&mut self, slot_idx: usize, value: String) {
         let Some(action) = self.action.as_ref() else {
             return;
@@ -223,7 +240,7 @@ impl EditionActionDialogState {
         let target_id = action
             .fields
             .iter()
-            .filter(|f| matches!(f.kind, EditionFieldKind::Text | EditionFieldKind::Secret))
+            .filter(|f| Self::is_text_like(&f.kind))
             .nth(slot_idx)
             .map(|f| f.id.clone());
         if let Some(field_id) = target_id {
@@ -231,7 +248,7 @@ impl EditionActionDialogState {
         }
     }
 
-    /// Returns the ordered `(slot_key, field_id, value, placeholder)` bindings for text/secret fields.
+    /// Returns the ordered `(slot_key, field_id, value, placeholder)` bindings for text/secret/path fields.
     #[must_use]
     pub fn text_slot_bindings(&self) -> Vec<(&'static str, &str, &str, &str)> {
         let Some(action) = self.action.as_ref() else {
@@ -240,7 +257,7 @@ impl EditionActionDialogState {
         action
             .fields
             .iter()
-            .filter(|f| matches!(f.kind, EditionFieldKind::Text | EditionFieldKind::Secret))
+            .filter(|f| Self::is_text_like(&f.kind))
             .zip(EDITION_ACTION_INPUT_KEYS.iter().copied())
             .map(|(field, key)| {
                 let value = self
@@ -260,6 +277,7 @@ impl EditionActionDialogState {
             .ok_or_else(|| "no active edition action".to_owned())?;
         for field in &action.fields {
             if field.required
+                && is_field_visible_for_radios(action, &self.values, &field.id)
                 && self
                     .values
                     .get(&field.id)
@@ -436,6 +454,38 @@ fn active_operation_value<'a>(
         .as_ref()
         .and_then(|a| a.fields.iter().find(|f| f.id == chrome.operation_field_id))
         .map_or("", |f| f.default_value.as_str())
+}
+
+/// Returns `false` when any [`EditionFieldKind::Radio`] controls `field_id` and its selected
+/// option excludes `field_id` from `visible_fields`.
+pub(crate) fn is_field_visible_for_radios(
+    action: &EditionActionDescriptor,
+    values: &BTreeMap<String, String>,
+    field_id: &str,
+) -> bool {
+    for field in &action.fields {
+        let EditionFieldKind::Radio { options } = &field.kind else {
+            continue;
+        };
+        let controlled = options
+            .iter()
+            .any(|opt| opt.visible_fields.iter().any(|id| id == field_id));
+        if !controlled {
+            continue;
+        }
+        let active_val = values
+            .get(&field.id)
+            .map(String::as_str)
+            .unwrap_or(field.default_value.as_str());
+        let selected = options
+            .iter()
+            .find(|opt| opt.value == active_val)
+            .or_else(|| options.first());
+        if selected.is_some_and(|opt| !opt.visible_fields.iter().any(|id| id == field_id)) {
+            return false;
+        }
+    }
+    true
 }
 
 fn should_render_field(
@@ -1076,6 +1126,79 @@ fn render_select_control(
     pills.into_any_element()
 }
 
+fn render_radio_control(
+    field_id: &str,
+    options: &[EditionRadioOption],
+    active_val: &str,
+    weak: &WeakEntity<AppWorkspaceView>,
+    cx: &App,
+) -> AnyElement {
+    let indexed: Vec<(usize, String)> = options
+        .iter()
+        .enumerate()
+        .map(|(idx, opt)| (idx, opt.label.clone()))
+        .collect();
+    let selected_idx = options
+        .iter()
+        .position(|opt| opt.value == active_val)
+        .unwrap_or(0);
+    let values: Vec<String> = options.iter().map(|opt| opt.value.clone()).collect();
+    let fid = field_id.to_owned();
+    let w_opt = weak.clone();
+    let radio_id = SharedString::from(format!("edition-radio-{field_id}"));
+    render_radio_selector(
+        radio_id,
+        &indexed,
+        selected_idx,
+        true,
+        move |idx, _, app| {
+            if let Some(next_val) = values.get(idx) {
+                let fid_inner = fid.clone();
+                let val_inner = next_val.clone();
+                let _ = w_opt.update(app, |view, view_cx| {
+                    view.dialog_host
+                        .edition_action
+                        .set_value(&fid_inner, val_inner);
+                    view.dialog_host.edition_action.result_message = None;
+                    view_cx.notify();
+                });
+            }
+        },
+        cx,
+    )
+}
+
+fn render_text_with_action_field(
+    ws: &AppWorkspaceView,
+    field: &crate::launcher::EditionActionField,
+    input_key: &'static str,
+    action_label: &str,
+    callback_cmd_id: &str,
+    weak: &WeakEntity<AppWorkspaceView>,
+    cx: &App,
+) -> AnyElement {
+    let label = if field.required {
+        format!("{} *", field.label)
+    } else {
+        field.label.clone()
+    };
+    let input_ctrl = render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, false);
+    let cb = callback_cmd_id.to_owned();
+    let w_btn = weak.clone();
+    let btn = Button::new(SharedString::from(format!("ed-act-{}", field.id)))
+        .label(action_label.to_owned())
+        .small()
+        .outline()
+        .on_click(move |_, _, app| {
+            let cb_inner = cb.clone();
+            let _ = w_btn.update(app, |view, app_cx| {
+                view.execute_edition_field_action(&cb_inner, app_cx);
+            });
+        });
+    let row = h_flex().w_full().gap_1().items_center().child(input_ctrl).child(btn);
+    form_row(label, row.into_any_element(), cx)
+}
+
 pub(super) fn build_edition_action_dialog(
     ws: &AppWorkspaceView,
     weak: WeakEntity<AppWorkspaceView>,
@@ -1139,7 +1262,7 @@ pub(super) fn build_edition_action_dialog(
     let mut text_slot = 0usize;
     let mut visible_count = 0usize;
     for field in &action.fields {
-        let is_text = matches!(field.kind, EditionFieldKind::Text | EditionFieldKind::Secret);
+        let is_text = EditionActionDialogState::is_text_like(&field.kind);
         let slot_key = if is_text {
             let key = EDITION_ACTION_INPUT_KEYS.get(text_slot).copied();
             text_slot += 1;
@@ -1147,7 +1270,9 @@ pub(super) fn build_edition_action_dialog(
         } else {
             None
         };
-        if !should_render_field(&field.id, chrome.as_ref(), active_cmd) {
+        if !should_render_field(&field.id, chrome.as_ref(), active_cmd)
+            || !is_field_visible_for_radios(action, &st.values, &field.id)
+        {
             continue;
         }
         let field_id = field.id.clone();
@@ -1167,6 +1292,150 @@ pub(super) fn build_edition_action_dialog(
                         render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, is_date);
                     fields_col = fields_col.child(form_row(label, control, cx));
                 }
+            }
+            EditionFieldKind::FilePath {
+                filters,
+                save_mode,
+                default_filename,
+            } => {
+                if let Some(input_key) = slot_key {
+                    visible_count += 1;
+                    let label = if field.required {
+                        format!("{} *", field.label)
+                    } else {
+                        field.label.clone()
+                    };
+                    let input_ctrl = render_text_or_date_control(
+                        ws,
+                        &field.id,
+                        &field.placeholder,
+                        input_key,
+                        false,
+                    );
+                    let w_browse = weak.clone();
+                    let fid_b = field.id.clone();
+                    let filters_b = filters.clone();
+                    let def_b = default_filename.clone();
+                    let save_b = *save_mode;
+                    let browse_btn = Button::new(SharedString::from(format!(
+                        "ed-browse-{}",
+                        field.id
+                    )))
+                    .label("Browse...")
+                    .small()
+                    .outline()
+                    .on_click(move |_, win, app| {
+                        let _ = w_browse.update(app, |view, cx| {
+                            view.open_native_edition_field_path_dialog(
+                                fid_b.clone(),
+                                input_key,
+                                filters_b.clone(),
+                                save_b,
+                                false,
+                                def_b.clone(),
+                                win,
+                                cx,
+                            );
+                        });
+                    });
+                    let mut row = h_flex().w_full().gap_1().items_center().child(input_ctrl).child(browse_btn);
+                    if *save_mode {
+                        let w_dir = weak.clone();
+                        let fid_d = field.id.clone();
+                        let def_d = default_filename.clone();
+                        let dir_btn = Button::new(SharedString::from(format!(
+                            "ed-folder-{}",
+                            field.id
+                        )))
+                        .label("Folder...")
+                        .small()
+                        .outline()
+                        .on_click(move |_, win, app| {
+                            let _ = w_dir.update(app, |view, cx| {
+                                view.open_native_edition_field_path_dialog(
+                                    fid_d.clone(),
+                                    input_key,
+                                    Vec::new(),
+                                    false,
+                                    true,
+                                    def_d.clone(),
+                                    win,
+                                    cx,
+                                );
+                            });
+                        });
+                        row = row.child(dir_btn);
+                    }
+                    fields_col = fields_col.child(form_row(label, row.into_any_element(), cx));
+                }
+            }
+            EditionFieldKind::DirectoryPath => {
+                if let Some(input_key) = slot_key {
+                    visible_count += 1;
+                    let label = if field.required {
+                        format!("{} *", field.label)
+                    } else {
+                        field.label.clone()
+                    };
+                    let input_ctrl = render_text_or_date_control(
+                        ws,
+                        &field.id,
+                        &field.placeholder,
+                        input_key,
+                        false,
+                    );
+                    let w_dir = weak.clone();
+                    let fid_d = field.id.clone();
+                    let dir_btn = Button::new(SharedString::from(format!(
+                        "ed-dir-{}",
+                        field.id
+                    )))
+                    .label("Folder...")
+                    .small()
+                    .outline()
+                    .on_click(move |_, win, app| {
+                        let _ = w_dir.update(app, |view, cx| {
+                            view.open_native_edition_field_path_dialog(
+                                fid_d.clone(),
+                                input_key,
+                                Vec::new(),
+                                false,
+                                true,
+                                None,
+                                win,
+                                cx,
+                            );
+                        });
+                    });
+                    let row = h_flex().w_full().gap_1().items_center().child(input_ctrl).child(dir_btn);
+                    fields_col = fields_col.child(form_row(label, row.into_any_element(), cx));
+                }
+            }
+            EditionFieldKind::TextWithAction {
+                action_label,
+                callback_cmd_id,
+            } => {
+                if let Some(input_key) = slot_key {
+                    visible_count += 1;
+                    fields_col = fields_col.child(render_text_with_action_field(
+                        ws,
+                        field,
+                        input_key,
+                        action_label,
+                        callback_cmd_id,
+                        &weak,
+                        cx,
+                    ));
+                }
+            }
+            EditionFieldKind::Radio { options } => {
+                visible_count += 1;
+                let active_val = st
+                    .values
+                    .get(&field.id)
+                    .map_or(field.default_value.as_str(), String::as_str);
+                let control = render_radio_control(&field_id, options, active_val, &weak, cx);
+                fields_col = fields_col.child(form_row(field.label.clone(), control, cx));
             }
             EditionFieldKind::Checkbox => {
                 visible_count += 1;

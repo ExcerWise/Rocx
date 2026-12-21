@@ -160,6 +160,8 @@ impl AppWorkspaceView {
             startup_update_check_started: false,
             control_poller_started: false,
             async_file_dialog_active: false,
+            pending_edition_panel_callback: None,
+            pending_docprops_external_path: None,
             zoom_slider,
             font_size_input: None,
             mini_font_size_input: None,

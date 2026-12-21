@@ -649,7 +649,8 @@ pub const fn feature_group_for_panel(panel: ActivePanel) -> Option<FeatureGroup>
         ActivePanel::None
         | ActivePanel::Navigation
         | ActivePanel::ImageSettings
-        | ActivePanel::TableSettings => None,
+        | ActivePanel::TableSettings
+        | ActivePanel::EditionSidePanel => None,
     }
 }
 

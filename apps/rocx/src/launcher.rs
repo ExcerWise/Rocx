@@ -34,8 +34,12 @@ use crate::ui::{AppWorkspaceView, WorkspaceRuntime, request_close_all_windows_or
 pub use rocx_app_core::edition::{
     CommunityHooks, EditionActionCategory, EditionActionChrome, EditionActionCommand,
     EditionActionContext, EditionActionDescriptor, EditionActionField, EditionActionMenu,
-    EditionActionOutcome, EditionActionResult, EditionActionResultItem, EditionFieldKind,
-    EditionHooks, EditionLicensePrompt, EditionResultAction, EditionSelectOption,
+    EditionActionOutcome, EditionActionResult, EditionActionResultItem,
+    EditionDocumentPropertyField, EditionFieldDragPayload, EditionFieldKind, EditionHooks,
+    EditionLicensePrompt, EditionRadioOption, EditionResultAction, EditionSelectOption,
+    EditionSidePanelDescriptor, EditionSidePanelDragItem, EditionSidePanelEffect,
+    EditionSidePanelItemAction, EditionSidePanelListItem, EditionSidePanelOutcome,
+    EditionSidePanelSection, EditionSidePanelSectionKind, EditionSidePanelToolbarItem,
     EditionStatusBadge,
 };
 

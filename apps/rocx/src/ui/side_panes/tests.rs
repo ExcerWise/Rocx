@@ -524,3 +524,20 @@ fn reconcile_table_caret_layout_opens_respects_manual_close_yields_to_image_and_
     assert_eq!(layout.right, ActivePanel::Styles);
     assert_eq!(layout.left, ActivePanel::Navigation);
 }
+
+#[test]
+fn edition_side_panel_defaults_to_right_dock_with_title() {
+    assert_eq!(
+        default_dock_for_panel(ActivePanel::EditionSidePanel),
+        PaneDockSide::Right
+    );
+    let cat = rocx_i18n::catalog(rocx_i18n::Locale::En);
+    assert_eq!(
+        super::panel_title(ActivePanel::EditionSidePanel, cat),
+        "Smart Document"
+    );
+    let mut layout = PaneDockLayout::default();
+    open_panel_in_dock(&mut layout, ActivePanel::EditionSidePanel, PaneDockSide::Right);
+    assert_eq!(layout.right, ActivePanel::EditionSidePanel);
+    assert!(layout.contains(ActivePanel::EditionSidePanel));
+}

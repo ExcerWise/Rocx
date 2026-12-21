@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rocx_commands::EditorSession;
-use rocx_contracts::{EditionInfo, SecurityProviders};
+use rocx_contracts::{DocumentCustomProperty, EditionInfo, SecurityProviders};
 use rocx_fonts::FontRegistry;
 use rocx_io::FormatRegistry;
 use rocx_sandbox::SandboxedDocumentLoader;
@@ -54,6 +54,17 @@ pub struct EditionSelectOption {
     pub label: String,
 }
 
+/// Selectable choice item for [`EditionFieldKind::Radio`] with optional sibling visibility rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionRadioOption {
+    /// Internal option value stored in the submitted field map.
+    pub value: String,
+    /// User-facing option label displayed beside the radio button.
+    pub label: String,
+    /// Sibling field IDs shown when this option is selected (empty across all options = controls nothing).
+    pub visible_fields: Vec<String>,
+}
+
 /// Visual control variant for an [`EditionActionField`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditionFieldKind {
@@ -67,6 +78,29 @@ pub enum EditionFieldKind {
     Select {
         /// Available options for this field.
         options: Vec<EditionSelectOption>,
+    },
+    /// File path input paired with an OS file/save picker (and optional folder shortcut).
+    FilePath {
+        /// `(label, extensions)` filter tuples passed to the native OS dialog.
+        filters: Vec<(String, Vec<String>)>,
+        /// When `true`, opens a Save File dialog and enables folder selection with default filename.
+        save_mode: bool,
+        /// Optional default filename (e.g. `document-assembled.docx`) appended when a folder is picked.
+        default_filename: Option<String>,
+    },
+    /// Directory path input paired with an OS folder picker.
+    DirectoryPath,
+    /// Single-line text entry field paired with an inline action button.
+    TextWithAction {
+        /// Label shown on the inline action button.
+        action_label: String,
+        /// Side-panel command ID executed when the button is clicked (keeps the dialog open).
+        callback_cmd_id: String,
+    },
+    /// Mutually exclusive radio button selector that can toggle sibling field visibility.
+    Radio {
+        /// Available radio choices for this field.
+        options: Vec<EditionRadioOption>,
     },
 }
 
@@ -269,6 +303,133 @@ pub struct EditionLicensePrompt {
     pub status_hint: Option<String>,
 }
 
+/// Single toolbar command button inside a generic edition side panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelToolbarItem {
+    pub id: String,
+    pub label: String,
+    pub tooltip: String,
+    pub icon: String,
+}
+
+/// Draggable item (e.g., datasource field) rendered in an edition side panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelDragItem {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub insert_text: String,
+    pub badge: Option<String>,
+}
+
+/// Row-level action button rendered on an [`EditionSidePanelListItem`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelItemAction {
+    pub id: String,
+    pub label: String,
+    pub icon: Option<String>,
+    pub primary: bool,
+}
+
+/// Structured list row rendered inside an edition side panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelListItem {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub badge: Option<String>,
+    pub tone: Option<String>,
+    pub actions: Vec<EditionSidePanelItemAction>,
+}
+
+/// Content variant for an [`EditionSidePanelSection`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditionSidePanelSectionKind {
+    Summary {
+        lines: Vec<String>,
+    },
+    DraggableList {
+        items: Vec<EditionSidePanelDragItem>,
+        empty_hint: String,
+    },
+    ActionList {
+        items: Vec<EditionSidePanelListItem>,
+        empty_hint: String,
+    },
+    Diagnostics {
+        status: Option<String>,
+        warnings: Vec<String>,
+        errors: Vec<String>,
+        items: Vec<EditionActionResultItem>,
+    },
+}
+
+/// Logical section inside an [`EditionSidePanelDescriptor`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelSection {
+    pub id: String,
+    pub title: String,
+    pub kind: EditionSidePanelSectionKind,
+}
+
+/// Metadata describing an edition-supplied right/left dockable side panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelDescriptor {
+    pub id: String,
+    pub title: String,
+    pub toolbar: Vec<EditionSidePanelToolbarItem>,
+    pub sections: Vec<EditionSidePanelSection>,
+}
+
+/// Follow-up UI effect requested by [`EditionHooks::execute_side_panel_command`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditionSidePanelEffect {
+    /// Open an OS file/save/folder picker and invoke `callback_cmd_id` with `value` = selected path.
+    PickPath {
+        callback_cmd_id: String,
+        title: String,
+        filters: Vec<(String, Vec<String>)>,
+        save_mode: bool,
+        directory_only: bool,
+        default_filename: Option<String>,
+    },
+    /// Open an [`EditionActionDescriptor`] prompt dialog; submitting invokes `callback_cmd_id`.
+    OpenPrompt {
+        descriptor: EditionActionDescriptor,
+        callback_cmd_id: String,
+    },
+    /// Open the Document Properties dialog for the active document (`None`) or an external `.docx`.
+    OpenDocumentProperties {
+        target_path: Option<PathBuf>,
+    },
+    /// Refresh the active editor canvas selection/IME state after session mutations.
+    RefreshSession,
+}
+
+/// Outcome returned by [`EditionHooks::execute_side_panel_command`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EditionSidePanelOutcome {
+    pub status_message: Option<String>,
+    pub effect: Option<EditionSidePanelEffect>,
+}
+
+/// Extra edition-defined field rendered inside the Document Properties dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionDocumentPropertyField {
+    pub key: String,
+    pub label: String,
+    pub placeholder: String,
+    pub hint: String,
+    pub value: String,
+}
+
+/// Payload carried when dragging a field chip from an edition side panel onto the canvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionFieldDragPayload {
+    pub insert_text: String,
+    pub display_label: String,
+}
+
 /// Extension hooks allowing derivative editions (such as `Rocx Pro`) to customize startup,
 /// fonts, codecs, session policies, and optional UI actions without forking the core app.
 pub trait EditionHooks: Send + Sync + 'static {
@@ -430,6 +591,56 @@ pub trait EditionHooks: Send + Sync + 'static {
             outcome: self.execute_ui_action(action_id, ctx)?,
             items: Vec::new(),
         })
+    }
+
+    /// Returns optional edition-supplied entries displayed in the File menu / Backstage rail.
+    fn file_menu_actions(&self, _session: &EditorSession) -> Vec<EditionActionDescriptor> {
+        Vec::new()
+    }
+
+    /// Returns an optional bracketed hint shown beside the filename in the window title.
+    fn window_title_hint(&self, _session: &EditorSession) -> Option<String> {
+        None
+    }
+
+    /// Returns `true` when activating `id` should open [`ActivePanel::EditionSidePanel`]
+    /// instead of a modal [`ActiveDialog::EditionAction`].
+    fn action_opens_side_panel(&self, _session: &EditorSession, _id: &str) -> bool {
+        false
+    }
+
+    /// Returns the live descriptor for the edition-supplied side panel, if available.
+    fn side_panel_descriptor(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+    ) -> Option<EditionSidePanelDescriptor> {
+        None
+    }
+
+    /// Executes a toolbar, row, or callback command inside the edition side panel.
+    fn execute_side_panel_command(
+        &self,
+        _panel_id: &str,
+        _cmd_id: &str,
+        _ctx: EditionActionContext<'_>,
+    ) -> Result<EditionSidePanelOutcome, String> {
+        Err("edition side panel is not supported in this build".to_owned())
+    }
+
+    /// Returns optional extra fields rendered inside the Document Properties dialog.
+    /// `external_custom_props` is `Some` when inspecting a linked `.docx` on disk.
+    fn document_properties_extra_fields(
+        &self,
+        _session: &EditorSession,
+        _external_custom_props: Option<&[DocumentCustomProperty]>,
+    ) -> Vec<EditionDocumentPropertyField> {
+        Vec::new()
+    }
+
+    /// Validates an extra Document Properties field before persisting to `docProps/custom.xml`.
+    fn validate_document_property_extra(&self, _key: &str, _value: &str) -> Result<(), String> {
+        Ok(())
     }
 }
 
