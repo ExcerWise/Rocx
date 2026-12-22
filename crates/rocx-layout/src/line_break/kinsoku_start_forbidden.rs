@@ -673,7 +673,10 @@ pub(super) fn scan_linebreaks_for_split(
         if fits {
             best_fit = Some(byte_idx);
             if txt.text[..byte_idx].ends_with(' ')
-                && !cand.trim_end().ends_with(['-', '/', '\u{2013}'])
+                && !cand
+                    .trim_end()
+                    .ends_with(['-', '/', '\u{2013}', '\u{2014}', '(', '[', '‘', '“'])
+                && !txt.text[byte_idx..].starts_with([',', '.', ';', ':', ')', ']', '’', '”', '—'])
             {
                 whole_word = best_fit;
             }
@@ -684,13 +687,33 @@ pub(super) fn scan_linebreaks_for_split(
     }
     if ctx.para_style.suppress_auto_hyphens()
         && let Some(end) = best_fit
-        && txt.text[..end].trim_end().ends_with(['-', '/', '\u{2013}'])
+        && should_prefer_whole_word_break(&txt.text, end)
     {
-        // Prefer a whole word when a reflowed line would end with an
-        // ambiguous hyphen. Retain the normal fallback for long compounds.
+        // Prefer a whole word when a reflowed line would split a token or end
+        // with an ambiguous separator. Retain the normal fallback when no space fits.
         best_fit = whole_word.or(best_fit);
     }
     Ok((best_fit, overflow_end))
+}
+
+pub(super) fn should_prefer_whole_word_break(text: &str, end: usize) -> bool {
+    if text[..end]
+        .trim_end()
+        .ends_with(['-', '/', '\u{2013}', '\u{2014}', '(', '[', '‘', '“'])
+    {
+        return true;
+    }
+    if text[..end].ends_with(' ') {
+        return text[end..].starts_with([',', '.', ';', ':', ')', ']', '’', '”', '—']);
+    }
+    if end >= text.len() {
+        return false;
+    }
+    let (Some(prev), Some(next)) = (text[..end].chars().next_back(), text[end..].chars().next())
+    else {
+        return false;
+    };
+    !prev.is_whitespace() && !is_cjk_kinsoku_candidate_char(prev) && !is_cjk_kinsoku_candidate_char(next)
 }
 
 pub(super) fn measure_text_spaces_w(

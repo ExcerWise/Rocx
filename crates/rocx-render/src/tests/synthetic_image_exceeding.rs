@@ -10,14 +10,14 @@ fn rejects_synthetic_draw_image_exceeding_limits_and_bounds_cache() {
     };
     let rect = kurbo::Rect::new(0.0, 0.0, 16.0, 16.0);
 
-    // 1. Pixel count > MAX_RASTER_PIXELS (4097 x 4096 = 16_781_312 > 16_777_216).
+    // 1. Pixel count > MAX_RASTER_PIXELS (12_000 x 12_000 = 144_000_000 > 134_217_728).
     let mut over_pixels_page = PageDisplayList::new(0, 64.0, 64.0).unwrap();
     over_pixels_page.push(DisplayCommand::DrawImage {
         rect,
         image: Arc::new(RasterImageData {
             id: 1001,
-            width_px: 4097,
-            height_px: 4096,
+            width_px: 12_000,
+            height_px: 12_000,
             rgba8: Arc::from([255_u8; 4]),
         }),
         opacity: 1.0,

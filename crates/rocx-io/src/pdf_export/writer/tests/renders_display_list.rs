@@ -284,13 +284,15 @@ fn unwinds_active_clips_and_tags_on_panic_before_surface_drop() {
 fn rejects_synthetic_draw_image_exceeding_limits_and_bounds_cache() {
     let rect = kurbo::Rect::new(72.0, 72.0, 144.0, 144.0);
 
+    const { assert!(12_000 <= MAX_IMAGE_DIMENSION_PX) };
+    const { assert!(12_000_u64 * 12_000_u64 > rocx_paint_ir::MAX_RASTER_PIXELS) };
     let mut over_pixels = PageDisplayList::new(0, 612.0, 792.0).unwrap();
     over_pixels.push(DisplayCommand::DrawImage {
         rect,
         image: Arc::new(RasterImageData {
             id: 2001,
-            width_px: 4097,
-            height_px: 4096,
+            width_px: 12_000,
+            height_px: 12_000,
             rgba8: Arc::from([255_u8; 4]),
         }),
         opacity: 1.0,

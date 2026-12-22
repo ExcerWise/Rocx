@@ -418,6 +418,8 @@ pub fn is_unopenable_source_error(err: &str) -> bool {
         "requires a password",
         "blocked by your File Block settings",
         "File Block settings in the Trust Center",
+        "You can't put drawing objects into a text box",
+        "The remote procedure call failed. (0x800706BE)",
         "This command is not available",
         "Command failed",
     ]

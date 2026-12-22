@@ -2694,3 +2694,119 @@ fn justified_hanging_indent_tabbed_line_justifies_after_tab() {
         "expected line 0 justified flush right (margin_r_x={margin_r_x}, trimmed_edge={trimmed_edge}, raw={right_edge})"
     );
 }
+
+#[test]
+fn suppress_auto_hyphens_prefers_whole_word_break_over_mid_token_punctuation() {
+    let ct = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+    );
+    let styles_xml = format!(
+        r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p>
+                <w:pPr><w:suppressAutoHyphens/></w:pPr>
+                <w:r><w:t>Hello \textcolor{{ins}}{{\uline{{#1}}}} world</w:t></w:r>
+            </w:p>
+            <w:p>
+                <w:pPr><w:suppressAutoHyphens/></w:pPr>
+                <w:r><w:t>Hello See 355(j)(5)(B)(iii)(gamma) now</w:t></w:r>
+            </w:p>
+            <w:p>
+                <w:pPr><w:suppressAutoHyphens/></w:pPr>
+                <w:r><w:t>Superlong\token{{without}}{{any}}{{spaces}}</w:t></w:r>
+            </w:p>
+            <w:p>
+                <w:pPr><w:suppressAutoHyphens/></w:pPr>
+                <w:r><w:t>Alpha Green—generated now</w:t></w:r>
+            </w:p>
+            <w:p>
+                <w:pPr><w:suppressAutoHyphens/></w:pPr>
+                <w:r><w:t>Hello world ( $value ) ok</w:t></w:r>
+            </w:p>
+            <w:p>
+                <w:pPr><w:suppressAutoHyphens/></w:pPr>
+                <w:r><w:t>Check this patent . . . end</w:t></w:r>
+            </w:p>
+            <w:p>
+                <w:pPr><w:suppressAutoHyphens/></w:pPr>
+                <w:r><w:t xml:space="preserve">See End Payor Pls. </w:t></w:r>
+                <w:r><w:rPr><w:i/></w:rPr><w:t>Noerr-Pennington</w:t></w:r>
+                <w:r><w:t xml:space="preserve"> Opp'n</w:t></w:r>
+            </w:p>
+            <w:sectPr><w:pgSz w:w="3600" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let zip = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+        ("word/settings.xml".to_owned(), settings.as_bytes()),
+    ])
+    .expect("zip");
+    let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
+    let measurer = ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let paras = page_paragraphs(&layout, 0);
+    assert_eq!(paras.len(), 7);
+
+    // Whole-word break before `\textcolor{ins}{\uline{#1}}` and `355(j)(5)(B)(iii)`.
+    let p0_l0 = &paras[0].lines[0];
+    let p0_text = "Hello \\textcolor{ins}{\\uline{#1}} world";
+    assert_eq!(
+        p0_text[..p0_l0.utf16_end as usize].trim_end(),
+        "Hello",
+        "expected whole-word break before LaTeX macro"
+    );
+    let p1_l0 = &paras[1].lines[0];
+    let p1_text = "Hello See 355(j)(5)(B)(iii)(gamma) now";
+    assert_eq!(
+        p1_text[..p1_l0.utf16_end as usize].trim_end(),
+        "Hello See",
+        "expected whole-word break before 355(j)(5)(B)(iii)(gamma)"
+    );
+    // Oversized token with no spaces still breaks instead of overflowing endlessly.
+    assert!(paras[2].lines.len() >= 2);
+    // Em-dash token breaks at whole-word boundary before `Green—generated`.
+    if paras[3].lines.len() >= 2 {
+        let p3_text = "Alpha Green—generated now";
+        let end = paras[3].lines[0].utf16_end as usize;
+        assert_eq!(
+            p3_text[..end].trim_end(),
+            "Alpha",
+            "expected whole-word break before em-dash compound"
+        );
+    }
+    // Line does not end right after `( `.
+    if paras[4].lines.len() >= 2 {
+        let p4_text = "Hello world ( $value ) ok";
+        let end = paras[4].lines[0].utf16_end as usize;
+        assert!(!p4_text[..end].trim_end().ends_with('('));
+    }
+    // Line does not break before ` .`.
+    if paras[5].lines.len() >= 2 {
+        let p5_text = "Check this patent . . . end";
+        let end = paras[5].lines[0].utf16_end as usize;
+        assert!(!p5_text[end..].starts_with('.'));
+    }
+    // Cross-atom styled hyphenated token (`Noerr-Pennington`) defers intact to line 2.
+    assert!(paras[6].lines.len() >= 2, "expected paragraph to wrap");
+    let p6_text = "See End Payor Pls. Noerr-Pennington Opp'n";
+    let p6_end = paras[6].lines[0].utf16_end as usize;
+    assert_eq!(
+        p6_text[..p6_end].trim_end(),
+        "See End Payor Pls.",
+        "expected styled Noerr-Pennington to move intact to line 2"
+    );
+}

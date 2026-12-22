@@ -8,7 +8,7 @@ use super::{
     collect_space_utf16_offsets, contains_rtl_char, effective_line_alignment,
     extract_hyphenatable_word, line_atoms_trimmed_and_spaces_w, measure_text_spaces_w,
     measurer_space_pt, resolve_char_run_orientation, scan_linebreaks_for_split,
-    uax50_vertical_orientation,
+    should_prefer_whole_word_break, uax50_vertical_orientation,
 };
 
 pub(super) fn should_trigger_auto_hyphen(
@@ -146,8 +146,16 @@ pub(super) fn split_text_atom_at_width(
     txt: &TextAtom,
     split_in: LineSplitInputs<'_>,
 ) -> Result<SplitTextOutcome, LayoutError> {
-    let (best_fit, overflow_end) = scan_linebreaks_for_split(ctx, txt, split_in.rem)?;
+    let (mut best_fit, overflow_end) = scan_linebreaks_for_split(ctx, txt, split_in.rem)?;
     let has_prior_on_line = !split_in.cur_atoms.is_empty();
+    if ctx.para_style.suppress_auto_hyphens()
+        && has_prior_on_line
+        && split_in.prev_char.is_some_and(char::is_whitespace)
+        && let Some(end) = best_fit
+        && should_prefer_whole_word_break(&txt.text, end)
+    {
+        best_fit = None;
+    }
 
     let auto_hyphen_split =
         find_auto_hyphen_split_byte(ctx, txt, &split_in, best_fit, overflow_end)?;

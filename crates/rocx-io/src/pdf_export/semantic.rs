@@ -739,6 +739,17 @@ fn tag_kind_for_node_with_title(node: &PdfSemanticNode, heading_title: Option<St
 }
 
 fn has_special_actual_text_chars(text: &str) -> bool {
+    if !text.trim().is_empty()
+        && text.chars().all(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | ')' | '[' | ']' | '{' | '}' | '«' | '»' | '\u{FD3E}' | '\u{FD3F}'
+                )
+        })
+    {
+        return true;
+    }
     text.chars().any(|c| {
         matches!(
             c as u32,

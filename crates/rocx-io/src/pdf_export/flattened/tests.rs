@@ -319,11 +319,11 @@ fn flattened_pdf_validates_options_dimensions_limits_and_cancellation() {
         Err(IoError::LimitExceeded(_))
     ));
 
-    const { assert!(5_000 <= MAX_IMAGE_DIMENSION_PX) };
-    const { assert!(5_000_u64 * 5_000_u64 > MAX_RASTER_PIXELS) };
+    const { assert!(12_000 <= MAX_IMAGE_DIMENSION_PX) };
+    const { assert!(12_000_u64 * 12_000_u64 > MAX_RASTER_PIXELS) };
     let over_pixels = FlattenedPageBitmap {
-        width_px: 5_000,
-        height_px: 5_000,
+        width_px: 12_000,
+        height_px: 12_000,
         rgba8: Vec::new(),
         ..valid.clone()
     };

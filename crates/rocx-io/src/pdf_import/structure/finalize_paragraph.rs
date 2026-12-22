@@ -141,7 +141,11 @@ pub(super) fn build_baseline_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<Bas
 }
 
 pub(super) fn build_line_chunk(spans: Vec<IndexedSpan<'_>>) -> Option<LineChunk> {
-    let (runs, _) = build_runs_from_indexed_spans(&spans);
+    let (runs, _) = if super::bidi_line::is_rtl_line(&spans) {
+        super::bidi_line::build_rtl_runs_from_visual_spans(&spans)
+    } else {
+        build_runs_from_indexed_spans(&spans)
+    };
     if runs.is_empty() {
         return None;
     }
@@ -198,7 +202,8 @@ pub(super) fn build_runs_from_indexed_spans(
             if !prev_ends_ws
                 && !next_starts_ws
                 && (gap > WORD_SPACE_GAP_RATIO * eff_fs
-                    || (span.preceded_by_space && gap > -0.15 * min_fs))
+                    || ((span.preceded_by_space || prev.followed_by_space)
+                        && gap > -0.15 * min_fs))
             {
                 prefix_space = true;
                 word_gap_ratios.push((gap / eff_fs).max(0.0));
@@ -266,10 +271,20 @@ pub(super) fn build_text_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<TextLin
             .then_with(|| a.span.baseline_y.total_cmp(&b.span.baseline_y))
     });
 
-    let (runs, word_gap_ratios) = build_runs_from_indexed_spans(&spans);
+    let is_rtl = super::bidi_line::is_rtl_line(&spans);
+    let (runs, word_gap_ratios) = if is_rtl {
+        super::bidi_line::build_rtl_runs_from_visual_spans(&spans)
+    } else {
+        build_runs_from_indexed_spans(&spans)
+    };
     if runs.is_empty() {
         return None;
     }
+    let ends_with_explicit_space = if is_rtl {
+        spans.first().is_some_and(|s| s.span.preceded_by_space)
+    } else {
+        spans.last().is_some_and(|s| s.span.followed_by_space)
+    } || runs.last().is_some_and(|r| r.text.ends_with(char::is_whitespace));
 
     let x0 = spans
         .iter()
@@ -288,7 +303,7 @@ pub(super) fn build_text_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<TextLin
         .map(|s| s.span.y1)
         .fold(f64::NEG_INFINITY, f64::max);
     let baseline_y = spans.iter().map(|s| s.span.baseline_y).sum::<f64>() / spans.len() as f64;
-    let first_word_width = (spans[0].span.x1 - spans[0].span.x0).max(0.0);
+    let first_word_width = compute_first_word_width(&spans);
     let (dominant_font_size, all_bold, char_count) = summarize_line_runs(&runs);
     let marker = analyze_list_marker(&spans, &runs, dominant_font_size);
 
@@ -314,6 +329,7 @@ pub(super) fn build_text_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<TextLin
         list_marker_has_tab_gap: marker.has_tab_gap,
         marker_byte_len: marker.marker_byte_len,
         max_word_gap_ratio,
+        ends_with_explicit_space,
         runs,
     })
 }
@@ -433,7 +449,7 @@ pub(crate) fn reconstruct_cell_paragraphs(
         col_x1: cell_x1,
         lines,
     };
-    let pending = merge_region_lines_into_paragraphs(cell_w, &region, None);
+    let pending = merge_region_lines_into_paragraphs(cell_w, &region, None, &[]);
     let mut out = Vec::with_capacity(pending.len());
     for p in pending {
         let align = detect_cell_paragraph_align(cell_x0, cell_x1, p.x0, p.x1, p.line_count);
@@ -478,10 +494,18 @@ pub(super) fn detect_cell_paragraph_align(
     }
 }
 
+struct ParagraphBreakCtx<'a> {
+    col_bounds: (f64, f64),
+    local_bounds: (f64, f64),
+    typical_pitch: f64,
+    image_boxes: &'a [(f64, f64, f64, f64)],
+}
+
 pub(super) fn merge_region_lines_into_paragraphs(
     page_width_pt: f64,
     region: &RegionLines,
     fallback_pitch: Option<f64>,
+    image_boxes: &[(f64, f64, f64, f64)],
 ) -> Vec<PendingParagraph> {
     if region.lines.is_empty() {
         return Vec::new();
@@ -505,6 +529,12 @@ pub(super) fn merge_region_lines_into_paragraphs(
         col_x1,
         page_width_pt,
     };
+    let break_ctx = ParagraphBreakCtx {
+        col_bounds: (col_x0, col_x1),
+        local_bounds: (local_x0, local_x1),
+        typical_pitch,
+        image_boxes,
+    };
 
     let mut out = Vec::new();
     let mut cur_lines: Vec<&TextLine> = vec![&region.lines[0]];
@@ -512,13 +542,7 @@ pub(super) fn merge_region_lines_into_paragraphs(
     for pair in region.lines.windows(2) {
         let prev = &pair[0];
         let next = &pair[1];
-        if should_break_paragraph(
-            &cur_lines,
-            next,
-            (col_x0, col_x1),
-            (local_x0, local_x1),
-            typical_pitch,
-        ) {
+        if should_break_paragraph(&cur_lines, next, &break_ctx) {
             let para_line_h = compute_own_line_pitch(&cur_lines)
                 .unwrap_or(prev.dominant_font_size * DEFAULT_LINE_HEIGHT_FACTOR);
             let gap = (next.baseline_y - prev.baseline_y - para_line_h).max(0.0);
@@ -629,18 +653,32 @@ fn prev_ends_soft_continuation(prev: &TextLine) -> bool {
     })
 }
 
-pub(super) fn should_break_paragraph(
+fn has_intervening_image(
+    prev: &TextLine,
+    next: &TextLine,
+    col_x0: f64,
+    col_x1: f64,
+    image_boxes: &[(f64, f64, f64, f64)],
+) -> bool {
+    image_boxes.iter().any(|&(ix0, iy0, ix1, iy1)| {
+        ix1 > col_x0 && ix0 < col_x1 && iy0 >= prev.y1 - 2.0 && iy1 <= next.y0 + 2.0
+    })
+}
+
+fn should_break_paragraph(
     cur_lines: &[&TextLine],
     next: &TextLine,
-    col_bounds: (f64, f64),
-    local_bounds: (f64, f64),
-    typical_pitch: f64,
+    ctx: &ParagraphBreakCtx<'_>,
 ) -> bool {
-    let (col_x0, col_x1) = col_bounds;
-    let (local_x0, local_x1) = local_bounds;
+    let (col_x0, col_x1) = ctx.col_bounds;
+    let (local_x0, local_x1) = ctx.local_bounds;
+    let typical_pitch = ctx.typical_pitch;
     let Some(&prev) = cur_lines.last() else {
         return false;
     };
+    if has_intervening_image(prev, next, col_x0, col_x1, ctx.image_boxes) {
+        return true;
+    }
     if next.starts_with_list_marker && !prev_ends_soft_continuation(prev) {
         return true;
     }
@@ -660,7 +698,9 @@ pub(super) fn should_break_paragraph(
         .max(next.dominant_font_size)
         .max(1.0);
     let delta = next.baseline_y - prev.baseline_y;
-    if delta > 2.0 * max_fs && prev.runs.last().is_some_and(|r| r.text.ends_with('-')) {
+    let boundary_guard = !prev.ends_with_explicit_space
+        && is_no_space_boundary(&runs_tail_str(&prev.runs), runs_head_str(&next.runs));
+    if delta > 2.0 * max_fs && boundary_guard {
         return true;
     }
     if delta < -0.5 * max_fs || delta > (typical_pitch * 1.35).max(max_fs * 1.65) {
@@ -691,7 +731,8 @@ pub(super) fn should_break_paragraph(
 
     let local_w = (local_x1 - local_x0).max(1.0);
     let trailing_gap = local_x1 - prev.x1;
-    local_w > 120.0
+    !boundary_guard
+        && local_w > 120.0
         && trailing_gap > 0.25 * local_w
         && next.first_word_width > 0.0
         && trailing_gap > next.first_word_width + 1.5 * max_fs
@@ -849,6 +890,142 @@ pub(super) fn ends_without_join_space(text: &str) -> bool {
             .is_some_and(|prev| !prev.is_whitespace())
 }
 
+fn is_cjk_no_space_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3000..=0x303F
+            | 0x3040..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+    )
+}
+
+pub(super) fn is_no_space_line_join_pair(prev_text: &str, next_text: &str) -> bool {
+    let (Some(prev_ch), Some(next_ch)) = (prev_text.chars().next_back(), next_text.chars().next())
+    else {
+        return false;
+    };
+    if is_cjk_no_space_char(prev_ch) && is_cjk_no_space_char(next_ch) {
+        return true;
+    }
+    if prev_ch == '\u{2212}' && next_ch == '\u{2212}' {
+        return true;
+    }
+    if matches!(prev_ch, '}' | ']' | ')') && matches!(next_ch, '{' | '[') {
+        return true;
+    }
+    if matches!(prev_ch, ',' | '.' | ':' | '$' | '/') && next_ch == '\\' {
+        return true;
+    }
+    if prev_ch == '\u{FFFD}' && next_ch == '\u{FFFD}' {
+        return true;
+    }
+    if prev_ch == '?'
+        && next_ch.is_ascii_alphanumeric()
+        && prev_text
+            .chars()
+            .rev()
+            .nth(1)
+            .is_some_and(|c| c == '/' || c.is_ascii_alphanumeric())
+        && next_text.contains('=')
+    {
+        return true;
+    }
+    if prev_ch == '\\' && next_ch == '\\' {
+        return true;
+    }
+    prev_ch == '|'
+        && next_ch.is_alphanumeric()
+        && prev_text
+            .chars()
+            .rev()
+            .nth(1)
+            .is_some_and(|c| !c.is_whitespace())
+}
+
+pub(crate) fn is_no_space_boundary(prev_text: &str, next_text: &str) -> bool {
+    if prev_text.is_empty()
+        || next_text.is_empty()
+        || prev_text.ends_with(char::is_whitespace)
+        || next_text.starts_with(char::is_whitespace)
+    {
+        return false;
+    }
+    (ends_without_join_space(prev_text)
+        && !(prev_text.ends_with('“') && next_text.starts_with('‘')))
+        || next_text.starts_with([',', '.', ';', ':', ')', ']', '’', '”', '—'])
+        || is_no_space_line_join_pair(prev_text, next_text)
+}
+
+fn runs_tail_str(runs: &[DocRun]) -> String {
+    let mut chars: Vec<char> = Vec::with_capacity(2);
+    for run in runs.iter().rev() {
+        for ch in run.text.chars().rev() {
+            chars.push(ch);
+            if chars.len() == 2 {
+                chars.reverse();
+                return chars.into_iter().collect();
+            }
+        }
+    }
+    chars.reverse();
+    chars.into_iter().collect()
+}
+
+fn runs_head_str(runs: &[DocRun]) -> &str {
+    runs.iter()
+        .find(|r| !r.text.is_empty())
+        .map_or("", |r| r.text.as_str())
+}
+
+fn compute_first_word_width(spans: &[IndexedSpan<'_>]) -> f64 {
+    let Some(first) = spans.first().map(|s| s.span) else {
+        return 0.0;
+    };
+    let total_chars = first.text.chars().count();
+    let lead_chars = first
+        .text
+        .chars()
+        .take_while(|c| !c.is_whitespace())
+        .count();
+    if lead_chars < total_chars {
+        let span_w = (first.x1 - first.x0).max(0.0);
+        return if total_chars == 0 {
+            0.0
+        } else {
+            span_w * (lead_chars as f64 / total_chars as f64)
+        };
+    }
+    let start_x0 = first.x0;
+    let mut end_x1 = first.x1;
+    let mut prev = first;
+    for item in &spans[1..] {
+        let next = item.span;
+        let eff_fs = prev.font_size_pt.max(next.font_size_pt).max(1.0);
+        let gap = next.x0 - prev.x1;
+        if prev.followed_by_space || next.preceded_by_space || gap > WORD_SPACE_GAP_RATIO * eff_fs {
+            break;
+        }
+        let n_total = next.text.chars().count();
+        let n_lead = next
+            .text
+            .chars()
+            .take_while(|c| !c.is_whitespace())
+            .count();
+        if n_lead < n_total {
+            if n_total > 0 {
+                end_x1 = end_x1.max(next.x0 + (next.x1 - next.x0).max(0.0) * (n_lead as f64 / n_total as f64));
+            }
+            break;
+        }
+        end_x1 = end_x1.max(next.x1);
+        prev = next;
+    }
+    (end_x1 - start_x0).max(0.0)
+}
+
 pub(super) fn finalize_paragraph(
     ctx: &ParagraphAlignCtx,
     lines: &[&TextLine],
@@ -859,14 +1036,18 @@ pub(super) fn finalize_paragraph(
 
     for (line_idx, line) in lines.iter().enumerate() {
         if line_idx > 0 {
-            let needs_space = runs.last().is_some_and(|r| {
-                !ends_without_join_space(&r.text)
-                    || (r.text.ends_with('“')
-                        && line.runs.first().is_some_and(|next| next.text.starts_with('‘')))
-            }) && !line
-                .runs
-                .first()
-                .is_some_and(|r| r.text.starts_with([',', '.', ';', ':', ')', ']', '’', '”', '—']));
+            let prev_line = lines[line_idx - 1];
+            let last_already_ws = runs
+                .last()
+                .is_some_and(|r| r.text.ends_with(char::is_whitespace));
+            let needs_space = if last_already_ws {
+                false
+            } else if prev_line.ends_with_explicit_space {
+                true
+            } else {
+                let next_text = runs_head_str(&line.runs);
+                !is_no_space_boundary(text_preview.as_str(), next_text)
+            };
             if needs_space && let Some(last) = runs.last_mut() {
                 last.text.push(' ');
                 text_preview.push(' ');

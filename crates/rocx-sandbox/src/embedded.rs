@@ -23,6 +23,10 @@ use rocx_store::{
 use crate::protocol::ValidatedEmbeddedFont;
 
 const MAX_PREDECODED_MEDIA_BYTES: usize = 128 * 1024 * 1024;
+/// Combined ceiling for raw package binary parts + predecoded media so the worker IPC
+/// response stays safely beneath `SandboxPolicy::standard().max_ipc_response_bytes` (`256 MiB`)
+/// after XML DOM and postcard framing overhead.
+const IPC_PREDECODE_HEADROOM_BYTES: usize = 208 * 1024 * 1024;
 const MAX_SVG_STATE_DEPTH: usize = 256;
 const MAX_SVG_COMMANDS: usize = 100_000;
 
@@ -33,8 +37,9 @@ pub(crate) use self::validate::validate_predecoded_media_cache;
 pub(crate) use self::validate::validate_predecoded_svg_commands;
 #[cfg(test)]
 use self::validate::{
-    estimate_predecoded_entry_bytes, is_image_part, ole_extension_passthrough_reason,
-    sanitize_image_or_svg, try_insert_predecoded,
+    effective_predecode_budget_bytes, estimate_predecoded_entry_bytes, is_image_part,
+    ole_extension_passthrough_reason, sanitize_image_or_svg, sanitize_image_or_svg_with_budget,
+    try_insert_predecoded,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -470,3 +470,45 @@ fn stripping_executable_or_oversized_ole_scrubs_dangling_ole_object_ref() {
     assert!(!doc_xml.contains("rId2"), "dangling OLE rId2 must be scrubbed: {doc_xml}");
     assert!(doc_xml.contains("imagedata") && doc_xml.contains("rId1"));
 }
+
+#[test]
+fn predecode_budget_shrinks_for_large_raw_media_packages_while_preserving_probes() {
+    assert_eq!(
+        super::effective_predecode_budget_bytes(0),
+        super::MAX_PREDECODED_MEDIA_BYTES
+    );
+    assert_eq!(
+        super::effective_predecode_budget_bytes(80 * 1024 * 1024),
+        super::MAX_PREDECODED_MEDIA_BYTES
+    );
+    assert_eq!(
+        super::effective_predecode_budget_bytes(168 * 1024 * 1024),
+        40 * 1024 * 1024
+    );
+    assert_eq!(super::effective_predecode_budget_bytes(208 * 1024 * 1024), 0);
+    assert_eq!(super::effective_predecode_budget_bytes(250 * 1024 * 1024), 0);
+
+    let part_tif = PartId::new("word/media/large_pkg.tiff").expect("part");
+    let tiff_bytes = minimal_rgba_tiff_4x4();
+    let mut out = super::SanitizedEmbeddedArtifacts::default();
+    let mut cached = 0usize;
+    let mut warnings = Vec::new();
+    super::sanitize_image_or_svg_with_budget(
+        &part_tif,
+        Some("image/tiff"),
+        &tiff_bytes,
+        &mut out,
+        &mut cached,
+        0,
+        &mut warnings,
+    );
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert!(
+        out.preprobed_media.contains_key(&part_tif),
+        "dimensions must still be probed when predecode budget is exhausted"
+    );
+    assert!(
+        out.predecoded_media.is_empty(),
+        "predecoded cache must respect zero remaining IPC headroom"
+    );
+}

@@ -1,7 +1,8 @@
 use super::{
     Arc, BTreeMap, BTreeSet, BrushStrokeStyle, DiscoveryMode, DisplayCommand,
-    EXECUTABLE_BLOCKLIST_EXTENSIONS, FontPartRef, FontRegistry, ImportWarning, ImportWarningKind,
-    MAX_BRUSH_STOPS, MAX_CUSTOM_DASH_ELEMENTS, MAX_EMBEDDED_FONT_BYTES, MAX_EMBEDDED_OBJECT_BYTES,
+    EXECUTABLE_BLOCKLIST_EXTENSIONS, FontPartRef, FontRegistry, IPC_PREDECODE_HEADROOM_BYTES,
+    ImportWarning, ImportWarningKind, MAX_BRUSH_STOPS, MAX_CUSTOM_DASH_ELEMENTS,
+    MAX_EMBEDDED_FONT_BYTES, MAX_EMBEDDED_OBJECT_BYTES,
     MAX_IMAGE_DIMENSION_PX, MAX_LAYER_BLUR_RADIUS_PT, MAX_PAINT_COORD_PT,
     MAX_PAINT_STROKE_WIDTH_PT, MAX_PATTERN_TILE_DIM_PT, MAX_PREDECODED_MEDIA_BYTES,
     MAX_RASTER_PIXELS, MAX_SVG_COMMANDS, MAX_SVG_STATE_DEPTH, OoxmlElement, OoxmlNode,
@@ -451,15 +452,35 @@ pub(crate) fn validate_predecoded_media_cache(cache: &PredecodedMediaCache) -> R
     Ok(())
 }
 
+pub(super) fn effective_predecode_budget_bytes(raw_package_bytes: usize) -> usize {
+    MAX_PREDECODED_MEDIA_BYTES.min(IPC_PREDECODE_HEADROOM_BYTES.saturating_sub(raw_package_bytes))
+}
+
 pub(super) fn try_insert_predecoded(
     out: &mut SanitizedEmbeddedArtifacts,
     cached_bytes: &mut usize,
     part_id: &PartId,
     entry: PredecodedMediaEntry,
 ) {
+    try_insert_predecoded_with_budget(
+        out,
+        cached_bytes,
+        MAX_PREDECODED_MEDIA_BYTES,
+        part_id,
+        entry,
+    );
+}
+
+fn try_insert_predecoded_with_budget(
+    out: &mut SanitizedEmbeddedArtifacts,
+    cached_bytes: &mut usize,
+    budget_bytes: usize,
+    part_id: &PartId,
+    entry: PredecodedMediaEntry,
+) {
     let entry_bytes = estimate_predecoded_entry_bytes(&entry);
     let next_total = cached_bytes.saturating_add(entry_bytes);
-    if next_total <= MAX_PREDECODED_MEDIA_BYTES {
+    if next_total <= budget_bytes {
         *cached_bytes = next_total;
         out.predecoded_media.insert(part_id.clone(), entry);
     }
@@ -514,6 +535,12 @@ pub fn sanitize_embedded_elements(
         }
     }
 
+    let raw_package_bytes: usize = pkg
+        .raw_parts()
+        .values()
+        .fold(0usize, |acc, b| acc.saturating_add(b.len()));
+    let predecode_budget = effective_predecode_budget_bytes(raw_package_bytes);
+
     for (part_id, bytes) in pkg.raw_parts() {
         let key = part_name_key(part_id.as_str());
         let ct = pkg
@@ -553,12 +580,13 @@ pub fn sanitize_embedded_elements(
             continue;
         }
         if image_keys.contains(&key) || is_image_part(part_id, ct.as_deref(), bytes) {
-            sanitize_image_or_svg(
+            sanitize_image_or_svg_with_budget(
                 part_id,
                 ct.as_deref(),
                 bytes,
                 &mut out,
                 &mut cached_media_bytes,
+                predecode_budget,
                 warnings,
             );
         }
@@ -588,12 +616,33 @@ pub(super) fn strip_executable_parts(
     }
 }
 
+#[cfg(test)]
 pub(super) fn sanitize_image_or_svg(
     part_id: &PartId,
     content_type: Option<&str>,
     bytes: &[u8],
     out: &mut SanitizedEmbeddedArtifacts,
     cached_media_bytes: &mut usize,
+    warnings: &mut Vec<ImportWarning>,
+) {
+    sanitize_image_or_svg_with_budget(
+        part_id,
+        content_type,
+        bytes,
+        out,
+        cached_media_bytes,
+        MAX_PREDECODED_MEDIA_BYTES,
+        warnings,
+    );
+}
+
+pub(super) fn sanitize_image_or_svg_with_budget(
+    part_id: &PartId,
+    content_type: Option<&str>,
+    bytes: &[u8],
+    out: &mut SanitizedEmbeddedArtifacts,
+    cached_media_bytes: &mut usize,
+    predecode_budget: usize,
     warnings: &mut Vec<ImportWarning>,
 ) {
     if is_svg_part(part_id.as_str(), content_type, bytes) {
@@ -627,9 +676,10 @@ pub(super) fn sanitize_image_or_svg(
                         external_refs_stripped: probed.rejected_external_refs,
                     },
                 );
-                try_insert_predecoded(
+                try_insert_predecoded_with_budget(
                     out,
                     cached_media_bytes,
+                    predecode_budget,
                     part_id,
                     PredecodedMediaEntry::Svg {
                         width_px,
@@ -670,9 +720,10 @@ pub(super) fn sanitize_image_or_svg(
                     dpi,
                 },
             );
-            try_insert_predecoded(
+            try_insert_predecoded_with_budget(
                 out,
                 cached_media_bytes,
+                predecode_budget,
                 part_id,
                 PredecodedMediaEntry::Raster {
                     raster: Arc::new(raster),

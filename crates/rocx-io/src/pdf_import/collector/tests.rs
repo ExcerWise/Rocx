@@ -429,3 +429,64 @@ fn truncates_excess_images_gracefully_with_dropped_count() {
         imported.warnings
     );
 }
+
+#[test]
+fn records_followed_by_space_and_from_actual_text_flags() {
+    let stream = concat!(
+        "BT /F1 12 Tf 72 700 Td (and/ ) Tj 0 -14 Td (or) Tj ET\n",
+        "/Span << /ActualText (Hello) >> BDC 72 660 24 12 re f EMC\n",
+        "/Span << /ActualText ( ) >> BDC 96 660 4 12 re f EMC\n",
+        "BT /F1 12 Tf 100 660 Td (world) Tj ET\n",
+    );
+    let body = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf_bytes = build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &body,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ]);
+    let pdf = Pdf::new(pdf_bytes).expect("valid pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    let spans = &pages[0].spans;
+    assert_eq!(spans.len(), 4, "got {spans:?}");
+    assert_eq!(spans[0].text, "and/");
+    assert!(spans[0].followed_by_space);
+    assert!(!spans[0].from_actual_text);
+    assert_eq!(spans[2].text, "Hello");
+    assert!(spans[2].from_actual_text);
+    assert!(spans[2].followed_by_space);
+    assert_eq!(spans[3].text, "world");
+    assert!(!spans[3].from_actual_text);
+}
+
+#[test]
+fn rtl_or_actual_text_hyphen_span_sets_followed_by_space_without_mutating_text() {
+    let stream = concat!(
+        "/Span << /ActualText <FEFF06860627067E0020062F064806450020002D> >> BDC 100 700 40 12 re f EMC\n",
+        "/Span << /ActualText ( ) >> BDC 140 700 4 12 re f EMC\n",
+        "BT /F1 12 Tf 144 700 Td (1379) Tj ET\n",
+    );
+    let body = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf_bytes = build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &body,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ]);
+    let pdf = Pdf::new(pdf_bytes).expect("valid pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    let spans = &pages[0].spans;
+    assert_eq!(spans.len(), 2, "got {spans:?}");
+    assert!(spans[0].from_actual_text);
+    assert!(spans[0].followed_by_space);
+    assert!(spans[0].text.ends_with('-'), "must not append trailing space: {:?}", spans[0].text);
+    assert_eq!(spans[1].text, "1379");
+}

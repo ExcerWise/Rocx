@@ -192,8 +192,8 @@ fn ratio_guard_grants_deflate_max_grace_to_small_entries_only() {
         Err(StoreError::Contract(EngineError::ResourceLimitExceeded(_)))
     ));
 
-    // Metafile parts (.emf/.wmf) permit up to 32 MiB high-ratio payloads (e.g. thumbnail.emf).
-    let big_emf = vec![0u8; 25_165_825];
+    // Metafile parts (.emf/.wmf) permit up to 64 MiB high-ratio payloads (e.g. 54 MiB thumbnail.emf).
+    let big_emf = vec![0u8; 55 * 1024 * 1024];
     let emf_zip = build_single_entry_zip(
         "docProps/thumbnail.emf",
         &big_emf,
@@ -361,5 +361,68 @@ fn zip_reader_accepts_exact_length_entry_with_stale_or_zero_crc32() {
     assert!(matches!(
         read_zip_bounded(&bad_size, &ResourceLimits::DEFAULT),
         Err(StoreError::Io(_))
+    ));
+}
+
+#[test]
+fn zip_reader_normalizes_safe_windows_backslash_entries_and_blocks_unsafe_paths() {
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer.start_file("customXml\\", opts).unwrap();
+        writer.start_file("customXml\\item1.xml", opts).unwrap();
+        writer.write_all(b"<root/>").unwrap();
+        writer
+            .start_file("customXml\\_rels\\item1.xml.rels", opts)
+            .unwrap();
+        writer.write_all(b"<Relationships/>").unwrap();
+        writer.finish().unwrap();
+    }
+    let pkg = read_zip_bounded(&cursor.into_inner(), &ResourceLimits::DEFAULT)
+        .expect("safe backslash ZIP entries must normalize to forward slashes");
+    assert_eq!(pkg.len(), 2);
+    assert_eq!(pkg.get("customXml/item1.xml").unwrap().bytes, b"<root/>");
+    assert_eq!(
+        pkg.get("customXml/_rels/item1.xml.rels").unwrap().bytes,
+        b"<Relationships/>"
+    );
+
+    // Unsafe backslash paths (traversal, UNC, Windows drive prefix, empty segments) remain rejected.
+    for bad in [
+        "..\\evil.xml",
+        "word\\..\\secret.xml",
+        "\\\\server\\share\\doc.xml",
+        "C:\\Windows\\win.ini",
+        "word\\\\document.xml",
+        "word\\%2e%2e\\secret.xml",
+    ] {
+        let zip = build_single_entry_zip(bad, b"<x/>", CompressionMethod::Stored);
+        assert!(
+            matches!(
+                read_zip_bounded(&zip, &ResourceLimits::DEFAULT),
+                Err(StoreError::BadPartName(_))
+            ),
+            "expected BadPartName for `{bad}`"
+        );
+    }
+
+    // Duplicate entries differing only in separator style must be rejected.
+    let mut dup = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut dup);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer.start_file("customXml/item1.xml", opts).unwrap();
+        writer.write_all(b"<a/>").unwrap();
+        writer.start_file("customXml\\item1.xml", opts).unwrap();
+        writer.write_all(b"<b/>").unwrap();
+        writer.finish().unwrap();
+    }
+    assert!(matches!(
+        read_zip_bounded(&dup.into_inner(), &ResourceLimits::DEFAULT),
+        Err(StoreError::PackageInvariant {
+            code: PackageInvariantCode::DuplicatePartName,
+            ..
+        })
     ));
 }

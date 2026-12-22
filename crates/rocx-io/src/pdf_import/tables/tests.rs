@@ -163,6 +163,8 @@ fn make_span(text: &str, x0: f64, x1: f64, y: f64, fs: f64, bold: bool) -> Extra
         italic: false,
         color: Rgba8::BLACK,
         preceded_by_space: false,
+        followed_by_space: false,
+        from_actual_text: false,
     }
 }
 

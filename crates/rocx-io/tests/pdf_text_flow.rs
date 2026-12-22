@@ -43,6 +43,8 @@ fn reconstruct(lines: &[&str]) -> String {
                 italic: false,
                 color: Rgba8::BLACK,
                 preceded_by_space: false,
+                followed_by_space: false,
+                from_actual_text: false,
             }
         })
         .collect();

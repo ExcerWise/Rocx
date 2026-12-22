@@ -617,4 +617,29 @@ fn command_needs_actual_text_covers_gid0_synthesis_outlined_and_pua() {
         &make_sem("A", 0..0),
         None
     ));
+    assert!(super::command_needs_actual_text(
+        &normal_cmd,
+        &make_sem("(", 0..1),
+        None
+    ));
+    assert!(super::command_needs_actual_text(
+        &normal_cmd,
+        &make_sem(")", 0..1),
+        None
+    ));
+    for bracket in ["[", "]", "{", "}", "«", "»", "\u{FD3E}", "\u{FD3F}"] {
+        assert!(
+            super::command_needs_actual_text(
+                &normal_cmd,
+                &make_sem(bracket, 0..bracket.len()),
+                None
+            ),
+            "expected ActualText for standalone bracket {bracket:?}"
+        );
+    }
+    assert!(!super::command_needs_actual_text(
+        &normal_cmd,
+        &make_sem("(A)", 0..3),
+        None
+    ));
 }

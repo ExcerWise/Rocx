@@ -27,8 +27,8 @@ use crate::{
     RasterImageData, Rgba8, StrokeCap, StrokeDash, StrokeJoin,
 };
 
-/// Hard cap on decoded raster pixels (`16_777_216` px = `64 MiB` at `RGBA8`).
-pub const MAX_RASTER_PIXELS: u64 = 16_777_216;
+/// Hard cap on decoded raster pixels (single source of truth in `rocx-layout`).
+pub use rocx_layout::MAX_RASTER_PIXELS;
 
 /// Maximum nested group / sub-SVG recursion depth during `usvg` translation.
 const MAX_SVG_WALK_DEPTH: usize = 64;

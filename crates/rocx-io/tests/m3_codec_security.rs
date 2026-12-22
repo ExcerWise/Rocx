@@ -442,10 +442,10 @@ fn hostile_pdfs_fail_cleanly_within_one_second_without_panics() {
         Err(IoError::LimitExceeded(_))
     ));
 
-    // 5000 x 5000 = 25_000_000 > MAX_RASTER_PIXELS (16_777_216), each edge <= MAX_IMAGE_DIMENSION_PX
-    const { assert!(5_000 <= MAX_IMAGE_DIMENSION_PX) };
-    const { assert!(5_000_u64 * 5_000_u64 > MAX_RASTER_PIXELS) };
-    let over_px_img = "<< /Type /XObject /Subtype /Image /Width 5000 /Height 5000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 0 >>\nstream\n\nendstream";
+    // 12000 x 12000 = 144_000_000 > MAX_RASTER_PIXELS (134_217_728), each edge <= MAX_IMAGE_DIMENSION_PX
+    const { assert!(12_000 <= MAX_IMAGE_DIMENSION_PX) };
+    const { assert!(12_000_u64 * 12_000_u64 > MAX_RASTER_PIXELS) };
+    let over_px_img = "<< /Type /XObject /Subtype /Image /Width 12000 /Height 12000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 0 >>\nstream\n\nendstream";
     let over_px_pdf = build_classic_pdf(
         &[
             "<< /Type /Catalog /Pages 2 0 R >>",

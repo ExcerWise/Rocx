@@ -112,9 +112,9 @@ fn streaming_entry_cap(
 /// Entries below `inflate_ratio_floor_bytes` are already exempt from any ratio check, so the
 /// package-level amplification bound (`max_package_bytes`) is unchanged by this grace.
 const SMALL_ENTRY_RATIO_GRACE_BYTES: usize = 4 * 1024 * 1024;
-/// Extended grace (`32 MiB`) for `.emf`/`.wmf` metafiles (including `docProps/thumbnail.emf`),
+/// Extended grace (`64 MiB`) for `.emf`/`.wmf` metafiles (including `docProps/thumbnail.emf`),
 /// which routinely contain large blank/solid bitmaps that deflate 100–500:1 in Word documents.
-const METAFILE_RATIO_GRACE_BYTES: usize = 32 * 1024 * 1024;
+const METAFILE_RATIO_GRACE_BYTES: usize = 64 * 1024 * 1024;
 /// Theoretical maximum DEFLATE compression ratio; honest streams never exceed about 1032:1.
 const DEFLATE_MAX_RATIO: usize = 1_032;
 
@@ -154,6 +154,7 @@ fn ratio_cap_bytes_for_part(
     ratio_cap_bytes_with_grace(compressed, limits, grace_cap)
 }
 
+#[cfg(test)]
 fn ratio_cap_bytes(compressed: usize, limits: &ResourceLimits) -> usize {
     ratio_cap_bytes_with_grace(compressed, limits, SMALL_ENTRY_RATIO_GRACE_BYTES)
 }
@@ -240,6 +241,23 @@ fn enforce_entry_limits(
     Ok(next_total)
 }
 
+/// Normalizes a ZIP central-directory entry name into a canonical [`PartId`].
+///
+/// Third-party Windows DOCX producers occasionally emit `\` path separators inside ZIP headers
+/// (e.g. `customXml\item1.xml`) while `[Content_Types].xml` and `.rels` use `/`. Safe internal
+/// separators are normalized to `/` before [`normalize_part_name`] enforces all traversal, UNC,
+/// drive-prefix, and segment invariants.
+fn normalize_zip_entry_name(raw_zip_name: &str) -> Result<PartId, StoreError> {
+    if !raw_zip_name.contains('\\') {
+        return normalize_part_name(raw_zip_name);
+    }
+    if raw_zip_name.starts_with("\\\\") || raw_zip_name.starts_with("//") {
+        return Err(StoreError::BadPartName(raw_zip_name.to_owned()));
+    }
+    let slashed = raw_zip_name.replace('\\', "/");
+    normalize_part_name(&slashed).map_err(|_| StoreError::BadPartName(raw_zip_name.to_owned()))
+}
+
 /// Reads an OPC ZIP archive while enforcing encrypted-file rejection, path guards, and `limits`.
 pub fn read_zip_bounded(
     bytes: &[u8],
@@ -281,11 +299,11 @@ pub fn read_zip_bounded(
         }
 
         let raw_zip_name = meta.name().map_err(map_zip_error)?.into_owned();
-        if raw_zip_name.ends_with('/') {
+        if raw_zip_name.ends_with('/') || raw_zip_name.ends_with('\\') {
             continue;
         }
 
-        let part_id = normalize_part_name(&raw_zip_name)?;
+        let part_id = normalize_zip_entry_name(&raw_zip_name)?;
         let key = part_name_key(part_id.as_str());
         if by_key.contains_key(&key) {
             return Err(StoreError::PackageInvariant {
@@ -357,12 +375,13 @@ fn measure_entry_compressed_len(
 }
 
 fn choose_large_entry_options(
+    part_id: &PartId,
     data: &[u8],
     base_options: SimpleFileOptions,
 ) -> Result<SimpleFileOptions, StoreError> {
     let limits = &ResourceLimits::DEFAULT;
     let default_comp = measure_entry_compressed_len(data, base_options)?;
-    if data.len() <= ratio_cap_bytes(default_comp, limits) {
+    if data.len() <= ratio_cap_bytes_for_part(part_id, default_comp, limits) {
         return Ok(base_options);
     }
 
@@ -370,7 +389,7 @@ fn choose_large_entry_options(
         .compression_method(CompressionMethod::Deflated)
         .compression_level(Some(1));
     let level1_comp = measure_entry_compressed_len(data, level1_options)?;
-    if data.len() <= ratio_cap_bytes(level1_comp, limits) {
+    if data.len() <= ratio_cap_bytes_for_part(part_id, level1_comp, limits) {
         return Ok(level1_options);
     }
 
@@ -411,7 +430,7 @@ pub fn write_zip_deterministic(entries: &[(String, &[u8])]) -> Result<Vec<u8>, S
         let mut writer = ZipWriter::new(&mut cursor);
         for (_, part_id, data) in normalized {
             let entry_options = if data.len() > SMALL_ENTRY_RATIO_GRACE_BYTES {
-                choose_large_entry_options(data, options)?
+                choose_large_entry_options(&part_id, data, options)?
             } else {
                 options
             };

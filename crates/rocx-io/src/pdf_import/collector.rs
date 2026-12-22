@@ -76,6 +76,10 @@ pub struct ExtractedGlyphSpan {
     pub color: Rgba8,
     /// `true` when an explicit PDF space glyph preceded this span.
     pub preceded_by_space: bool,
+    /// `true` when an explicit PDF space glyph or whitespace `/ActualText` immediately followed this span.
+    pub followed_by_space: bool,
+    /// `true` when extracted from a `/Span << /ActualText ... >>` marked-content frame (logical Unicode order).
+    pub from_actual_text: bool,
 }
 
 /// Axis-aligned horizontal or vertical stroke or thin filled rule in top-down page points.
@@ -312,11 +316,21 @@ impl<'p> PdfExtractDevice<'p> {
         // Keep an explicit space after a hyphen when the next word wraps.
         // Otherwise reconstruction treats the hyphen as part of a compound.
         if let Some(last) = self.spans.last_mut()
-            && last.text.ends_with(['-', '\u{2013}'])
             && (last.baseline_y - baseline_y).abs() <= BASELINE_SPAN_RATIO * font_size_pt
-            && (last.x1 - x0).abs() <= 0.25 * font_size_pt
+            && (last.x1 - x0).abs() <= 0.35 * font_size_pt
         {
-            last.text.push(' ');
+            last.followed_by_space = true;
+            if !last.from_actual_text
+                && last.text.ends_with(['-', '\u{2013}'])
+                && !last.text.chars().any(|c| {
+                    matches!(
+                        unicode_bidi::bidi_class(c),
+                        unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
+                    )
+                })
+            {
+                last.text.push(' ');
+            }
         }
         self.pending_space = Some((baseline_y, x0, font_size_pt));
     }
@@ -482,6 +496,8 @@ impl<'p> PdfExtractDevice<'p> {
                     italic,
                     color,
                     preceded_by_space,
+                    followed_by_space: false,
+                    from_actual_text: false,
                 });
             }
         }

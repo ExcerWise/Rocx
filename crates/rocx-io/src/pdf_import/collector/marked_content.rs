@@ -91,6 +91,8 @@ impl MarkedContentFrame {
                 italic: self.italic,
                 color: self.color,
                 preceded_by_space,
+                followed_by_space: false,
+                from_actual_text: true,
             });
         }
         let (x0, y0, x1, y1) = self.path_bounds?;
@@ -109,6 +111,8 @@ impl MarkedContentFrame {
             italic: false,
             color: self.path_color,
             preceded_by_space,
+            followed_by_space: false,
+            from_actual_text: true,
         })
     }
 }

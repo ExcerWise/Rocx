@@ -45,7 +45,7 @@ fn terminal_hyphen_retains_a_paragraph_gap() {
         top_border: None,
         bottom_border: None,
     };
-    state.append_paragraph(&para).unwrap();
+    state.append_paragraph(&para, true).unwrap();
     assert!(state.body_xml.contains("<w:suppressAutoHyphens/>"));
     assert!(state.body_xml.contains(r#"<w:spacing w:after="320"/>"#));
 }
@@ -276,7 +276,7 @@ fn emits_spacing_indent_tabs_underline_and_borders_in_ooxml_order() {
         }),
         bottom_border: None,
     };
-    state.append_paragraph(&para).unwrap();
+    state.append_paragraph(&para, false).unwrap();
     assert!(state.body_xml.contains(r#"<w:pBdr><w:top w:val="single" w:sz="4" w:space="4" w:color="000000"/></w:pBdr>"#));
     assert!(state.body_xml.contains(r#"<w:spacing w:before="40" w:after="2660" w:line="403" w:lineRule="atLeast"/>"#));
     assert!(state.body_xml.contains(r#"<w:ind w:left="360" w:hanging="360"/>"#));
@@ -450,7 +450,7 @@ fn terminal_hyphen_retains_gap_even_with_explicit_line_spacing() {
         top_border: None,
         bottom_border: None,
     };
-    state.append_paragraph(&para).unwrap();
+    state.append_paragraph(&para, true).unwrap();
     assert!(state.body_xml.contains("<w:suppressAutoHyphens/>"));
     assert!(
         state
@@ -489,7 +489,7 @@ fn heading_preserves_style_after_spacing_and_emits_suppress_auto_hyphens_for_sla
         }
     };
     let heading = make_para("Section", Some(3), Some(12.6));
-    state.append_paragraph(&heading).unwrap();
+    state.append_paragraph(&heading, false).unwrap();
     assert!(
         !state.body_xml.contains(r#"w:after="0""#),
         "heading must not override Heading3 w:after: {}",
@@ -498,23 +498,149 @@ fn heading_preserves_style_after_spacing_and_emits_suppress_auto_hyphens_for_sla
 
     let mut slash_state = super::DocxBuildState::new(&opts, &[]);
     slash_state
-        .append_paragraph(&make_para("subsistence/personal", None, None))
+        .append_paragraph(&make_para("subsistence/personal", None, None), false)
         .unwrap();
     assert!(slash_state.body_xml.contains("<w:suppressAutoHyphens/>"));
 
     let mut dash_state = super::DocxBuildState::new(&opts, &[]);
     dash_state
-        .append_paragraph(&make_para("3001\u{2013}3013", None, None))
+        .append_paragraph(&make_para("3001\u{2013}3013", None, None), false)
         .unwrap();
     assert!(dash_state.body_xml.contains("<w:suppressAutoHyphens/>"));
 
     let mut spaced_heading = make_para("p", Some(3), Some(12.0));
     spaced_heading.space_after_pt = 18.0;
     let mut heading_state = super::DocxBuildState::new(&opts, &[]);
-    heading_state.append_paragraph(&spaced_heading).unwrap();
+    heading_state.append_paragraph(&spaced_heading, false).unwrap();
     assert!(
         heading_state.body_xml.contains(r#"w:after="360""#),
         "expected heading with >12pt gap to emit w:after=360: {}",
         heading_state.body_xml
     );
+}
+
+#[test]
+fn emits_bidi_and_suppress_auto_hyphens_and_borderless_cell_margins_in_schema_order() {
+    use crate::pdf_import::structure::{DocBorder, DocTable, DocTableCell, DocTableRow};
+
+    let opts = ImportOptions::default();
+    let make_para = |text: &str| DocParagraph {
+        heading_level: None,
+        runs: vec![DocRun {
+            text: text.to_owned(),
+            font_family: "Calibri".to_owned(),
+            font_size_pt: 11.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            color: Rgba8::BLACK,
+        }],
+        align: None,
+        indent_left_pt: 0.0,
+        indent_hanging_pt: 0.0,
+        indent_first_line_pt: 0.0,
+        line_spacing_pt: None,
+        space_before_pt: 0.0,
+        space_after_pt: 0.0,
+        top_border: None,
+        bottom_border: None,
+    };
+
+    // 1. RTL paragraph emits <w:bidi/> after <w:suppressAutoHyphens/> and before <w:spacing/>.
+    let mut rtl_state = super::DocxBuildState::new(&opts, &[]);
+    let mut rtl_para = make_para("\u{0633}\u{0644}\u{0627}\u{0645} (1)");
+    rtl_para.space_after_pt = 6.0;
+    rtl_state.append_paragraph(&rtl_para, false).unwrap();
+    let sup_pos = rtl_state.body_xml.find("<w:suppressAutoHyphens/>").unwrap();
+    let bidi_pos = rtl_state.body_xml.find("<w:bidi/>").unwrap();
+    let spacing_pos = rtl_state.body_xml.find("<w:spacing").unwrap();
+    assert!(sup_pos < bidi_pos && bidi_pos < spacing_pos);
+
+    // 2. LTR paragraph with braces/parens emits <w:suppressAutoHyphens/> and no <w:bidi/>.
+    let mut ltr_state = super::DocxBuildState::new(&opts, &[]);
+    ltr_state.append_paragraph(&make_para("\\textcolor{ins}"), false).unwrap();
+    assert!(ltr_state.body_xml.contains("<w:suppressAutoHyphens/>"));
+    assert!(!ltr_state.body_xml.contains("<w:bidi/>"));
+
+    // 3. Plain borderless table keeps default cell margins and widens spare evenly up to 216 twips.
+    let borderless = DocTable {
+        ruled: false,
+        border_color: Rgba8::BLACK,
+        indent_left_pt: 0.0,
+        col_widths_pt: vec![60.0, 60.0],
+        rows: vec![DocTableRow {
+            cells: vec![
+                DocTableCell {
+                    col_span: 1,
+                    v_merge: None,
+                    paragraphs: vec![make_para("186")],
+                    top_border: None,
+                    bottom_border: None,
+                },
+                DocTableCell {
+                    col_span: 1,
+                    v_merge: None,
+                    paragraphs: vec![make_para("5.3")],
+                    top_border: None,
+                    bottom_border: None,
+                },
+            ],
+        }],
+    };
+    let mut tbl_state = super::DocxBuildState::new(&opts, &[]);
+    tbl_state.append_table(&borderless, &opts, 612.0).unwrap();
+    let bdr_pos = tbl_state.body_xml.find("<w:tblBorders>").unwrap();
+    let mar_pos = tbl_state
+        .body_xml
+        .find(r#"<w:tblCellMar><w:left w:w="40" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tblCellMar>"#)
+        .unwrap();
+    let look_pos = tbl_state.body_xml.find("<w:tblLook").unwrap();
+    assert!(bdr_pos < mar_pos && mar_pos < look_pos);
+    assert!(
+        tbl_state.body_xml.contains(r#"<w:gridCol w:w="1280"/>"#),
+        "expected 1200 + 80 twips: {}",
+        tbl_state.body_xml
+    );
+
+    // 3b. Full-width borderless table with spare == 0 is unchanged.
+    let mut tight_cols = vec![4_680_u32, 4_680_u32];
+    super::widen_borderless_cols_for_cell_margins(&mut tight_cols, 612.0);
+    assert_eq!(tight_cols, vec![4_680, 4_680]);
+
+    // 3c. styles.xml disables synthetic CJK autoSpaceDE/autoSpaceDN.
+    let styles = super::build_styles_xml();
+    assert!(styles.contains(r#"<w:autoSpaceDE w:val="0"/><w:autoSpaceDN w:val="0"/><w:spacing "#));
+
+    // 3d. Boundary spacing emits w:after >= 1.6 * fs on ambiguous pairs, not clean prose.
+    let mut p_slash = make_para("and/");
+    p_slash.runs[0].font_size_pt = 10.0;
+    let p_or = make_para("or");
+    let p_log = make_para("Logdatei.log");
+    let p_pdf = make_para(".pdf");
+    let p_cmt = make_para("attr[] */");
+    let p_uns = make_para("unsigned");
+    assert!(super::paragraph_needs_boundary_gap(&p_slash, Some(&p_or)));
+    assert!(super::paragraph_needs_boundary_gap(&p_log, Some(&p_pdf)));
+    assert!(super::paragraph_needs_boundary_gap(&p_cmt, Some(&p_uns)));
+    assert!(!super::paragraph_needs_boundary_gap(&make_para("Hello."), Some(&make_para("World."))));
+
+    let mut gap_state = super::DocxBuildState::new(&opts, &[]);
+    gap_state.append_paragraph(&p_slash, true).unwrap();
+    assert!(gap_state.body_xml.contains(r#"w:after="320""#));
+
+    // 4. Ruled and signature-border tables omit <w:tblCellMar>.
+    let mut ruled = borderless.clone();
+    ruled.ruled = true;
+    let mut ruled_state = super::DocxBuildState::new(&opts, &[]);
+    ruled_state.append_table(&ruled, &opts, 612.0).unwrap();
+    assert!(!ruled_state.body_xml.contains("<w:tblCellMar>"));
+
+    let mut sig = borderless;
+    sig.rows[0].cells[0].top_border = Some(DocBorder {
+        thickness_pt: 0.75,
+        color: Rgba8::BLACK,
+    });
+    let mut sig_state = super::DocxBuildState::new(&opts, &[]);
+    sig_state.append_table(&sig, &opts, 612.0).unwrap();
+    assert!(!sig_state.body_xml.contains("<w:tblCellMar>"));
 }

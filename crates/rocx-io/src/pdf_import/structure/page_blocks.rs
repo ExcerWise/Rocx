@@ -91,7 +91,7 @@ fn infer_page_margins(
     let first = pages.first()?;
     let page_w = first.width_pt;
     let page_h = first.height_pt;
-    if page_w <= 120.0 || page_h <= 120.0 {
+    if page_w <= 16.0 || page_h <= 16.0 {
         return None;
     }
 
@@ -151,17 +151,19 @@ fn infer_page_margins(
         return None;
     }
 
-    let max_lr = (page_w / 8.0).clamp(18.0, 72.0);
-    let max_tb = (page_h / 8.0).clamp(18.0, 72.0);
-    let left = min_left.clamp(18.0, max_lr);
+    let min_lr = if page_w < 300.0 { 4.0 } else { 18.0 };
+    let min_tb = if page_h < 300.0 { 4.0 } else { 18.0 };
+    let max_lr = (page_w / 8.0).clamp(min_lr, 72.0);
+    let max_tb = (page_h / 8.0).clamp(min_tb, 72.0);
+    let left = min_left.clamp(min_lr, max_lr);
     let right = if min_right.is_finite() {
-        min_right.clamp(18.0, max_lr)
+        min_right.clamp(min_lr, max_lr)
     } else {
         left
     };
-    let top = min_top.clamp(18.0, max_tb);
+    let top = min_top.clamp(min_tb, max_tb);
     let bottom = if min_bottom.is_finite() {
-        min_bottom.clamp(18.0, max_tb)
+        min_bottom.clamp(min_tb, max_tb)
     } else {
         top
     };
@@ -468,12 +470,17 @@ pub(super) fn collect_page_blocks(
         warnings,
     )?;
 
+    let image_boxes: Vec<(f64, f64, f64, f64)> = page
+        .images
+        .iter()
+        .map(|img| (img.x0, img.y0, img.x1, img.y1))
+        .collect();
     let region_boxes: Vec<RegionBox> = regions.iter().map(|r| r.bounds.clone()).collect();
     for (region_idx, region) in regions.into_iter().enumerate() {
         match region.kind {
             PageRegionKind::Lines(line_reg) => {
                 let mut paras =
-                    merge_region_lines_into_paragraphs(page.width_pt, &line_reg, None);
+                    merge_region_lines_into_paragraphs(page.width_pt, &line_reg, None, &image_boxes);
                 for para in paras.drain(..) {
                     let y0 = para.y0;
                     let x0 = para.x0;

@@ -111,11 +111,11 @@ pub const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum raster/SVG pixel width or height admitted during layout probing.
 pub const MAX_IMAGE_DIMENSION_PX: u32 = 16_384;
 
-/// Maximum hypothetical decoded bitmap allocation permitted by `image::Limits`.
-pub const MAX_IMAGE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum hypothetical decoded bitmap allocation permitted by `image::Limits` (`544 MiB` = `512 MiB` RGBA8 + `32 MiB` headroom).
+pub const MAX_IMAGE_ALLOC_BYTES: u64 = 544 * 1024 * 1024;
 
-/// Maximum total decoded raster pixels permitted (`16_777_216` px = `64 MiB` at `RGBA8`).
-pub const MAX_RASTER_PIXELS: u64 = 16_777_216;
+/// Maximum total decoded raster pixels permitted (`134_217_728` px = `128 MiPx` = `512 MiB` at `RGBA8`).
+pub const MAX_RASTER_PIXELS: u64 = 134_217_728;
 
 /// Maximum number of `<inkml:trace>` strokes parsed per embedded InkML graphic.
 pub const MAX_INK_STROKES: usize = 4_096;

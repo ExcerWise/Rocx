@@ -239,6 +239,7 @@ struct TextLine {
     list_marker_has_tab_gap: bool,
     marker_byte_len: usize,
     max_word_gap_ratio: f64,
+    ends_with_explicit_space: bool,
     runs: Vec<DocRun>,
 }
 
@@ -292,6 +293,9 @@ enum PendingBlockKind {
     Table(DocTable),
 }
 
+mod bidi_line;
+pub(crate) use self::bidi_line::is_rtl_runs;
+
 mod page_blocks;
 #[cfg(test)]
 use self::page_blocks::assign_box_region;
@@ -303,7 +307,8 @@ use self::finalize_paragraph::{
     merge_region_lines_into_paragraphs,
 };
 pub(crate) use self::finalize_paragraph::{
-    cluster_indexed_spans_into_baseline_lines, empty_doc_paragraph, reconstruct_cell_paragraphs,
+    cluster_indexed_spans_into_baseline_lines, empty_doc_paragraph, is_no_space_boundary,
+    reconstruct_cell_paragraphs,
 };
 
 struct RegionSplitCtx<'a> {

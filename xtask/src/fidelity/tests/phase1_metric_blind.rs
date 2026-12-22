@@ -944,3 +944,18 @@ fn baseline_render_suspect_allows_isolated_blank_page_when_other_pages_render() 
     .expect("all blank compare");
     assert!(all_blank.baseline_render_suspect);
 }
+
+#[test]
+fn is_unopenable_source_error_recognizes_word_source_crashes_and_invalid_drawing_nesting() {
+    use super::super::is_unopenable_source_error;
+
+    assert!(is_unopenable_source_error(
+        "baseline render (word) failed: exited with 1: You can't put drawing objects into a text box, callout, comment, footnote, or endnote."
+    ));
+    assert!(is_unopenable_source_error(
+        "baseline render (word) failed: exited with 1: The remote procedure call failed. (0x800706BE)"
+    ));
+    assert!(!is_unopenable_source_error(
+        "baseline render (word) failed: timed out after 60s"
+    ));
+}
