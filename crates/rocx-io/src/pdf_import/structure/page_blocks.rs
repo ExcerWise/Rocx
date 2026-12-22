@@ -1,11 +1,17 @@
 use super::{
-    BORDERLESS_ALIGN_TOL_PT, BTreeMap, CancellationToken, DocBlock, DocImage, DocParagraph,
-    ExtractedGlyphSpan, ExtractedPage, ImportWarning, ImportWarningKind, IndexedSpan, IoError,
+    BORDERLESS_ALIGN_TOL_PT, BTreeMap, CancellationToken, DocBlock, DocImage, DocPageMargins,
+    DocParagraph, ExtractedPage, ImportWarning, ImportWarningKind, IndexedSpan, IoError,
     MAX_XY_CUT_DEPTH, MIN_COLUMN_GUTTER_PT, PageRegionKind, PageRegionOutput, PendingBlockKind,
-    PositionedBlock, RegionBox, RegionLines, RegionSplitCtx, StructuredDocument, classify_heading,
-    cluster_indexed_spans_into_baseline_lines, cluster_spans_into_lines, collect_heading_tiers,
-    detect_ruled_tables, detect_whitespace_tables_in_lines, merge_region_lines_into_paragraphs,
+    PendingParagraph, PositionedBlock, RegionBox, RegionLines, RegionSplitCtx, StructuredDocument,
+    classify_heading, cluster_indexed_spans_into_baseline_lines, cluster_spans_into_lines,
+    collect_heading_tiers, detect_ruled_tables, detect_whitespace_tables_in_lines,
+    is_heading_candidate, merge_region_lines_into_paragraphs,
 };
+use crate::pdf_import::tables::{detect_signature_rule_tables, detect_underline_rules};
+
+const DEFAULT_LINE_HEIGHT_FACTOR: f64 = 1.22;
+const MAX_PARAGRAPH_GAP_PT: f64 = 24.0;
+const MAX_SIGNATURE_GAP_PT: f64 = 240.0;
 
 /// Reconstructs reading-order paragraphs, headings, and image blocks from extracted PDF pages.
 ///
@@ -35,6 +41,9 @@ pub fn reconstruct_document(
             .then_with(|| a.x0.total_cmp(&b.x0))
     });
 
+    let doc_body_pitch = refine_document_formatting(&mut positioned, body_font_size);
+    let margins_pt = infer_page_margins(pages, body_font_size, doc_body_pitch);
+
     let heading_tiers = collect_heading_tiers(&positioned, body_font_size);
     let mut blocks = Vec::with_capacity(positioned.len());
     for item in positioned {
@@ -46,8 +55,14 @@ pub fn reconstruct_document(
                     heading_level,
                     runs: para.runs,
                     align: para.align,
-                    indent_left_pt: 0.0,
+                    indent_left_pt: para.indent_left_pt,
+                    indent_hanging_pt: para.indent_hanging_pt,
+                    indent_first_line_pt: para.indent_first_line_pt,
+                    line_spacing_pt: para.line_spacing_pt,
+                    space_before_pt: para.space_before_pt,
                     space_after_pt: para.space_after_pt,
+                    top_border: para.top_border,
+                    bottom_border: para.bottom_border,
                 }));
             }
             PendingBlockKind::Image(img) => {
@@ -62,9 +77,333 @@ pub fn reconstruct_document(
     Ok(StructuredDocument {
         page_width_pt,
         page_height_pt,
+        margins_pt,
         blocks,
         warnings,
     })
+}
+
+fn infer_page_margins(
+    pages: &[ExtractedPage],
+    body_font_size: f64,
+    doc_body_pitch: Option<f64>,
+) -> Option<DocPageMargins> {
+    let first = pages.first()?;
+    let page_w = first.width_pt;
+    let page_h = first.height_pt;
+    if page_w <= 120.0 || page_h <= 120.0 {
+        return None;
+    }
+
+    let tail = doc_body_pitch.map_or(0.25 * body_font_size, |p| {
+        (p - 0.95 * body_font_size).max(0.25 * body_font_size)
+    });
+
+    let mut min_left = f64::INFINITY;
+    let mut min_right = f64::INFINITY;
+    let mut min_top = f64::INFINITY;
+    let mut min_bottom = f64::INFINITY;
+    let mut saw_any = false;
+
+    for page in pages {
+        let mut p_x0 = f64::INFINITY;
+        let mut p_x1 = f64::NEG_INFINITY;
+        let mut p_y0 = f64::INFINITY;
+        let mut p_y1 = f64::NEG_INFINITY;
+        for span in &page.spans {
+            if !span.text.chars().any(|c| !c.is_whitespace()) {
+                continue;
+            }
+            if span.x0 < 0.0 || span.y0 < 0.0 || span.x1 > page.width_pt + 2.0 || span.y1 > page.height_pt + 2.0 {
+                continue;
+            }
+            let span_top = span.y0.min(span.baseline_y - 0.95 * span.font_size_pt).max(0.0);
+            let span_bot = span.y1.max(span.baseline_y + tail).min(page.height_pt);
+            p_x0 = p_x0.min(span.x0);
+            p_x1 = p_x1.max(span.x1);
+            p_y0 = p_y0.min(span_top);
+            p_y1 = p_y1.max(span_bot);
+        }
+        for img in &page.images {
+            if img.x0 < 0.0 || img.y0 < 0.0 || img.x1 > page.width_pt + 2.0 || img.y1 > page.height_pt + 2.0 {
+                continue;
+            }
+            p_x0 = p_x0.min(img.x0);
+            p_x1 = p_x1.max(img.x1);
+            p_y0 = p_y0.min(img.y0);
+            p_y1 = p_y1.max(img.y1);
+        }
+        if !p_x0.is_finite() {
+            continue;
+        }
+        saw_any = true;
+        min_left = min_left.min(p_x0);
+        if p_x1 > page.width_pt * 0.55 {
+            min_right = min_right.min((page.width_pt - p_x1).max(0.0));
+        }
+        min_top = min_top.min(p_y0);
+        if p_y1 > page.height_pt * 0.65 {
+            min_bottom = min_bottom.min((page.height_pt - p_y1).max(0.0));
+        }
+    }
+
+    if !saw_any {
+        return None;
+    }
+
+    let max_lr = (page_w / 8.0).clamp(18.0, 72.0);
+    let max_tb = (page_h / 8.0).clamp(18.0, 72.0);
+    let left = min_left.clamp(18.0, max_lr);
+    let right = if min_right.is_finite() {
+        min_right.clamp(18.0, max_lr)
+    } else {
+        left
+    };
+    let top = min_top.clamp(18.0, max_tb);
+    let bottom = if min_bottom.is_finite() {
+        min_bottom.clamp(18.0, max_tb)
+    } else {
+        top
+    };
+
+    Some(DocPageMargins {
+        top,
+        right,
+        bottom,
+        left,
+    })
+}
+
+fn refine_document_formatting(
+    positioned: &mut [PositionedBlock],
+    body_font_size: f64,
+) -> Option<f64> {
+    let doc_body_pitch = compute_doc_body_line_pitch(positioned, body_font_size);
+    promote_two_line_justified_paragraphs(positioned);
+    apply_line_spacing_defaults(positioned, body_font_size, doc_body_pitch);
+    recompute_inter_block_space_after(positioned, body_font_size);
+    doc_body_pitch
+}
+
+fn compute_doc_body_line_pitch(
+    positioned: &[PositionedBlock],
+    body_font_size: f64,
+) -> Option<f64> {
+    let mut pitches = Vec::new();
+    for item in positioned {
+        if let PendingBlockKind::Paragraph(para) = &item.block
+            && para.line_count >= 2
+            && (para.dominant_font_size - body_font_size).abs() <= 1.0
+            && let Some(ls) = para.line_spacing_pt
+            && ls > 0.9 * body_font_size
+            && ls < 2.8 * body_font_size
+        {
+            pitches.push(ls);
+        }
+    }
+    if pitches.is_empty() {
+        return None;
+    }
+    pitches.sort_by(f64::total_cmp);
+    Some(pitches[pitches.len() / 2])
+}
+
+fn promote_two_line_justified_paragraphs(positioned: &mut [PositionedBlock]) {
+    let mut justified_pages = std::collections::BTreeSet::new();
+    for item in positioned.iter() {
+        if let PendingBlockKind::Paragraph(para) = &item.block
+            && para.line_count >= 3
+            && para.align == Some("both")
+        {
+            justified_pages.insert(item.page_index);
+        }
+    }
+    for item in positioned.iter_mut() {
+        if justified_pages.contains(&item.page_index)
+            && let PendingBlockKind::Paragraph(para) = &mut item.block
+            && para.line_count == 2
+            && para.align.is_none()
+            && (para.page_col_x1 - para.first_line_x1).abs() <= 3.5
+        {
+            para.align = Some("both");
+        }
+    }
+}
+
+fn is_stacked_below(prev: &PositionedBlock, next: &PositionedBlock) -> bool {
+    if prev.page_index != next.page_index || next.y0 + 1.0 < prev.y0 {
+        return false;
+    }
+    let x_overlap = next.x1 >= prev.x0 - 12.0 && next.x0 <= prev.x1 + 12.0;
+    if x_overlap {
+        return true;
+    }
+    if let (PendingBlockKind::Paragraph(p), PendingBlockKind::Paragraph(n)) =
+        (&prev.block, &next.block)
+    {
+        return matches!(p.align, Some("center")) || matches!(n.align, Some("center"));
+    }
+    false
+}
+
+fn apply_line_spacing_defaults(
+    positioned: &mut [PositionedBlock],
+    body_font_size: f64,
+    doc_body_pitch: Option<f64>,
+) {
+    let Some(pitch) = doc_body_pitch else {
+        return;
+    };
+    for idx in 0..positioned.len() {
+        let next_same_size_delta = positioned.get(idx + 1).and_then(|next| {
+            let cur = &positioned[idx];
+            if !is_stacked_below(cur, next) {
+                return None;
+            }
+            if let (PendingBlockKind::Paragraph(p), PendingBlockKind::Paragraph(n)) =
+                (&cur.block, &next.block)
+                && (p.dominant_font_size - n.dominant_font_size).abs() <= 1.0
+            {
+                let d = n.first_baseline_y - p.last_baseline_y;
+                if d > 1.0 * p.dominant_font_size && d < pitch {
+                    return Some(d);
+                }
+            }
+            None
+        });
+
+        if let PendingBlockKind::Paragraph(para) = &mut positioned[idx].block
+            && para.line_spacing_pt.is_none()
+            && para.line_count == 1
+            && (para.dominant_font_size - body_font_size).abs() <= 1.0
+            && !is_heading_candidate(para, body_font_size)
+        {
+            para.line_spacing_pt = Some(next_same_size_delta.unwrap_or(pitch));
+        }
+    }
+}
+
+fn is_signature_rule_table(block: &PendingBlockKind) -> bool {
+    matches!(
+        block,
+        PendingBlockKind::Table(table)
+            if !table.ruled
+                && table.rows.iter().any(|row| {
+                    row.cells
+                        .iter()
+                        .any(|cell| cell.top_border.is_some() || cell.bottom_border.is_some())
+                })
+    )
+}
+
+fn starts_with_join_suppressed_punct(para: &PendingParagraph) -> bool {
+    para.runs
+        .iter()
+        .find(|r| !r.text.is_empty())
+        .is_some_and(|r| {
+            r.text
+                .trim_start()
+                .starts_with([',', '.', ';', ':', ')', ']', '’', '”', '—'])
+        })
+}
+
+fn compute_inter_block_gap(
+    prev_block: &PositionedBlock,
+    prev: &PendingParagraph,
+    next: Option<&PositionedBlock>,
+    body_font_size: f64,
+) -> f64 {
+    let eff_h = prev
+        .line_spacing_pt
+        .unwrap_or(prev.dominant_font_size * DEFAULT_LINE_HEIGHT_FACTOR);
+    let prev_is_heading = is_heading_candidate(prev, body_font_size);
+    let Some(next) = next else {
+        return 0.0;
+    };
+    if prev_block.page_index != next.page_index {
+        return if prev_is_heading {
+            0.0
+        } else {
+            prev.space_after_pt.min((body_font_size * 1.1).min(12.0))
+        };
+    }
+
+    let next_is_punct = matches!(
+        &next.block,
+        PendingBlockKind::Paragraph(np) if starts_with_join_suppressed_punct(np)
+    );
+    let punct_gap = |max_fs: f64| {
+        if prev_is_heading {
+            (1.5 * max_fs).clamp(13.0, MAX_PARAGRAPH_GAP_PT)
+        } else {
+            (0.7 * max_fs)
+                .max(0.45 * eff_h)
+                .clamp(6.0, MAX_PARAGRAPH_GAP_PT)
+        }
+    };
+
+    if is_stacked_below(prev_block, next) {
+        if prev_is_heading {
+            return if next_is_punct {
+                let np_fs = match &next.block {
+                    PendingBlockKind::Paragraph(np) => np.dominant_font_size,
+                    _ => prev.dominant_font_size,
+                };
+                punct_gap(prev.dominant_font_size.max(np_fs).max(1.0))
+            } else {
+                0.0
+            };
+        }
+        let raw = match &next.block {
+            PendingBlockKind::Paragraph(np) => {
+                let delta = np.first_baseline_y - prev.last_baseline_y;
+                let asc_diff = 0.8 * (np.dominant_font_size - prev.dominant_font_size);
+                let base = (delta - eff_h - asc_diff).max(0.0);
+                if next_is_punct {
+                    base.max(punct_gap(
+                        prev.dominant_font_size.max(np.dominant_font_size).max(1.0),
+                    ))
+                } else {
+                    base
+                }
+            }
+            PendingBlockKind::Table(_) | PendingBlockKind::Image(_) => {
+                let prev_bottom = prev.last_baseline_y - 0.8 * prev.dominant_font_size + eff_h;
+                (next.y0 - prev_bottom).max(0.0)
+            }
+        };
+        let max_gap = if is_signature_rule_table(&next.block) {
+            MAX_SIGNATURE_GAP_PT
+        } else {
+            MAX_PARAGRAPH_GAP_PT
+        };
+        return if raw < 1.2 { 0.0 } else { raw.min(max_gap) };
+    }
+
+    if next_is_punct {
+        return punct_gap(prev.dominant_font_size.max(1.0));
+    }
+    if prev_is_heading {
+        0.0
+    } else {
+        prev.space_after_pt.min((body_font_size * 1.1).min(12.0))
+    }
+}
+
+fn recompute_inter_block_space_after(positioned: &mut [PositionedBlock], body_font_size: f64) {
+    let len = positioned.len();
+    for idx in 0..len {
+        let computed = match &positioned[idx].block {
+            PendingBlockKind::Paragraph(prev) => {
+                compute_inter_block_gap(&positioned[idx], prev, positioned.get(idx + 1), body_font_size)
+            }
+            _ => continue,
+        };
+
+        if let PendingBlockKind::Paragraph(prev) = &mut positioned[idx].block {
+            prev.space_after_pt = computed;
+        }
+    }
 }
 
 pub(super) fn collect_page_blocks(
@@ -90,7 +429,20 @@ pub(super) fn collect_page_blocks(
         });
     }
 
-    let (ruled_tables, consumed_spans) = detect_ruled_tables(page, cancel, warnings)?;
+    let (ruled_tables, mut consumed_spans, mut consumed_rules) =
+        detect_ruled_tables(page, cancel, warnings)?;
+    let (underlined_spans, underline_consumed) = detect_underline_rules(page, &consumed_rules);
+    consumed_rules = underline_consumed;
+
+    let (page_col_x0, page_col_x1) = compute_page_text_x_bounds(page);
+    let sig_tables = detect_signature_rule_tables(
+        page,
+        body_font_size,
+        page_col_x0,
+        &mut consumed_spans,
+        &mut consumed_rules,
+    );
+
     let remaining_spans: Vec<IndexedSpan<'_>> = page
         .spans
         .iter()
@@ -99,13 +451,18 @@ pub(super) fn collect_page_blocks(
             !consumed_spans.get(*idx).copied().unwrap_or(false)
                 && s.text.chars().any(|c| !c.is_whitespace())
         })
-        .map(|(orig_idx, span)| IndexedSpan { orig_idx, span })
+        .map(|(orig_idx, span)| IndexedSpan {
+            orig_idx,
+            span,
+            underlined: underlined_spans.get(orig_idx).copied().unwrap_or(false),
+        })
         .collect();
 
     let regions = build_page_regions(
         &remaining_spans,
         page.width_pt,
         page.height_pt,
+        (page_col_x0, page_col_x1),
         body_font_size,
         cancel,
         warnings,
@@ -115,15 +472,18 @@ pub(super) fn collect_page_blocks(
     for (region_idx, region) in regions.into_iter().enumerate() {
         match region.kind {
             PageRegionKind::Lines(line_reg) => {
-                let mut paras = merge_region_lines_into_paragraphs(page.width_pt, &line_reg);
+                let mut paras =
+                    merge_region_lines_into_paragraphs(page.width_pt, &line_reg, None);
                 for para in paras.drain(..) {
                     let y0 = para.y0;
                     let x0 = para.x0;
+                    let x1 = para.x1;
                     out.push(PositionedBlock {
                         page_index: page.page_index,
                         region_idx,
                         y0,
                         x0,
+                        x1,
                         block: PendingBlockKind::Paragraph(para),
                     });
                 }
@@ -134,19 +494,21 @@ pub(super) fn collect_page_blocks(
                     region_idx,
                     y0: region.bounds.y0,
                     x0: region.bounds.x0,
+                    x1: region.bounds.x1,
                     block: PendingBlockKind::Table(table),
                 });
             }
         }
     }
 
-    for rt in ruled_tables {
+    for rt in ruled_tables.into_iter().chain(sig_tables) {
         let region_idx = assign_box_region(rt.x0, rt.y0, rt.x1, rt.y1, &region_boxes);
         out.push(PositionedBlock {
             page_index: page.page_index,
             region_idx,
             y0: rt.y0,
             x0: rt.x0,
+            x1: rt.x1,
             block: PendingBlockKind::Table(rt.table),
         });
     }
@@ -158,6 +520,7 @@ pub(super) fn collect_page_blocks(
             region_idx,
             y0: img.y0,
             x0: img.x0,
+            x1: img.x1,
             block: PendingBlockKind::Image(DocImage {
                 width_pt: (img.x1 - img.x0).max(1.0),
                 height_pt: (img.y1 - img.y0).max(1.0),
@@ -169,6 +532,23 @@ pub(super) fn collect_page_blocks(
     }
 
     Ok(())
+}
+
+fn compute_page_text_x_bounds(page: &ExtractedPage) -> (f64, f64) {
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    for span in &page.spans {
+        if !span.text.chars().any(|c| !c.is_whitespace()) {
+            continue;
+        }
+        min_x = min_x.min(span.x0);
+        max_x = max_x.max(span.x1);
+    }
+    if min_x.is_finite() && max_x.is_finite() && max_x > min_x {
+        (min_x, max_x)
+    } else {
+        (0.0, page.width_pt)
+    }
 }
 
 pub(super) fn assign_box_region(
@@ -196,6 +576,18 @@ pub(super) fn assign_box_region(
     }
     if let Some((idx, _)) = best_overlap {
         return idx;
+    }
+
+    let has_y_neighbor = regions
+        .iter()
+        .any(|r| y0 < r.y1 - 2.0 && y1 > r.y0 + 2.0);
+    if !has_y_neighbor {
+        for (idx, r) in regions.iter().enumerate() {
+            if y0 < r.y0 {
+                return idx;
+            }
+        }
+        return regions.len().saturating_sub(1);
     }
 
     // 2. Otherwise allow up to 36pt vertical proximity only if no intervening region sits between
@@ -283,6 +675,7 @@ pub(super) fn build_page_regions(
     spans: &[IndexedSpan<'_>],
     page_width_pt: f64,
     page_height_pt: f64,
+    col_bounds: (f64, f64),
     body_font_size: f64,
     cancel: &CancellationToken,
     warnings: &mut Vec<ImportWarning>,
@@ -293,6 +686,8 @@ pub(super) fn build_page_regions(
     let ctx = RegionSplitCtx {
         page_width_pt,
         page_height_pt,
+        col_x0: col_bounds.0,
+        col_x1: col_bounds.1,
         body_font_size,
         allow_whitespace_tables: true,
         cancel,
@@ -314,7 +709,7 @@ pub(super) fn split_xy_regions<'a>(
         return Ok(());
     }
     if depth >= MAX_XY_CUT_DEPTH || spans.len() <= 2 {
-        push_lines_region(spans, out);
+        push_lines_region(spans, ctx.col_x0, ctx.col_x1, out);
         return Ok(());
     }
 
@@ -339,8 +734,7 @@ pub(super) fn split_xy_regions<'a>(
         .is_some_and(|(left, right)| is_prose_column_split_with_subcontent(left, right));
 
     if split_prose_cols_first && let Some((left, right)) = vert_cut {
-        split_xy_regions(&left, ctx, depth + 1, warnings, out)?;
-        split_xy_regions(&right, ctx, depth + 1, warnings, out)?;
+        split_vertical_pair(&left, &right, ctx, depth + 1, warnings, out)?;
         return Ok(());
     }
 
@@ -351,8 +745,7 @@ pub(super) fn split_xy_regions<'a>(
     }
 
     if let Some((left, right)) = vert_cut {
-        split_xy_regions(&left, ctx, depth + 1, warnings, out)?;
-        split_xy_regions(&right, ctx, depth + 1, warnings, out)?;
+        split_vertical_pair(&left, &right, ctx, depth + 1, warnings, out)?;
         return Ok(());
     }
 
@@ -362,13 +755,54 @@ pub(super) fn split_xy_regions<'a>(
         return Ok(());
     }
 
-    push_lines_region(spans, out);
+    push_lines_region(spans, ctx.col_x0, ctx.col_x1, out);
     Ok(())
 }
 
-pub(super) fn push_lines_region(spans: &[IndexedSpan<'_>], out: &mut Vec<PageRegionOutput>) {
-    let raw: Vec<&ExtractedGlyphSpan> = spans.iter().map(|s| s.span).collect();
-    let lines = cluster_spans_into_lines(&raw);
+fn split_vertical_pair<'a>(
+    left: &[IndexedSpan<'a>],
+    right: &[IndexedSpan<'a>],
+    ctx: &RegionSplitCtx<'_>,
+    depth: usize,
+    warnings: &mut Vec<ImportWarning>,
+    out: &mut Vec<PageRegionOutput>,
+) -> Result<(), IoError> {
+    let (lx0, lx1) = span_x_extent(left);
+    let (rx0, rx1) = span_x_extent(right);
+    let left_ctx = RegionSplitCtx {
+        col_x0: lx0,
+        col_x1: lx1,
+        ..*ctx
+    };
+    let right_ctx = RegionSplitCtx {
+        col_x0: rx0,
+        col_x1: rx1,
+        ..*ctx
+    };
+    split_xy_regions(left, &left_ctx, depth, warnings, out)?;
+    split_xy_regions(right, &right_ctx, depth, warnings, out)?;
+    Ok(())
+}
+
+fn span_x_extent(spans: &[IndexedSpan<'_>]) -> (f64, f64) {
+    let x0 = spans
+        .iter()
+        .map(|s| s.span.x0)
+        .fold(f64::INFINITY, f64::min);
+    let x1 = spans
+        .iter()
+        .map(|s| s.span.x1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    (x0, x1)
+}
+
+pub(super) fn push_lines_region(
+    spans: &[IndexedSpan<'_>],
+    col_x0: f64,
+    col_x1: f64,
+    out: &mut Vec<PageRegionOutput>,
+) {
+    let lines = cluster_spans_into_lines(spans);
     if lines.is_empty() {
         return;
     }
@@ -378,7 +812,11 @@ pub(super) fn push_lines_region(spans: &[IndexedSpan<'_>], out: &mut Vec<PageReg
     let y1 = lines.iter().map(|l| l.y1).fold(f64::NEG_INFINITY, f64::max);
     out.push(PageRegionOutput {
         bounds: RegionBox { x0, y0, x1, y1 },
-        kind: PageRegionKind::Lines(RegionLines { x0, x1, lines }),
+        kind: PageRegionKind::Lines(RegionLines {
+            col_x0,
+            col_x1,
+            lines,
+        }),
     });
 }
 

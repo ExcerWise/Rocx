@@ -9,22 +9,25 @@ use super::{
     reconstruct_cell_paragraphs, try_build_whitespace_band,
 };
 
-/// Detects line-ruled tables on `page`, returning detected tables and a per-span consumed mask.
+pub(crate) type RuledTablesOutput = (Vec<DetectedTable>, Vec<bool>, Vec<bool>);
+
+/// Detects line-ruled tables on `page`, returning detected tables, consumed spans, and consumed rules.
 pub(crate) fn detect_ruled_tables(
     page: &ExtractedPage,
     cancel: &CancellationToken,
     warnings: &mut Vec<ImportWarning>,
-) -> Result<(Vec<DetectedTable>, Vec<bool>), IoError> {
+) -> Result<RuledTablesOutput, IoError> {
     cancel.check()?;
     let mut consumed = vec![false; page.spans.len()];
+    let mut consumed_rules = vec![false; page.rules.len()];
     if page.rules.is_empty() {
-        return Ok((Vec::new(), consumed));
+        return Ok((Vec::new(), consumed, consumed_rules));
     }
 
     let h_segs = collect_snapped_segments(&page.rules, true);
     let v_segs = collect_snapped_segments(&page.rules, false);
     if h_segs.is_empty() || v_segs.is_empty() {
-        return Ok((Vec::new(), consumed));
+        return Ok((Vec::new(), consumed, consumed_rules));
     }
 
     let (components, mut hit_limit) = cluster_intersecting_components(&h_segs, &v_segs, cancel)?;
@@ -32,8 +35,8 @@ pub(crate) fn detect_ruled_tables(
 
     for comp in components {
         cancel.check()?;
-        let comp_h: Vec<RuleSeg> = comp.h_idxs.iter().map(|&i| h_segs[i]).collect();
-        let comp_v: Vec<RuleSeg> = comp.v_idxs.iter().map(|&i| v_segs[i]).collect();
+        let comp_h: Vec<RuleSeg> = comp.h_idxs.iter().map(|&i| h_segs[i].clone()).collect();
+        let comp_v: Vec<RuleSeg> = comp.v_idxs.iter().map(|&i| v_segs[i].clone()).collect();
         if let Some(table) = build_ruled_table_from_component(
             &comp_h,
             &comp_v,
@@ -41,6 +44,13 @@ pub(crate) fn detect_ruled_tables(
             &mut consumed,
             &mut hit_limit,
         ) {
+            for seg in comp_h.iter().chain(comp_v.iter()) {
+                for &r_idx in &seg.source_rule_indices {
+                    if let Some(flag) = consumed_rules.get_mut(r_idx) {
+                        *flag = true;
+                    }
+                }
+            }
             tables.push(table);
         }
     }
@@ -56,12 +66,12 @@ pub(crate) fn detect_ruled_tables(
         });
     }
 
-    Ok((tables, consumed))
+    Ok((tables, consumed, consumed_rules))
 }
 
 pub(super) fn collect_snapped_segments(rules: &[ExtractedRule], horizontal: bool) -> Vec<RuleSeg> {
     let mut raw = Vec::new();
-    for r in rules {
+    for (source_rule_idx, r) in rules.iter().enumerate() {
         if r.horizontal != horizontal || r.color.a == 0 {
             continue;
         }
@@ -79,6 +89,7 @@ pub(super) fn collect_snapped_segments(rules: &[ExtractedRule], horizontal: bool
                 start,
                 end,
                 color: r.color,
+                source_rule_indices: vec![source_rule_idx],
             });
         }
     }
@@ -119,14 +130,16 @@ pub(super) fn merge_collinear_cluster(cluster: &[RuleSeg], out: &mut Vec<RuleSeg
         match active.as_mut() {
             Some(cur) if seg.start <= cur.end + MERGE_GAP_PT => {
                 cur.end = cur.end.max(seg.end);
+                cur.source_rule_indices.extend(seg.source_rule_indices);
             }
             Some(cur) => {
-                out.push(*cur);
+                out.push(cur.clone());
                 active = Some(RuleSeg {
                     coord: mean_coord,
                     start: seg.start,
                     end: seg.end,
                     color: seg.color,
+                    source_rule_indices: seg.source_rule_indices,
                 });
             }
             None => {
@@ -135,6 +148,7 @@ pub(super) fn merge_collinear_cluster(cluster: &[RuleSeg], out: &mut Vec<RuleSeg
                     start: seg.start,
                     end: seg.end,
                     color: seg.color,
+                    source_rule_indices: seg.source_rule_indices,
                 });
             }
         }
@@ -196,7 +210,7 @@ pub(super) fn cluster_intersecting_components(
                 active_v.remove(&(OrderedF64(v_segs[ev.idx].coord), ev.idx));
             }
             _ => {
-                let h = h_segs[ev.idx];
+                let h = &h_segs[ev.idx];
                 let lo = (OrderedF64(h.start - INTERSECT_TOL_PT), 0);
                 let hi = (OrderedF64(h.end + INTERSECT_TOL_PT), usize::MAX);
                 let mut crossings = 0_usize;
@@ -336,6 +350,8 @@ pub(super) fn build_ruled_table_from_component(
                 col_span: spec.col_span,
                 v_merge: spec.v_merge,
                 paragraphs,
+                top_border: None,
+                bottom_border: None,
             });
         }
         doc_rows.push(DocTableRow { cells });
@@ -355,6 +371,7 @@ pub(super) fn build_ruled_table_from_component(
         table: DocTable {
             ruled: true,
             border_color,
+            indent_left_pt: 0.0,
             col_widths_pt,
             rows: doc_rows,
         },

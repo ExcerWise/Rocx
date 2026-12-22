@@ -4,6 +4,32 @@ use super::{
     PendingParagraph, PositionedBlock, RegionLines, TextLine, WORD_SPACE_GAP_RATIO,
 };
 
+const LIST_TAB_GAP_RATIO: f64 = 0.45;
+const JUSTIFIED_WORD_GAP_RATIO: f64 = 0.34;
+const DEFAULT_LINE_HEIGHT_FACTOR: f64 = 1.22;
+const MAX_PROSE_LEFT_INDENT_PT: f64 = 72.0;
+const MAX_PROSE_HANGING_PT: f64 = 48.0;
+const MAX_PROSE_FIRST_LINE_PT: f64 = 48.0;
+
+struct MarkerInfo {
+    starts_with_list_marker: bool,
+    body_x0: Option<f64>,
+    has_tab_gap: bool,
+    marker_byte_len: usize,
+}
+
+struct IndentSpec {
+    left_pt: f64,
+    hanging_pt: f64,
+    first_line_pt: f64,
+}
+
+pub(super) struct ParagraphAlignCtx {
+    pub(super) col_x0: f64,
+    pub(super) col_x1: f64,
+    pub(super) page_width_pt: f64,
+}
+
 pub(crate) fn cluster_indexed_spans_into_baseline_lines(
     spans: &[IndexedSpan<'_>],
 ) -> Vec<BaselineLine> {
@@ -115,16 +141,27 @@ pub(super) fn build_baseline_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<Bas
 }
 
 pub(super) fn build_line_chunk(spans: Vec<IndexedSpan<'_>>) -> Option<LineChunk> {
-    let raw: Vec<&ExtractedGlyphSpan> = spans.iter().map(|s| s.span).collect();
-    let runs = build_runs_from_sorted_spans(&raw);
+    let (runs, _) = build_runs_from_indexed_spans(&spans);
     if runs.is_empty() {
         return None;
     }
-    let x0 = raw.iter().map(|s| s.x0).fold(f64::INFINITY, f64::min);
-    let y0 = raw.iter().map(|s| s.y0).fold(f64::INFINITY, f64::min);
-    let x1 = raw.iter().map(|s| s.x1).fold(f64::NEG_INFINITY, f64::max);
-    let y1 = raw.iter().map(|s| s.y1).fold(f64::NEG_INFINITY, f64::max);
-    let baseline_y = raw.iter().map(|s| s.baseline_y).sum::<f64>() / raw.len() as f64;
+    let x0 = spans
+        .iter()
+        .map(|s| s.span.x0)
+        .fold(f64::INFINITY, f64::min);
+    let y0 = spans
+        .iter()
+        .map(|s| s.span.y0)
+        .fold(f64::INFINITY, f64::min);
+    let x1 = spans
+        .iter()
+        .map(|s| s.span.x1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let y1 = spans
+        .iter()
+        .map(|s| s.span.y1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let baseline_y = spans.iter().map(|s| s.span.baseline_y).sum::<f64>() / spans.len() as f64;
     let (dominant_font_size, _, _) = summarize_line_runs(&runs);
     let orig_indices = spans.into_iter().map(|s| s.orig_idx).collect();
 
@@ -140,11 +177,15 @@ pub(super) fn build_line_chunk(spans: Vec<IndexedSpan<'_>>) -> Option<LineChunk>
     })
 }
 
-pub(super) fn build_runs_from_sorted_spans(spans: &[&ExtractedGlyphSpan]) -> Vec<DocRun> {
+pub(super) fn build_runs_from_indexed_spans(
+    spans: &[IndexedSpan<'_>],
+) -> (Vec<DocRun>, Vec<f64>) {
     let mut runs: Vec<DocRun> = Vec::new();
+    let mut word_gap_ratios: Vec<f64> = Vec::new();
     let mut prev_span: Option<&ExtractedGlyphSpan> = None;
 
-    for &span in spans {
+    for &item in spans {
+        let span = item.span;
         let mut prefix_space = false;
         if let Some(prev) = prev_span {
             let gap = span.x0 - prev.x1;
@@ -160,56 +201,55 @@ pub(super) fn build_runs_from_sorted_spans(spans: &[&ExtractedGlyphSpan]) -> Vec
                     || (span.preceded_by_space && gap > -0.15 * min_fs))
             {
                 prefix_space = true;
+                word_gap_ratios.push((gap / eff_fs).max(0.0));
             }
         }
-        append_span_to_runs(&mut runs, span, prefix_space);
+        append_span_to_runs(&mut runs, span, item.underlined, prefix_space);
         prev_span = Some(span);
     }
 
-    runs
+    (runs, word_gap_ratios)
 }
 
-pub(super) fn cluster_spans_into_lines(spans: &[&ExtractedGlyphSpan]) -> Vec<TextLine> {
+pub(super) fn cluster_spans_into_lines(spans: &[IndexedSpan<'_>]) -> Vec<TextLine> {
     let mut sorted = spans.to_vec();
     sorted.sort_by(|a, b| {
-        a.baseline_y
-            .total_cmp(&b.baseline_y)
-            .then_with(|| a.x0.total_cmp(&b.x0))
+        a.span
+            .baseline_y
+            .total_cmp(&b.span.baseline_y)
+            .then_with(|| a.span.x0.total_cmp(&b.span.x0))
     });
 
-    let mut groups: Vec<Vec<&ExtractedGlyphSpan>> = Vec::new();
+    let mut groups: Vec<Vec<IndexedSpan<'_>>> = Vec::new();
     let mut group_baselines: Vec<(f64, f64)> = Vec::new();
 
-    for span in sorted {
+    for item in sorted {
         let mut target_idx: Option<usize> = None;
         for (idx, &(base_y, max_fs)) in group_baselines.iter().enumerate().rev() {
-            let tol = BASELINE_CLUSTER_RATIO * max_fs.max(span.font_size_pt).max(4.0);
-            if (span.baseline_y - base_y).abs() <= tol {
+            let tol = BASELINE_CLUSTER_RATIO * max_fs.max(item.span.font_size_pt).max(4.0);
+            if (item.span.baseline_y - base_y).abs() <= tol {
                 target_idx = Some(idx);
                 break;
             }
-            if base_y < span.baseline_y - tol * 2.0 {
+            if base_y < item.span.baseline_y - tol * 2.0 {
                 break;
             }
         }
         if let Some(idx) = target_idx {
-            groups[idx].push(span);
+            groups[idx].push(item);
             let n = groups[idx].len() as f64;
             let (cur_y, cur_fs) = group_baselines[idx];
             group_baselines[idx] = (
-                (cur_y * (n - 1.0) + span.baseline_y) / n,
-                cur_fs.max(span.font_size_pt),
+                (cur_y * (n - 1.0) + item.span.baseline_y) / n,
+                cur_fs.max(item.span.font_size_pt),
             );
         } else {
-            group_baselines.push((span.baseline_y, span.font_size_pt));
-            groups.push(vec![span]);
+            group_baselines.push((item.span.baseline_y, item.span.font_size_pt));
+            groups.push(vec![item]);
         }
     }
 
-    let mut lines: Vec<TextLine> = groups
-        .into_iter()
-        .filter_map(|group| build_text_line(group))
-        .collect();
+    let mut lines: Vec<TextLine> = groups.into_iter().filter_map(build_text_line).collect();
     lines.sort_by(|a, b| {
         a.baseline_y
             .total_cmp(&b.baseline_y)
@@ -218,24 +258,46 @@ pub(super) fn cluster_spans_into_lines(spans: &[&ExtractedGlyphSpan]) -> Vec<Tex
     lines
 }
 
-pub(super) fn build_text_line(mut spans: Vec<&ExtractedGlyphSpan>) -> Option<TextLine> {
+pub(super) fn build_text_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<TextLine> {
     spans.sort_by(|a, b| {
-        a.x0.total_cmp(&b.x0)
-            .then_with(|| a.baseline_y.total_cmp(&b.baseline_y))
+        a.span
+            .x0
+            .total_cmp(&b.span.x0)
+            .then_with(|| a.span.baseline_y.total_cmp(&b.span.baseline_y))
     });
 
-    let runs = build_runs_from_sorted_spans(&spans);
+    let (runs, word_gap_ratios) = build_runs_from_indexed_spans(&spans);
     if runs.is_empty() {
         return None;
     }
 
-    let x0 = spans.iter().map(|s| s.x0).fold(f64::INFINITY, f64::min);
-    let y0 = spans.iter().map(|s| s.y0).fold(f64::INFINITY, f64::min);
-    let x1 = spans.iter().map(|s| s.x1).fold(f64::NEG_INFINITY, f64::max);
-    let y1 = spans.iter().map(|s| s.y1).fold(f64::NEG_INFINITY, f64::max);
-    let baseline_y = spans.iter().map(|s| s.baseline_y).sum::<f64>() / spans.len() as f64;
-    let first_word_width = (spans[0].x1 - spans[0].x0).max(0.0);
+    let x0 = spans
+        .iter()
+        .map(|s| s.span.x0)
+        .fold(f64::INFINITY, f64::min);
+    let y0 = spans
+        .iter()
+        .map(|s| s.span.y0)
+        .fold(f64::INFINITY, f64::min);
+    let x1 = spans
+        .iter()
+        .map(|s| s.span.x1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let y1 = spans
+        .iter()
+        .map(|s| s.span.y1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let baseline_y = spans.iter().map(|s| s.span.baseline_y).sum::<f64>() / spans.len() as f64;
+    let first_word_width = (spans[0].span.x1 - spans[0].span.x0).max(0.0);
     let (dominant_font_size, all_bold, char_count) = summarize_line_runs(&runs);
+    let marker = analyze_list_marker(&spans, &runs, dominant_font_size);
+
+    let skip_first = usize::from(marker.has_tab_gap);
+    let max_word_gap_ratio = word_gap_ratios
+        .iter()
+        .skip(skip_first)
+        .copied()
+        .fold(0.0_f64, f64::max);
 
     Some(TextLine {
         x0,
@@ -247,6 +309,11 @@ pub(super) fn build_text_line(mut spans: Vec<&ExtractedGlyphSpan>) -> Option<Tex
         first_word_width,
         all_bold,
         char_count,
+        starts_with_list_marker: marker.starts_with_list_marker,
+        list_marker_body_x0: marker.body_x0,
+        list_marker_has_tab_gap: marker.has_tab_gap,
+        marker_byte_len: marker.marker_byte_len,
+        max_word_gap_ratio,
         runs,
     })
 }
@@ -254,10 +321,11 @@ pub(super) fn build_text_line(mut spans: Vec<&ExtractedGlyphSpan>) -> Option<Tex
 pub(super) fn append_span_to_runs(
     runs: &mut Vec<DocRun>,
     span: &ExtractedGlyphSpan,
+    underlined: bool,
     prefix_space: bool,
 ) {
     if let Some(last) = runs.last_mut() {
-        if runs_style_match(last, span) {
+        if runs_style_match(last, span, underlined) {
             if prefix_space {
                 last.text.push(' ');
             }
@@ -274,13 +342,19 @@ pub(super) fn append_span_to_runs(
         font_size_pt: span.font_size_pt,
         bold: span.bold,
         italic: span.italic,
+        underline: underlined,
         color: span.color,
     });
 }
 
-pub(super) fn runs_style_match(run: &DocRun, span: &ExtractedGlyphSpan) -> bool {
+pub(super) fn runs_style_match(
+    run: &DocRun,
+    span: &ExtractedGlyphSpan,
+    underlined: bool,
+) -> bool {
     run.bold == span.bold
         && run.italic == span.italic
+        && run.underline == underlined
         && run.color == span.color
         && run.font_family == span.font_family
         && (run.font_size_pt - span.font_size_pt).abs() <= 0.4
@@ -321,7 +395,13 @@ pub(crate) fn empty_doc_paragraph() -> DocParagraph {
         runs: Vec::new(),
         align: None,
         indent_left_pt: 0.0,
+        indent_hanging_pt: 0.0,
+        indent_first_line_pt: 0.0,
+        line_spacing_pt: None,
+        space_before_pt: 0.0,
         space_after_pt: 0.0,
+        top_border: None,
+        bottom_border: None,
     }
 }
 
@@ -330,23 +410,30 @@ pub(crate) fn reconstruct_cell_paragraphs(
     cell_x1: f64,
     spans: &[&ExtractedGlyphSpan],
 ) -> Vec<DocParagraph> {
-    let refs: Vec<&ExtractedGlyphSpan> = spans
+    let indexed: Vec<IndexedSpan<'_>> = spans
         .iter()
-        .copied()
-        .filter(|s| s.text.chars().any(|c| !c.is_whitespace()))
+        .enumerate()
+        .filter(|(_, s)| s.text.chars().any(|c| !c.is_whitespace()))
+        .map(|(orig_idx, &span)| IndexedSpan {
+            orig_idx,
+            span,
+            underlined: false,
+        })
         .collect();
-    if refs.is_empty() {
+    if indexed.is_empty() {
         return vec![empty_doc_paragraph()];
     }
-    let lines = cluster_spans_into_lines(&refs);
+    let lines = cluster_spans_into_lines(&indexed);
     if lines.is_empty() {
         return vec![empty_doc_paragraph()];
     }
-    let x0 = lines.iter().map(|l| l.x0).fold(f64::INFINITY, f64::min);
-    let x1 = lines.iter().map(|l| l.x1).fold(f64::NEG_INFINITY, f64::max);
     let cell_w = (cell_x1 - cell_x0).max(1.0);
-    let region = RegionLines { x0, x1, lines };
-    let pending = merge_region_lines_into_paragraphs(cell_w, &region);
+    let region = RegionLines {
+        col_x0: cell_x0,
+        col_x1: cell_x1,
+        lines,
+    };
+    let pending = merge_region_lines_into_paragraphs(cell_w, &region, None);
     let mut out = Vec::with_capacity(pending.len());
     for p in pending {
         let align = detect_cell_paragraph_align(cell_x0, cell_x1, p.x0, p.x1, p.line_count);
@@ -355,7 +442,13 @@ pub(crate) fn reconstruct_cell_paragraphs(
             runs: p.runs,
             align,
             indent_left_pt: 0.0,
+            indent_hanging_pt: 0.0,
+            indent_first_line_pt: 0.0,
+            line_spacing_pt: None,
+            space_before_pt: 0.0,
             space_after_pt: 0.0,
+            top_border: None,
+            bottom_border: None,
         });
     }
     if out.is_empty() {
@@ -371,14 +464,14 @@ pub(super) fn detect_cell_paragraph_align(
     para_x1: f64,
     line_count: usize,
 ) -> Option<&'static str> {
-    if line_count != 1 || (cell_x1 - cell_x0) <= 24.0 {
+    if line_count == 0 || (cell_x1 - cell_x0) <= 24.0 {
         return None;
     }
     let left_pad = para_x0 - cell_x0;
     let right_pad = cell_x1 - para_x1;
-    if left_pad > 6.0 && right_pad > 6.0 && (left_pad - right_pad).abs() <= 4.5 {
+    if left_pad > 6.0 && right_pad > 6.0 && (left_pad - right_pad).abs() <= 6.0 {
         Some("center")
-    } else if left_pad > 12.0 && right_pad <= 8.0 && right_pad < left_pad * 0.4 {
+    } else if line_count == 1 && left_pad > 12.0 && right_pad <= 8.0 && right_pad < left_pad * 0.4 {
         Some("right")
     } else {
         None
@@ -388,14 +481,30 @@ pub(super) fn detect_cell_paragraph_align(
 pub(super) fn merge_region_lines_into_paragraphs(
     page_width_pt: f64,
     region: &RegionLines,
+    fallback_pitch: Option<f64>,
 ) -> Vec<PendingParagraph> {
     if region.lines.is_empty() {
         return Vec::new();
     }
 
-    let typical_pitch = estimate_typical_line_pitch(&region.lines);
-    let col_x0 = region.x0;
-    let col_x1 = region.x1;
+    let typical_pitch = estimate_typical_line_pitch(&region.lines, fallback_pitch);
+    let col_x0 = region.col_x0;
+    let col_x1 = region.col_x1;
+    let local_x0 = region
+        .lines
+        .iter()
+        .map(|l| l.x0)
+        .fold(f64::INFINITY, f64::min);
+    let local_x1 = region
+        .lines
+        .iter()
+        .map(|l| l.x1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let align_ctx = ParagraphAlignCtx {
+        col_x0,
+        col_x1,
+        page_width_pt,
+    };
 
     let mut out = Vec::new();
     let mut cur_lines: Vec<&TextLine> = vec![&region.lines[0]];
@@ -403,22 +512,33 @@ pub(super) fn merge_region_lines_into_paragraphs(
     for pair in region.lines.windows(2) {
         let prev = &pair[0];
         let next = &pair[1];
-        if should_break_paragraph(prev, next, col_x0, col_x1, typical_pitch) {
-            let gap = (next.baseline_y - prev.baseline_y - prev.dominant_font_size).max(0.0);
-            out.push(finalize_paragraph(page_width_pt, &cur_lines, gap));
+        if should_break_paragraph(
+            &cur_lines,
+            next,
+            (col_x0, col_x1),
+            (local_x0, local_x1),
+            typical_pitch,
+        ) {
+            let para_line_h = compute_own_line_pitch(&cur_lines)
+                .unwrap_or(prev.dominant_font_size * DEFAULT_LINE_HEIGHT_FACTOR);
+            let gap = (next.baseline_y - prev.baseline_y - para_line_h).max(0.0);
+            out.push(finalize_paragraph(&align_ctx, &cur_lines, gap));
             cur_lines.clear();
         }
         cur_lines.push(next);
     }
 
     if !cur_lines.is_empty() {
-        out.push(finalize_paragraph(page_width_pt, &cur_lines, 6.0));
+        out.push(finalize_paragraph(&align_ctx, &cur_lines, 0.0));
     }
 
     out
 }
 
-pub(super) fn estimate_typical_line_pitch(lines: &[TextLine]) -> f64 {
+pub(super) fn estimate_typical_line_pitch(
+    lines: &[TextLine],
+    fallback_pitch: Option<f64>,
+) -> f64 {
     let mut pitches = Vec::new();
     for pair in lines.windows(2) {
         let prev = &pair[0];
@@ -431,6 +551,9 @@ pub(super) fn estimate_typical_line_pitch(lines: &[TextLine]) -> f64 {
         }
     }
     if pitches.is_empty() {
+        if let Some(fb) = fallback_pitch {
+            return fb;
+        }
         let base_fs = lines.first().map_or(11.0, |l| l.dominant_font_size);
         return base_fs * 1.3;
     }
@@ -438,13 +561,89 @@ pub(super) fn estimate_typical_line_pitch(lines: &[TextLine]) -> f64 {
     pitches[pitches.len() / 2]
 }
 
-pub(super) fn should_break_paragraph(
+fn compute_own_line_pitch(lines: &[&TextLine]) -> Option<f64> {
+    if lines.len() < 2 {
+        return None;
+    }
+    let dominant_fs = lines
+        .iter()
+        .map(|l| l.dominant_font_size)
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
+    let mut deltas = Vec::with_capacity(lines.len() - 1);
+    for pair in lines.windows(2) {
+        let d = pair[1].baseline_y - pair[0].baseline_y;
+        if d > 0.8 * dominant_fs && d < 3.0 * dominant_fs {
+            deltas.push(d);
+        }
+    }
+    if deltas.is_empty() {
+        return None;
+    }
+    deltas.sort_by(f64::total_cmp);
+    Some(deltas[deltas.len() / 2])
+}
+
+fn is_line_centered(line: &TextLine, col_x0: f64, col_x1: f64) -> bool {
+    let col_w = col_x1 - col_x0;
+    if line.starts_with_list_marker || col_w <= 120.0 {
+        return false;
+    }
+    let left_pad = line.x0 - col_x0;
+    let right_pad = col_x1 - line.x1;
+    let line_w = line.x1 - line.x0;
+    left_pad > 16.0
+        && right_pad > 16.0
+        && line_w < col_w * 0.85
+        && (left_pad - right_pad).abs() <= 12.0
+}
+
+fn should_break_center_change(
     prev: &TextLine,
     next: &TextLine,
     col_x0: f64,
     col_x1: f64,
+    max_fs: f64,
+) -> bool {
+    if is_line_centered(prev, col_x0, col_x1) == is_line_centered(next, col_x0, col_x1) {
+        return false;
+    }
+    let col_cx = 0.5 * (col_x0 + col_x1);
+    let both_centered_axis = (0.5 * (prev.x0 + prev.x1) - col_cx).abs() <= 12.0
+        && (0.5 * (next.x0 + next.x1) - col_cx).abs() <= 12.0;
+    if both_centered_axis {
+        let prev_slack = (prev.x0 - col_x0).max(0.0) + (col_x1 - prev.x1).max(0.0);
+        return prev_slack > next.first_word_width + 2.0 * max_fs;
+    }
+    true
+}
+
+fn prev_ends_soft_continuation(prev: &TextLine) -> bool {
+    prev.runs.last().is_some_and(|r| {
+        (r.text.ends_with('\u{00AD}') || r.text.ends_with('\u{2013}'))
+            && r.text
+                .chars()
+                .rev()
+                .nth(1)
+                .is_some_and(|ch| !ch.is_whitespace())
+    })
+}
+
+pub(super) fn should_break_paragraph(
+    cur_lines: &[&TextLine],
+    next: &TextLine,
+    col_bounds: (f64, f64),
+    local_bounds: (f64, f64),
     typical_pitch: f64,
 ) -> bool {
+    let (col_x0, col_x1) = col_bounds;
+    let (local_x0, local_x1) = local_bounds;
+    let Some(&prev) = cur_lines.last() else {
+        return false;
+    };
+    if next.starts_with_list_marker && !prev_ends_soft_continuation(prev) {
+        return true;
+    }
     if (prev.dominant_font_size - next.dominant_font_size).abs() > 1.2 {
         return true;
     }
@@ -468,48 +667,181 @@ pub(super) fn should_break_paragraph(
         return true;
     }
 
-    if (next.x0 - prev.x0) > 0.8 * max_fs && (prev.x0 - col_x0).abs() <= 0.6 * max_fs {
+    if should_break_center_change(prev, next, col_x0, col_x1, max_fs) {
         return true;
     }
 
-    let col_w = (col_x1 - col_x0).max(1.0);
-    let trailing_gap = col_x1 - prev.x1;
-    if col_w > 120.0
-        && trailing_gap > 0.25 * col_w
+    let is_hanging_cont = prev
+        .list_marker_body_x0
+        .is_some_and(|bx| (next.x0 - bx).abs() <= 0.6 * max_fs);
+    if !is_hanging_cont {
+        if (next.x0 - prev.x0) > 0.8 * max_fs
+            && ((prev.x0 - col_x0).abs() <= 0.6 * max_fs || cur_lines.len() >= 2)
+        {
+            return true;
+        }
+        if (prev.x0 - next.x0) > 0.8 * max_fs
+            && (cur_lines.len() >= 2
+                || prev.starts_with_list_marker
+                || (prev.x0 - next.x0) > MAX_PROSE_FIRST_LINE_PT)
+        {
+            return true;
+        }
+    }
+
+    let local_w = (local_x1 - local_x0).max(1.0);
+    let trailing_gap = local_x1 - prev.x1;
+    local_w > 120.0
+        && trailing_gap > 0.25 * local_w
         && next.first_word_width > 0.0
         && trailing_gap > next.first_word_width + 1.5 * max_fs
-    {
-        return true;
-    }
-
-    starts_with_list_marker(next)
 }
 
-pub(super) fn starts_with_list_marker(line: &TextLine) -> bool {
-    let text = line.runs.first().map_or("", |r| r.text.trim_start());
-    let numbered = text.strip_prefix('(')
-        .and_then(|rest| rest.split_once(')'))
-        .is_some_and(|(number, tail)| {
-            let numeric = (1..=3).contains(&number.len())
-                && number.bytes().all(|b| b.is_ascii_digit());
-            let alphabetic = number.len() == 1 && number.as_bytes()[0].is_ascii_alphabetic();
-            (numeric || alphabetic)
-                && (tail.is_empty() || tail.starts_with(char::is_whitespace))
-        });
-    numbered || text.starts_with("• ")
-        || text.starts_with("- ")
-        || text.starts_with("* ")
-        || text.starts_with("\u{25AA} ")
-        || text.starts_with("\u{25E6} ")
+fn analyze_list_marker(
+    spans: &[IndexedSpan<'_>],
+    runs: &[DocRun],
+    dominant_font_size: f64,
+) -> MarkerInfo {
+    let empty = MarkerInfo {
+        starts_with_list_marker: false,
+        body_x0: None,
+        has_tab_gap: false,
+        marker_byte_len: 0,
+    };
+    let Some(first_run) = runs.first() else {
+        return empty;
+    };
+    let trimmed = first_run.text.trim_start();
+    if trimmed.is_empty() {
+        return empty;
+    }
+
+    let has_more_runs = runs.len() >= 2
+        && runs[1..]
+            .iter()
+            .any(|r| r.text.chars().any(|c| !c.is_whitespace()));
+    let (body_x0, has_tab_gap) = marker_body_geometry(spans, dominant_font_size);
+    let Some(marker_len) = match_list_marker_prefix(trimmed, has_tab_gap, has_more_runs) else {
+        return empty;
+    };
+
+    MarkerInfo {
+        starts_with_list_marker: true,
+        body_x0,
+        has_tab_gap,
+        marker_byte_len: marker_len,
+    }
+}
+
+fn marker_body_geometry(spans: &[IndexedSpan<'_>], dominant_font_size: f64) -> (Option<f64>, bool) {
+    if spans.len() < 2 {
+        return (None, false);
+    }
+    let first = spans[0].span;
+    let first_trim = first.text.trim();
+    let max_fs = first.font_size_pt.max(dominant_font_size).max(1.0);
+
+    // Marker might span 1 or 2 spans (e.g., `1` + `.` or `a` + `.` in separate fonts).
+    let (marker_end_x1, body_idx) = if is_bare_marker_token(first_trim)
+        && spans.len() >= 3
+        && matches!(spans[1].span.text.trim(), "." | ")")
+        && (spans[1].span.x0 - first.x1) <= 0.35 * max_fs
+    {
+        (spans[1].span.x1, 2)
+    } else {
+        (first.x1, 1)
+    };
+
+    let body = spans[body_idx].span;
+    let gap = body.x0 - marker_end_x1;
+    let eff_fs = first.font_size_pt.max(body.font_size_pt).max(1.0);
+    let has_tab_gap = gap > LIST_TAB_GAP_RATIO * eff_fs;
+    (Some(body.x0), has_tab_gap)
+}
+
+fn is_bare_marker_token(text: &str) -> bool {
+    let digits = (1..=3).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
+    let letter = text.len() == 1 && text.as_bytes()[0].is_ascii_alphabetic();
+    digits || letter
+}
+
+fn match_list_marker_prefix(text: &str, has_tab_gap: bool, has_more_runs: bool) -> Option<usize> {
+    for bullet in ["•", "-", "*", "\u{25AA}", "\u{25E6}", "\u{2023}", "\u{2043}"] {
+        if let Some(rest) = text.strip_prefix(bullet)
+            && rest.starts_with(char::is_whitespace)
+        {
+            return Some(bullet.len());
+        }
+    }
+    if let Some(len) = match_paren_marker(text, has_more_runs) {
+        return Some(len);
+    }
+    if let Some(len) = match_decimal_or_alpha_marker(text, has_tab_gap, has_more_runs) {
+        return Some(len);
+    }
+    None
+}
+
+fn match_paren_marker(text: &str, has_more_runs: bool) -> Option<usize> {
+    let rest = text.strip_prefix('(')?;
+    let (token, tail) = rest.split_once(')')?;
+    let numeric = (1..=3).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_digit());
+    let alpha = token.len() == 1 && token.as_bytes()[0].is_ascii_alphabetic();
+    if (numeric || alpha)
+        && ((tail.is_empty() && has_more_runs) || tail.starts_with(char::is_whitespace))
+    {
+        Some(1 + token.len() + 1)
+    } else {
+        None
+    }
+}
+
+fn match_decimal_or_alpha_marker(
+    text: &str,
+    has_tab_gap: bool,
+    has_more_runs: bool,
+) -> Option<usize> {
+    let token_end = text.find(['.', ')'])?;
+    if token_end == 0 || token_end > 4 {
+        return None;
+    }
+    let token = &text[..token_end];
+    let after = &text[token_end + 1..];
+    if !after.starts_with(char::is_whitespace) && !(after.is_empty() && has_more_runs) {
+        return None;
+    }
+
+    let is_decimal = token.len() <= 3 && token.bytes().all(|b| b.is_ascii_digit());
+    if is_decimal {
+        return Some(token_end + 1);
+    }
+
+    let is_lower_single = token.len() == 1 && token.as_bytes()[0].is_ascii_lowercase();
+    if is_lower_single {
+        return Some(token_end + 1);
+    }
+
+    let is_upper_single = token.len() == 1 && token.as_bytes()[0].is_ascii_uppercase();
+    let is_short_roman = matches!(
+        token,
+        "ii" | "iii" | "iv" | "v" | "vi" | "vii" | "viii" | "ix" | "x"
+    );
+    if has_tab_gap && (is_upper_single || is_short_roman) {
+        return Some(token_end + 1);
+    }
+
+    None
 }
 
 pub(super) fn ends_without_join_space(text: &str) -> bool {
-    if text.ends_with(char::is_whitespace) || text.ends_with(['(', '[', '‘', '“', '—']) {
+    if text.ends_with(char::is_whitespace) || text.ends_with(['(', '[', '‘', '“']) {
         return true;
     }
-    // Line breaks after hyphenated words or `/` in URLs/compounds (`and/or`) omit the join space,
-    // while standalone spaced punctuation (`foo -`, `foo /`) keeps the space.
-    (text.ends_with('-') || text.ends_with('\u{00AD}') || text.ends_with('/'))
+    (text.ends_with('-')
+        || text.ends_with('\u{00AD}')
+        || text.ends_with('/')
+        || text.ends_with('\u{2013}')
+        || text.ends_with('\u{2014}'))
         && text
             .chars()
             .rev()
@@ -518,7 +850,7 @@ pub(super) fn ends_without_join_space(text: &str) -> bool {
 }
 
 pub(super) fn finalize_paragraph(
-    page_width_pt: f64,
+    ctx: &ParagraphAlignCtx,
     lines: &[&TextLine],
     space_after_pt: f64,
 ) -> PendingParagraph {
@@ -527,11 +859,14 @@ pub(super) fn finalize_paragraph(
 
     for (line_idx, line) in lines.iter().enumerate() {
         if line_idx > 0 {
-            let needs_space = runs
-                .last()
-                .is_some_and(|r| !ends_without_join_space(&r.text)
-                    || (r.text.ends_with('“') && line.runs.first().is_some_and(|next| next.text.starts_with('‘'))))
-                && !line.runs.first().is_some_and(|r| r.text.starts_with([',', '.', ';', ':', ')', ']', '’', '”', '—']));
+            let needs_space = runs.last().is_some_and(|r| {
+                !ends_without_join_space(&r.text)
+                    || (r.text.ends_with('“')
+                        && line.runs.first().is_some_and(|next| next.text.starts_with('‘')))
+            }) && !line
+                .runs
+                .first()
+                .is_some_and(|r| r.text.starts_with([',', '.', ';', ':', ')', ']', '’', '”', '—']));
             if needs_space && let Some(last) = runs.last_mut() {
                 last.text.push(' ');
                 text_preview.push(' ');
@@ -542,6 +877,7 @@ pub(super) fn finalize_paragraph(
             if let Some(last) = runs.last_mut()
                 && last.bold == run.bold
                 && last.italic == run.italic
+                && last.underline == run.underline
                 && last.color == run.color
                 && last.font_family == run.font_family
                 && (last.font_size_pt - run.font_size_pt).abs() <= 0.4
@@ -556,24 +892,32 @@ pub(super) fn finalize_paragraph(
     let (dominant_font_size, all_bold, char_count) = summarize_line_runs(&runs);
     let x0 = lines.iter().map(|l| l.x0).fold(f64::INFINITY, f64::min);
     let y0 = lines.iter().map(|l| l.y0).fold(f64::INFINITY, f64::min);
-    let x1 = lines.iter().map(|l| l.x1).fold(f64::NEG_INFINITY, f64::max);
+    let x1 = lines
+        .iter()
+        .map(|l| l.x1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let y1 = lines
+        .iter()
+        .map(|l| l.y1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let first_line_x1 = lines.first().map_or(x1, |l| l.x1);
+    let first_baseline_y = lines.first().map_or(y0, |l| l.baseline_y);
+    let last_baseline_y = lines.last().map_or(y1, |l| l.baseline_y);
+    let line_spacing_pt = compute_own_line_pitch(lines);
 
-    let align = if lines.len() == 1 && page_width_pt > 200.0 {
-        let mid_para = 0.5 * (x0 + x1);
-        let mid_page = 0.5 * page_width_pt;
-        if x0 > 96.0 && (page_width_pt - x1) > 96.0 && (mid_para - mid_page).abs() <= 10.0 {
-            Some("center")
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let align = detect_paragraph_align(ctx, lines);
+    let indent = compute_paragraph_indent(ctx.col_x0, ctx.col_x1, lines, align);
+    if indent.hanging_pt > 1.0 && lines[0].list_marker_has_tab_gap && lines[0].marker_byte_len > 0 {
+        replace_marker_space_with_tab(&mut runs, lines[0].marker_byte_len);
+    }
 
     PendingParagraph {
         y0,
         x0,
         x1,
+        first_line_x1,
+        first_baseline_y,
+        last_baseline_y,
         line_count: lines.len(),
         dominant_font_size,
         char_count,
@@ -581,7 +925,163 @@ pub(super) fn finalize_paragraph(
         text_preview,
         runs,
         align,
+        indent_left_pt: indent.left_pt,
+        indent_hanging_pt: indent.hanging_pt,
+        indent_first_line_pt: indent.first_line_pt,
+        line_spacing_pt,
+        space_before_pt: 0.0,
         space_after_pt: space_after_pt.clamp(0.0, 24.0),
+        top_border: None,
+        bottom_border: None,
+        page_col_x1: ctx.col_x1,
+    }
+}
+
+fn detect_paragraph_align(ctx: &ParagraphAlignCtx, lines: &[&TextLine]) -> Option<&'static str> {
+    if lines.is_empty() {
+        return None;
+    }
+    let col_w = ctx.col_x1 - ctx.col_x0;
+    if col_w <= 120.0 || lines[0].starts_with_list_marker {
+        return check_justified(ctx.col_x1, col_w, lines);
+    }
+
+    let all_centered_col = lines.iter().all(|l| is_line_centered(l, ctx.col_x0, ctx.col_x1));
+    let all_centered_page = lines.len() == 1
+        && ctx.page_width_pt > 200.0
+        && lines[0].x0 > 96.0
+        && (ctx.page_width_pt - lines[0].x1) > 96.0
+        && (0.5 * (lines[0].x0 + lines[0].x1) - 0.5 * ctx.page_width_pt).abs() <= 10.0;
+    if all_centered_col || all_centered_page {
+        return Some("center");
+    }
+
+    let all_right = lines.iter().all(|l| {
+        l.x0 > ctx.col_x0 + 24.0
+            && (ctx.col_x1 - l.x1).abs() <= 4.0
+            && (lines.len() > 1 || (l.x1 - l.x0) < col_w * 0.70)
+    });
+    if all_right {
+        return Some("right");
+    }
+
+    check_justified(ctx.col_x1, col_w, lines)
+}
+
+fn check_justified(col_x1: f64, col_w: f64, lines: &[&TextLine]) -> Option<&'static str> {
+    if lines.len() < 2 || col_w <= 120.0 {
+        return None;
+    }
+    let non_final = &lines[..lines.len() - 1];
+    let flush_right = non_final.iter().all(|l| (col_x1 - l.x1).abs() <= 4.5);
+    if !flush_right {
+        return None;
+    }
+    if lines.len() >= 3
+        || lines[0].max_word_gap_ratio > JUSTIFIED_WORD_GAP_RATIO
+        || ((col_x1 - lines[0].x1).abs() <= 2.5 && lines[1].first_word_width >= 18.0)
+    {
+        Some("both")
+    } else {
+        None
+    }
+}
+
+fn compute_paragraph_indent(
+    col_x0: f64,
+    col_x1: f64,
+    lines: &[&TextLine],
+    align: Option<&'static str>,
+) -> IndentSpec {
+    let zero = IndentSpec {
+        left_pt: 0.0,
+        hanging_pt: 0.0,
+        first_line_pt: 0.0,
+    };
+    if matches!(align, Some("center" | "right")) || lines.is_empty() {
+        return zero;
+    }
+
+    let col_w = (col_x1 - col_x0).max(1.0);
+    let max_left = (col_w * 0.25).min(MAX_PROSE_LEFT_INDENT_PT);
+    let first_x = lines[0].x0;
+    if lines.len() >= 2 {
+        let cont_x = lines[1..]
+            .iter()
+            .map(|l| l.x0)
+            .fold(f64::INFINITY, f64::min);
+        if cont_x > first_x + 4.0 {
+            let raw_left = (cont_x - col_x0).max(0.0);
+            let raw_hang = (cont_x - first_x).min(raw_left).max(0.0);
+            if raw_hang <= MAX_PROSE_HANGING_PT
+                && (lines[0].starts_with_list_marker || raw_left <= max_left)
+            {
+                let left_pt = raw_left.min(max_left);
+                return IndentSpec {
+                    left_pt,
+                    hanging_pt: raw_hang.min(left_pt),
+                    first_line_pt: 0.0,
+                };
+            }
+            return zero;
+        }
+        if first_x > cont_x + 4.0 {
+            let raw_left = (cont_x - col_x0).max(0.0);
+            let raw_fl = (first_x - cont_x).max(0.0);
+            if raw_fl <= MAX_PROSE_FIRST_LINE_PT && raw_left <= max_left {
+                let left_pt = if raw_left < 3.0 { 0.0 } else { raw_left };
+                return IndentSpec {
+                    left_pt,
+                    hanging_pt: 0.0,
+                    first_line_pt: raw_fl,
+                };
+            }
+            return zero;
+        }
+    } else if lines[0].list_marker_has_tab_gap
+        && let Some(body_x) = lines[0].list_marker_body_x0
+        && body_x > first_x + 4.0
+    {
+        let raw_left = (body_x - col_x0).max(0.0);
+        let raw_hang = (body_x - first_x).min(raw_left).max(0.0);
+        if raw_hang <= MAX_PROSE_HANGING_PT
+            && (lines[0].starts_with_list_marker || raw_left <= max_left)
+        {
+            let left_pt = raw_left.min(max_left);
+            return IndentSpec {
+                left_pt,
+                hanging_pt: raw_hang.min(left_pt),
+                first_line_pt: 0.0,
+            };
+        }
+        return zero;
+    }
+
+    let raw_left = (first_x - col_x0).max(0.0);
+    IndentSpec {
+        left_pt: if raw_left < 3.0 || raw_left > max_left {
+            0.0
+        } else {
+            raw_left
+        },
+        hanging_pt: 0.0,
+        first_line_pt: 0.0,
+    }
+}
+
+fn replace_marker_space_with_tab(runs: &mut [DocRun], marker_byte_len: usize) {
+    let Some(first) = runs.first_mut() else {
+        return;
+    };
+    let leading_ws = first.text.len() - first.text.trim_start().len();
+    let sep_pos = leading_ws.saturating_add(marker_byte_len);
+    if sep_pos < first.text.len() && first.text.as_bytes()[sep_pos] == b' ' {
+        first.text.replace_range(sep_pos..sep_pos + 1, "\t");
+    } else if first.text.ends_with(' ') && first.text.trim_end().len() == sep_pos {
+        let len = first.text.len();
+        first.text.replace_range(len - 1..len, "\t");
+    } else if sep_pos == first.text.len() && runs.len() >= 2 && runs[1].text.starts_with(' ') {
+        runs[1].text.replace_range(0..1, "\t");
     }
 }
 

@@ -15,7 +15,8 @@ use rocx_store::{
 };
 
 use crate::pdf_import::structure::{
-    DocBlock, DocImage, DocParagraph, DocRun, DocTable, DocTableVMerge, StructuredDocument,
+    DocBlock, DocBorder, DocImage, DocPageMargins, DocParagraph, DocRun, DocTable, DocTableVMerge,
+    StructuredDocument,
 };
 use crate::{FormatId, ImportOptions, ImportResult, IoError};
 
@@ -92,39 +93,7 @@ impl<'a> DocxBuildState<'a> {
         out: &mut String,
         in_table: bool,
     ) -> Result<(), IoError> {
-        let mut ppr = String::new();
-        if let Some(level) = para.heading_level {
-            let clamped = level.clamp(1, 6);
-            let _ = write!(ppr, r#"<w:pStyle w:val="Heading{clamped}"/>"#);
-        }
-        if para.runs.iter().any(|r| r.text.contains('-')) {
-            ppr.push_str("<w:suppressAutoHyphens/>");
-        }
-        // A terminal hyphen followed by another paragraph must remain
-        // distinguishable from a wrapped compound on PDF extraction.
-        if let Some(last) = para.runs.last().filter(|r| r.text.ends_with('-')) {
-            let after = ((1.6 * last.font_size_pt).max(para.space_after_pt) * TWIPS_PER_PT)
-                .round().clamp(0.0, 480.0) as u32;
-            let _ = write!(ppr, r#"<w:spacing w:after="{after}"/>"#);
-        } else if in_table {
-            // Inheriting Normal's extra paragraph spacing can split a single
-            // reconstructed row across pages and reorder text across cells.
-            ppr.push_str(r#"<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>"#);
-        } else if para.heading_level.is_none() && para.space_after_pt > 0.0 {
-            let after_twips = (para.space_after_pt * TWIPS_PER_PT)
-                .round()
-                .clamp(0.0, 480.0) as u32;
-            let _ = write!(ppr, r#"<w:spacing w:after="{after_twips}"/>"#);
-        }
-        if para.indent_left_pt > 1.0 {
-            let left_twips = (para.indent_left_pt * TWIPS_PER_PT)
-                .round()
-                .clamp(0.0, 10_800.0) as u32;
-            let _ = write!(ppr, r#"<w:ind w:left="{left_twips}"/>"#);
-        }
-        if let Some(align) = para.align {
-            let _ = write!(ppr, r#"<w:jc w:val="{align}"/>"#);
-        }
+        let ppr = build_paragraph_properties_xml(para, in_table);
 
         let mut runs_xml = String::new();
         for run in &para.runs {
@@ -133,14 +102,8 @@ impl<'a> DocxBuildState<'a> {
             }
             self.count_chars(&run.text)?;
             let clean = self.sanitize_text(&run.text).into_owned();
-            let escaped = escape_xml(&clean)?;
             let rpr = build_run_properties_xml(run, para.heading_level.is_some())?;
-            let space_attr = if needs_xml_space_preserve(&clean) {
-                r#" xml:space="preserve""#
-            } else {
-                ""
-            };
-            let _ = write!(runs_xml, "<w:r>{rpr}<w:t{space_attr}>{escaped}</w:t></w:r>");
+            write_run_xml(&clean, &rpr, &mut runs_xml)?;
         }
 
         if ppr.is_empty() {
@@ -166,11 +129,24 @@ impl<'a> DocxBuildState<'a> {
             .collect();
         fit_short_labels(table, &mut col_twips, page_width_pt, opts)?;
         let total_w: u32 = col_twips.iter().copied().fold(0_u32, u32::saturating_add);
+        let tbl_ind_xml = if table.indent_left_pt > 1.0 {
+            let ind_twips = (table.indent_left_pt * TWIPS_PER_PT)
+                .round()
+                .clamp(0.0, 10_800.0) as u32;
+            format!(r#"<w:tblInd w:w="{ind_twips}" w:type="dxa"/>"#)
+        } else {
+            String::new()
+        };
         let borders_xml = build_table_borders_xml(table.ruled, table.border_color);
+        let has_cell_borders = table.rows.iter().any(|r| {
+            r.cells
+                .iter()
+                .any(|c| c.top_border.is_some() || c.bottom_border.is_some())
+        });
 
         let _ = write!(
             self.body_xml,
-            r#"<w:tbl><w:tblPr><w:tblW w:w="{total_w}" w:type="dxa"/>{borders_xml}<w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid>"#
+            r#"<w:tbl><w:tblPr><w:tblW w:w="{total_w}" w:type="dxa"/>{tbl_ind_xml}{borders_xml}<w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid>"#
         );
         for &w in &col_twips {
             let _ = write!(self.body_xml, r#"<w:gridCol w:w="{w}"/>"#);
@@ -211,6 +187,16 @@ impl<'a> DocxBuildState<'a> {
                     }
                     None => {}
                 }
+                if cell.top_border.is_some() || cell.bottom_border.is_some() {
+                    self.body_xml.push_str("<w:tcBorders>");
+                    if let Some(b) = cell.top_border {
+                        append_border_edge("top", b, 0, &mut self.body_xml);
+                    }
+                    if let Some(b) = cell.bottom_border {
+                        append_border_edge("bottom", b, 0, &mut self.body_xml);
+                    }
+                    self.body_xml.push_str("</w:tcBorders>");
+                }
                 self.body_xml.push_str("</w:tcPr>");
 
                 if cell.v_merge == Some(DocTableVMerge::Continue) || cell.paragraphs.is_empty() {
@@ -218,7 +204,7 @@ impl<'a> DocxBuildState<'a> {
                 } else {
                     let mut cell_xml = String::new();
                     for para in &cell.paragraphs {
-                        self.append_paragraph_into(para, &mut cell_xml, dense)?;
+                        self.append_paragraph_into(para, &mut cell_xml, dense || has_cell_borders)?;
                     }
                     self.body_xml.push_str(&cell_xml);
                 }
@@ -271,7 +257,12 @@ impl<'a> DocxBuildState<'a> {
         } else {
             self.body_xml.as_str()
         };
-        let document_xml = build_document_xml(body, doc.page_width_pt, doc.page_height_pt);
+        let document_xml = build_document_xml_with_margins(
+            body,
+            doc.page_width_pt,
+            doc.page_height_pt,
+            doc.margins_pt,
+        );
         let styles_xml = build_styles_xml();
         let settings_xml = build_settings_xml();
 
@@ -322,6 +313,11 @@ pub fn build_docx_from_structure(
             DocBlock::Table(table) => state.append_table(table, opts, doc.page_width_pt)?,
         }
     }
+    if matches!(doc.blocks.last(), Some(DocBlock::Table(_))) {
+        state.body_xml.push_str(
+            r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>"#,
+        );
+    }
 
     opts.cancel.check()?;
     let zip_bytes = state.build_zip_bytes(doc)?;
@@ -357,6 +353,161 @@ fn build_table_borders_xml(ruled: bool, color: Rgba8) -> String {
     )
 }
 
+fn build_paragraph_properties_xml(para: &DocParagraph, in_table: bool) -> String {
+    let mut ppr = String::new();
+    if let Some(level) = para.heading_level {
+        let clamped = level.clamp(1, 6);
+        let _ = write!(ppr, r#"<w:pStyle w:val="Heading{clamped}"/>"#);
+    }
+    if para.top_border.is_some() || para.bottom_border.is_some() {
+        ppr.push_str("<w:pBdr>");
+        if let Some(b) = para.top_border {
+            append_border_edge("top", b, 4, &mut ppr);
+        }
+        if let Some(b) = para.bottom_border {
+            append_border_edge("bottom", b, 4, &mut ppr);
+        }
+        ppr.push_str("</w:pBdr>");
+    }
+    if para.runs.iter().any(|r| r.text.contains(['-', '/', '\u{2013}'])) {
+        ppr.push_str("<w:suppressAutoHyphens/>");
+    }
+    append_paragraph_spacing_xml(para, in_table, &mut ppr);
+    append_paragraph_indent_xml(para, &mut ppr);
+    if let Some(align) = para.align {
+        let _ = write!(ppr, r#"<w:jc w:val="{align}"/>"#);
+    }
+    ppr
+}
+
+fn append_paragraph_spacing_xml(para: &DocParagraph, in_table: bool, ppr: &mut String) {
+    // A terminal hyphen followed by another paragraph must remain
+    // distinguishable from a wrapped compound on PDF extraction.
+    if let Some(last) = para.runs.last().filter(|r| r.text.ends_with('-')) {
+        let mut attrs = String::new();
+        if para.space_before_pt > 0.5 {
+            let before = (para.space_before_pt * TWIPS_PER_PT)
+                .round()
+                .clamp(0.0, 7_200.0) as u32;
+            let _ = write!(attrs, r#" w:before="{before}""#);
+        }
+        let after = ((1.6 * last.font_size_pt).max(para.space_after_pt) * TWIPS_PER_PT)
+            .round()
+            .clamp(0.0, 7_200.0) as u32;
+        let _ = write!(attrs, r#" w:after="{after}""#);
+        if let Some(ls_pt) = para.line_spacing_pt {
+            let line_twips = (ls_pt * TWIPS_PER_PT).round().clamp(20.0, 2_880.0) as u32;
+            let _ = write!(attrs, r#" w:line="{line_twips}" w:lineRule="atLeast""#);
+        }
+        let _ = write!(ppr, "<w:spacing{attrs}/>");
+        return;
+    }
+    if in_table {
+        // Inheriting Normal's extra paragraph spacing can split a single
+        // reconstructed row across pages and reorder text across cells.
+        let before = if para.space_before_pt > 0.5 {
+            (para.space_before_pt * TWIPS_PER_PT)
+                .round()
+                .clamp(0.0, 7_200.0) as u32
+        } else {
+            0
+        };
+        let _ = write!(
+            ppr,
+            r#"<w:spacing w:before="{before}" w:after="0" w:line="240" w:lineRule="auto"/>"#
+        );
+        return;
+    }
+
+    let mut attrs = String::new();
+    if para.space_before_pt > 0.5 {
+        let before = (para.space_before_pt * TWIPS_PER_PT)
+            .round()
+            .clamp(0.0, 7_200.0) as u32;
+        let _ = write!(attrs, r#" w:before="{before}""#);
+    }
+    if (para.heading_level.is_none() && para.space_after_pt > 0.5) || para.space_after_pt > 12.0 {
+        let after = (para.space_after_pt * TWIPS_PER_PT)
+            .round()
+            .clamp(0.0, 7_200.0) as u32;
+        let _ = write!(attrs, r#" w:after="{after}""#);
+    } else if para.heading_level.is_none() && para.line_spacing_pt.is_some() {
+        attrs.push_str(r#" w:after="0""#);
+    }
+    if let Some(ls_pt) = para.line_spacing_pt {
+        let line_twips = (ls_pt * TWIPS_PER_PT).round().clamp(20.0, 2_880.0) as u32;
+        let _ = write!(attrs, r#" w:line="{line_twips}" w:lineRule="atLeast""#);
+    }
+    if !attrs.is_empty() {
+        let _ = write!(ppr, "<w:spacing{attrs}/>");
+    }
+}
+
+fn append_paragraph_indent_xml(para: &DocParagraph, ppr: &mut String) {
+    if para.indent_left_pt <= 1.0
+        && para.indent_hanging_pt <= 1.0
+        && para.indent_first_line_pt <= 1.0
+    {
+        return;
+    }
+    let left_twips = (para.indent_left_pt * TWIPS_PER_PT)
+        .round()
+        .clamp(0.0, 10_800.0) as u32;
+    let _ = write!(ppr, r#"<w:ind w:left="{left_twips}""#);
+    if para.indent_hanging_pt > 1.0 {
+        let hang_twips = (para.indent_hanging_pt * TWIPS_PER_PT)
+            .round()
+            .clamp(0.0, 10_800.0) as u32;
+        let _ = write!(ppr, r#" w:hanging="{hang_twips}""#);
+    } else if para.indent_first_line_pt > 1.0 {
+        let fl_twips = (para.indent_first_line_pt * TWIPS_PER_PT)
+            .round()
+            .clamp(0.0, 10_800.0) as u32;
+        let _ = write!(ppr, r#" w:firstLine="{fl_twips}""#);
+    }
+    ppr.push_str("/>");
+}
+
+fn append_border_edge(edge: &str, border: DocBorder, space: u32, out: &mut String) {
+    let sz = (border.thickness_pt * 8.0).round().clamp(2.0, 96.0) as u32;
+    let _ = write!(
+        out,
+        r#"<w:{edge} w:val="single" w:sz="{sz}" w:space="{space}" w:color="{:02X}{:02X}{:02X}"/>"#,
+        border.color.r, border.color.g, border.color.b
+    );
+}
+
+fn write_run_xml(clean: &str, rpr: &str, out: &mut String) -> Result<(), IoError> {
+    if !clean.contains('\t') {
+        let escaped = escape_xml(clean)?;
+        let space_attr = if needs_xml_space_preserve(clean) {
+            r#" xml:space="preserve""#
+        } else {
+            ""
+        };
+        let _ = write!(out, "<w:r>{rpr}<w:t{space_attr}>{escaped}</w:t></w:r>");
+        return Ok(());
+    }
+
+    let _ = write!(out, "<w:r>{rpr}");
+    for (idx, part) in clean.split('\t').enumerate() {
+        if idx > 0 {
+            out.push_str("<w:tab/>");
+        }
+        if !part.is_empty() {
+            let escaped = escape_xml(part)?;
+            let space_attr = if needs_xml_space_preserve(part) {
+                r#" xml:space="preserve""#
+            } else {
+                ""
+            };
+            let _ = write!(out, "<w:t{space_attr}>{escaped}</w:t>");
+        }
+    }
+    out.push_str("</w:r>");
+    Ok(())
+}
+
 fn build_run_properties_xml(run: &DocRun, is_heading: bool) -> Result<String, IoError> {
     let mut inner = String::new();
     let (clean_family, _) = sanitize_xml_10_text(&run.font_family);
@@ -386,6 +537,9 @@ fn build_run_properties_xml(run: &DocRun, is_heading: bool) -> Result<String, Io
         if sz_hp != 22 {
             let _ = write!(inner, r#"<w:sz w:val="{sz_hp}"/><w:szCs w:val="{sz_hp}"/>"#);
         }
+    }
+    if run.underline {
+        inner.push_str(r#"<w:u w:val="single"/>"#);
     }
     if inner.is_empty() {
         Ok(String::new())
@@ -521,16 +675,40 @@ fn page_width_twips(page_width_pt: f64) -> u32 {
     (page_width_pt * TWIPS_PER_PT).round().clamp(1_440.0, 31_680.0) as u32
 }
 
+#[cfg(test)]
 fn build_document_xml(body_xml: &str, page_width_pt: f64, page_height_pt: f64) -> String {
+    build_document_xml_with_margins(body_xml, page_width_pt, page_height_pt, None)
+}
+
+fn build_document_xml_with_margins(
+    body_xml: &str,
+    page_width_pt: f64,
+    page_height_pt: f64,
+    margins: Option<DocPageMargins>,
+) -> String {
     let pg_w = page_width_twips(page_width_pt);
     let pg_h = (page_height_pt * TWIPS_PER_PT)
         .round()
         .clamp(1_440.0, 31_680.0) as u32;
-    let mar_lr = (pg_w / 8).clamp(180, 1_440);
-    let mar_tb = (pg_h / 8).clamp(180, 1_440);
-    let mar_hf = (mar_tb / 2).min(720);
+    let (mar_top, mar_right, mar_bottom, mar_left) = match margins {
+        Some(m) => {
+            let clamp_m = |v: f64| (v * TWIPS_PER_PT).round().clamp(180.0, 4_320.0) as u32;
+            (
+                clamp_m(m.top),
+                clamp_m(m.right),
+                clamp_m(m.bottom),
+                clamp_m(m.left),
+            )
+        }
+        None => {
+            let mar_lr = (pg_w / 8).clamp(180, 1_440);
+            let mar_tb = (pg_h / 8).clamp(180, 1_440);
+            (mar_tb, mar_lr, mar_tb, mar_lr)
+        }
+    };
+    let mar_hf = (mar_top.min(mar_bottom) / 2).min(720);
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}"><w:body>{body_xml}<w:sectPr><w:pgSz w:w="{pg_w}" w:h="{pg_h}"/><w:pgMar w:top="{mar_tb}" w:right="{mar_lr}" w:bottom="{mar_tb}" w:left="{mar_lr}" w:header="{mar_hf}" w:footer="{mar_hf}" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}"><w:body>{body_xml}<w:sectPr><w:pgSz w:w="{pg_w}" w:h="{pg_h}"/><w:pgMar w:top="{mar_top}" w:right="{mar_right}" w:bottom="{mar_bottom}" w:left="{mar_left}" w:header="{mar_hf}" w:footer="{mar_hf}" w:gutter="0"/></w:sectPr></w:body></w:document>"#
     )
 }
 
@@ -542,7 +720,7 @@ fn build_settings_xml() -> String {
 
 fn build_styles_xml() -> String {
     let mut xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="{WML_NS}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:eastAsia="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/></w:style>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="{WML_NS}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:eastAsia="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/></w:style>"#
     );
 
     const HEADING_SPECS: [(u8, u32, u32); 6] = [

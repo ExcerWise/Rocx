@@ -580,17 +580,18 @@ pub(super) fn apply_post_segments_horizontal_alignment(
         };
     }
     let align_tabbed_line = !has_anchored_tab
-        && if ctx.para_style.bidi() {
-            matches!(
-                effective_align,
-                ParagraphAlignment::Center | ParagraphAlignment::Left
-            )
-        } else {
-            matches!(
-                effective_align,
-                ParagraphAlignment::Center | ParagraphAlignment::Right
-            )
-        };
+        && (is_word_justified(effective_align)
+            || if ctx.para_style.bidi() {
+                matches!(
+                    effective_align,
+                    ParagraphAlignment::Center | ParagraphAlignment::Left
+                )
+            } else {
+                matches!(
+                    effective_align,
+                    ParagraphAlignment::Center | ParagraphAlignment::Right
+                )
+            });
     if !has_tabs || align_tabbed_line {
         apply_line_horizontal_alignment(
             LineAlignSpec {

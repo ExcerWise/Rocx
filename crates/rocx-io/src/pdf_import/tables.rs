@@ -71,12 +71,13 @@ impl Ord for OrderedF64 {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct RuleSeg {
     coord: f64,
     start: f64,
     end: f64,
     color: Rgba8,
+    source_rule_indices: Vec<usize>,
 }
 
 struct Dsu {
@@ -117,6 +118,9 @@ impl Dsu {
         }
     }
 }
+
+mod horizontal_rules;
+pub(crate) use self::horizontal_rules::{detect_signature_rule_tables, detect_underline_rules};
 
 mod ruled_table_component;
 use self::ruled_table_component::chunk_word_count;

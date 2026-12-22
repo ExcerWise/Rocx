@@ -672,7 +672,9 @@ pub(super) fn scan_linebreaks_for_split(
         };
         if fits {
             best_fit = Some(byte_idx);
-            if txt.text[..byte_idx].ends_with(' ') && !cand.trim_end().ends_with('-') {
+            if txt.text[..byte_idx].ends_with(' ')
+                && !cand.trim_end().ends_with(['-', '/', '\u{2013}'])
+            {
                 whole_word = best_fit;
             }
         } else {
@@ -682,7 +684,7 @@ pub(super) fn scan_linebreaks_for_split(
     }
     if ctx.para_style.suppress_auto_hyphens()
         && let Some(end) = best_fit
-        && txt.text[..end].trim_end().ends_with('-')
+        && txt.text[..end].trim_end().ends_with(['-', '/', '\u{2013}'])
     {
         // Prefer a whole word when a reflowed line would end with an
         // ambiguous hyphen. Retain the normal fallback for long compounds.

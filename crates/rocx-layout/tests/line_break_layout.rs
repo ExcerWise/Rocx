@@ -2620,3 +2620,77 @@ fn numid_zero_resets_left_and_first_line_indents_while_preserving_right_and_loca
     // P8: Direct pPr w:ind left=500 (25pt) + numId=0 keeps 25pt
     assert!((paras[8].lines[0].runs[0].x_pt - margin_l - 25.0).abs() < 0.2);
 }
+
+#[test]
+fn justified_hanging_indent_tabbed_line_justifies_after_tab() {
+    let ct = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+    );
+    let styles_xml = format!(
+        r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p>
+                <w:pPr><w:ind w:left="360" w:hanging="360"/><w:jc w:val="both"/></w:pPr>
+                <w:r><w:t>1.</w:t><w:tab/><w:t>A Segunda Outorgante compromete-se a prestar servicos de desenvolvimento de software com diligencia e boa-fe ao longo do contrato inteiro.</w:t></w:r>
+            </w:p>
+            <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let zip = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+        ("word/settings.xml".to_owned(), settings.as_bytes()),
+    ])
+    .expect("zip");
+    let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
+    let measurer = ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let paras = page_paragraphs(&layout, 0);
+    assert_eq!(paras.len(), 1);
+    let line0 = &paras[0].lines[0];
+    assert!(paras[0].lines.len() >= 2, "paragraph must wrap to justify line 0");
+
+    let margin_l = 72.0;
+    let margin_r_x = 11906.0 / 20.0 - 72.0;
+    // Marker "1." remains anchored at margin_l (0pt relative)
+    assert!(
+        (line0.runs[0].x_pt - margin_l).abs() < 0.2,
+        "marker x={}",
+        line0.runs[0].x_pt
+    );
+    // Body run after tab remains anchored at margin_l + 18pt (360 twips)
+    assert!(
+        (line0.runs[1].x_pt - (margin_l + 18.0)).abs() < 0.2,
+        "body x={}",
+        line0.runs[1].x_pt
+    );
+    // Last non-space glyph on line 0 stretches flush to the right margin
+    // ("A " is the start of run 1, so glyph 1 is the font's space glyph_id.)
+    let space_gid = line0.runs[1].glyphs[1].glyph_id;
+    let last_run = line0.runs.last().expect("last run");
+    let right_edge = last_run.x_pt + last_run.width_pt;
+    let last_ink = last_run
+        .glyphs
+        .iter()
+        .rev()
+        .find(|g| g.glyph_id != space_gid)
+        .expect("non-space glyph");
+    let trimmed_edge = f64::from(last_ink.x_pt) + f64::from(last_ink.advance_pt);
+    assert!(
+        (margin_r_x - trimmed_edge).abs() < 1.0,
+        "expected line 0 justified flush right (margin_r_x={margin_r_x}, trimmed_edge={trimmed_edge}, raw={right_edge})"
+    );
+}

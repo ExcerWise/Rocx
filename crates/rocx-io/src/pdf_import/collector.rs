@@ -312,7 +312,7 @@ impl<'p> PdfExtractDevice<'p> {
         // Keep an explicit space after a hyphen when the next word wraps.
         // Otherwise reconstruction treats the hyphen as part of a compound.
         if let Some(last) = self.spans.last_mut()
-            && last.text.ends_with('-')
+            && last.text.ends_with(['-', '\u{2013}'])
             && (last.baseline_y - baseline_y).abs() <= BASELINE_SPAN_RATIO * font_size_pt
             && (last.x1 - x0).abs() <= 0.25 * font_size_pt
         {

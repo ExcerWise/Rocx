@@ -218,9 +218,15 @@ pub(super) fn collect_eligible_word_spaces(
     let mut eligible = BTreeSet::new();
     if spec.is_rtl {
         let min_x = trimmed_line_content_min(runs, spacers, word_space_glyphs)?;
+        let first_tab_x = spacers
+            .iter()
+            .filter(|s| matches!(s.kind, InlineSpacerKind::Tab))
+            .map(|s| s.x_pt)
+            .fold(f64::INFINITY, f64::min);
         for &(r_idx, g_idx) in word_space_glyphs {
             if let Some(g) = runs.get(r_idx).and_then(|r| r.glyphs.get(g_idx))
                 && f64::from(g.x_pt) >= min_x - 1e-3
+                && f64::from(g.x_pt) + f64::from(g.advance_pt) <= first_tab_x + 1e-3
             {
                 eligible.insert((r_idx, g_idx));
             }
@@ -234,8 +240,14 @@ pub(super) fn collect_eligible_word_spaces(
         })
     } else {
         let cutoff = trimmed_line_content_max(runs, spacers, word_space_glyphs)?;
+        let last_tab_x = spacers
+            .iter()
+            .filter(|s| matches!(s.kind, InlineSpacerKind::Tab))
+            .map(|s| s.x_pt + s.width_pt)
+            .fold(f64::NEG_INFINITY, f64::max);
         for &(r_idx, g_idx) in word_space_glyphs {
             if let Some(g) = runs.get(r_idx).and_then(|r| r.glyphs.get(g_idx))
+                && f64::from(g.x_pt) >= last_tab_x - 1e-3
                 && f64::from(g.x_pt) < cutoff - 1e-3
             {
                 eligible.insert((r_idx, g_idx));

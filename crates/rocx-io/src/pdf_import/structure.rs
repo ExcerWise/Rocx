@@ -18,6 +18,28 @@ const WORD_SPACE_GAP_RATIO: f64 = 0.22;
 const MAX_HEADING_CHARS: usize = 240;
 const MAX_HEADING_LINES: usize = 3;
 
+/// Single horizontal border edge recovered from PDF rules.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DocBorder {
+    /// Stroke or filled rule thickness in points.
+    pub thickness_pt: f64,
+    /// sRGB border color.
+    pub color: Rgba8,
+}
+
+/// Inferred page margins in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DocPageMargins {
+    /// Top margin in points.
+    pub top: f64,
+    /// Right margin in points.
+    pub right: f64,
+    /// Bottom margin in points.
+    pub bottom: f64,
+    /// Left margin in points.
+    pub left: f64,
+}
+
 /// Styled inline text run inside a reconstructed paragraph.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocRun {
@@ -31,6 +53,8 @@ pub struct DocRun {
     pub bold: bool,
     /// Italic flag.
     pub italic: bool,
+    /// Underline flag recovered from thin horizontal rules below text.
+    pub underline: bool,
     /// sRGB color.
     pub color: Rgba8,
 }
@@ -42,12 +66,24 @@ pub struct DocParagraph {
     pub heading_level: Option<u8>,
     /// Ordered inline runs.
     pub runs: Vec<DocRun>,
-    /// Optional paragraph alignment (`"center"` or `"right"`).
+    /// Optional paragraph alignment (`"center"`, `"right"`, or `"both"`).
     pub align: Option<&'static str>,
     /// Left indent in points relative to page margin.
     pub indent_left_pt: f64,
+    /// Hanging indent in points (`w:ind/@w:hanging`).
+    pub indent_hanging_pt: f64,
+    /// First-line indent in points (`w:ind/@w:firstLine`).
+    pub indent_first_line_pt: f64,
+    /// Exact/atLeast line spacing baseline pitch in points when detected.
+    pub line_spacing_pt: Option<f64>,
+    /// Approximate spacing before paragraph in points.
+    pub space_before_pt: f64,
     /// Approximate spacing after paragraph in points.
     pub space_after_pt: f64,
+    /// Optional top border edge recovered from a horizontal PDF rule.
+    pub top_border: Option<DocBorder>,
+    /// Optional bottom border edge recovered from a horizontal PDF rule.
+    pub bottom_border: Option<DocBorder>,
 }
 
 /// Reconstructed embedded raster image block.
@@ -83,6 +119,10 @@ pub struct DocTableCell {
     pub v_merge: Option<DocTableVMerge>,
     /// Ordered paragraphs inside the cell (empty for `Continue` cells).
     pub paragraphs: Vec<DocParagraph>,
+    /// Optional cell top border recovered from standalone horizontal rules.
+    pub top_border: Option<DocBorder>,
+    /// Optional cell bottom border recovered from standalone horizontal rules.
+    pub bottom_border: Option<DocBorder>,
 }
 
 /// Reconstructed row inside a [`DocTable`].
@@ -99,6 +139,8 @@ pub struct DocTable {
     pub ruled: bool,
     /// Dominant border color when `ruled` is `true`.
     pub border_color: Rgba8,
+    /// Left indent relative to page content margin in points.
+    pub indent_left_pt: f64,
     /// Ordered column widths in page points.
     pub col_widths_pt: Vec<f64>,
     /// Ordered rows.
@@ -123,6 +165,8 @@ pub struct StructuredDocument {
     pub page_width_pt: f64,
     /// First page height in points (fallback US Letter `792.0`).
     pub page_height_pt: f64,
+    /// Inferred page margins in points when content bounds are available.
+    pub margins_pt: Option<DocPageMargins>,
     /// Ordered blocks across all pages.
     pub blocks: Vec<DocBlock>,
     /// Non-fatal diagnostics (including no-OCR warnings on scanned/image-only pages).
@@ -133,6 +177,7 @@ pub struct StructuredDocument {
 pub(crate) struct IndexedSpan<'a> {
     pub(crate) orig_idx: usize,
     pub(crate) span: &'a ExtractedGlyphSpan,
+    pub(crate) underlined: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -189,13 +234,18 @@ struct TextLine {
     first_word_width: f64,
     all_bold: bool,
     char_count: usize,
+    starts_with_list_marker: bool,
+    list_marker_body_x0: Option<f64>,
+    list_marker_has_tab_gap: bool,
+    marker_byte_len: usize,
+    max_word_gap_ratio: f64,
     runs: Vec<DocRun>,
 }
 
 #[derive(Debug, Clone)]
 struct RegionLines {
-    x0: f64,
-    x1: f64,
+    col_x0: f64,
+    col_x1: f64,
     lines: Vec<TextLine>,
 }
 
@@ -204,6 +254,9 @@ struct PendingParagraph {
     y0: f64,
     x0: f64,
     x1: f64,
+    first_line_x1: f64,
+    first_baseline_y: f64,
+    last_baseline_y: f64,
     line_count: usize,
     dominant_font_size: f64,
     char_count: usize,
@@ -211,7 +264,15 @@ struct PendingParagraph {
     text_preview: String,
     runs: Vec<DocRun>,
     align: Option<&'static str>,
+    indent_left_pt: f64,
+    indent_hanging_pt: f64,
+    indent_first_line_pt: f64,
+    line_spacing_pt: Option<f64>,
+    space_before_pt: f64,
     space_after_pt: f64,
+    top_border: Option<DocBorder>,
+    bottom_border: Option<DocBorder>,
+    page_col_x1: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -220,6 +281,7 @@ struct PositionedBlock {
     region_idx: usize,
     y0: f64,
     x0: f64,
+    x1: f64,
     block: PendingBlockKind,
 }
 
@@ -237,7 +299,7 @@ pub use self::page_blocks::reconstruct_document;
 
 mod finalize_paragraph;
 use self::finalize_paragraph::{
-    classify_heading, cluster_spans_into_lines, collect_heading_tiers,
+    classify_heading, cluster_spans_into_lines, collect_heading_tiers, is_heading_candidate,
     merge_region_lines_into_paragraphs,
 };
 pub(crate) use self::finalize_paragraph::{
@@ -247,6 +309,8 @@ pub(crate) use self::finalize_paragraph::{
 struct RegionSplitCtx<'a> {
     page_width_pt: f64,
     page_height_pt: f64,
+    col_x0: f64,
+    col_x1: f64,
     body_font_size: f64,
     allow_whitespace_tables: bool,
     cancel: &'a CancellationToken,

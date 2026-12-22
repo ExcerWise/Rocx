@@ -200,6 +200,8 @@ pub(super) fn try_build_whitespace_band(
                 col_span: 1,
                 v_merge: None,
                 paragraphs,
+                top_border: None,
+                bottom_border: None,
             });
         }
         doc_rows.push(DocTableRow { cells });
@@ -216,6 +218,7 @@ pub(super) fn try_build_whitespace_band(
             table: DocTable {
                 ruled: false,
                 border_color: Rgba8::BLACK,
+                indent_left_pt: 0.0,
                 col_widths_pt,
                 rows: doc_rows,
             },
@@ -367,6 +370,12 @@ pub(super) fn chunk_to_cell_paragraph(ch: &LineChunk, col: &ColumnProfile) -> Do
         runs,
         align,
         indent_left_pt: 0.0,
+        indent_hanging_pt: 0.0,
+        indent_first_line_pt: 0.0,
+        line_spacing_pt: None,
+        space_before_pt: 0.0,
         space_after_pt: 0.0,
+        top_border: None,
+        bottom_border: None,
     }
 }
