@@ -636,6 +636,12 @@ pub trait EditionHooks: Send + Sync + 'static {
         false
     }
 
+    /// Returns `true` when opening `id` should host the action in an independent modeless window
+    /// that stays open when other dialogs are invoked from it or from the workspace.
+    fn action_uses_modeless_window(&self, _session: &EditorSession, _id: &str) -> bool {
+        false
+    }
+
     /// Returns the subset of interactive actions also offered in the Classic Tools menu.
     /// The desktop resolves the action ID against live UI actions again on activation.
     fn tools_menu_actions(&self, _session: &EditorSession) -> Vec<EditionActionDescriptor> {
@@ -811,6 +817,7 @@ mod library_meta_tests {
         let paths = [PathBuf::from("a.docx")];
 
         assert!(!hooks.supports_library_status_tags_sort(&session));
+        assert!(!hooks.action_uses_modeless_window(&session, "any.action"));
         assert!(hooks.library_document_metadata(&session, &profile, &paths).is_empty());
         assert_eq!(
             EditionLibraryDocumentMeta::default(),

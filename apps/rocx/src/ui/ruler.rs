@@ -231,7 +231,7 @@ impl AppWorkspaceView {
             weak.update(cx, |view, cx| {
                 let allow = view.state.request_window_close();
                 if allow {
-                    crate::ui::dialogs::persist_and_close_dialog_window(view, win, cx);
+                    crate::ui::dialogs::persist_and_close_all_dialog_windows(view, win, cx);
                     if let Some(handle) = view.regex_help_window.take() {
                         let _ = handle.window.update(cx, |_, w, _| w.remove_window());
                     }

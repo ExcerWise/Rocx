@@ -31,6 +31,34 @@ impl AppWorkspaceView {
             dialog_default_height_for_kind(&dialog)
         };
 
+        let options = self.build_dialog_window_options(
+            title,
+            (width_px, height_px),
+            dialog_persistence_key(&dialog),
+            dialog_is_resizable(&dialog),
+            window,
+            cx,
+        );
+
+        let mount_gen = self.dialog_host.begin_dialog_mount(dialog);
+        let weak = cx.entity().downgrade();
+        // Open the native dialog window outside any active `AppWorkspaceView` entity lease;
+        // `gpui_kit::open_window` runs its builder synchronously and updates `AppWorkspaceView`.
+        cx.defer(move |app| {
+            open_deferred_dialog_window(weak, dialog, mount_gen, options, app);
+        });
+    }
+
+    fn build_dialog_window_options(
+        &self,
+        title: String,
+        size_px: (f32, f32),
+        persistence_key: &str,
+        resizable: bool,
+        window: &Window,
+        cx: &App,
+    ) -> WindowOptions {
+        let (width_px, height_px) = size_px;
         let (display_ids, display_areas) = collect_display_work_areas(cx);
         let parent_bounds = self
             .dialog_host
@@ -42,8 +70,7 @@ impl AppWorkspaceView {
             width: f32::from(parent_bounds.size.width),
             height: f32::from(parent_bounds.size.height),
         };
-        let key = dialog_persistence_key(&dialog);
-        let saved = self.state.settings.dialog_positions.get(key);
+        let saved = self.state.settings.dialog_positions.get(persistence_key);
         let (target_rect, matched_idx) = resolve_dialog_window_bounds(
             saved,
             &display_areas,
@@ -55,8 +82,7 @@ impl AppWorkspaceView {
             point(px(target_rect.x), px(target_rect.y)),
             size(px(target_rect.width), px(target_rect.height)),
         );
-        let resizable = dialog_is_resizable(&dialog);
-        let options = WindowOptions {
+        WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             titlebar: Some(TitlebarOptions {
@@ -68,15 +94,88 @@ impl AppWorkspaceView {
             is_minimizable: false,
             window_min_size: resizable.then_some(size(px(width_px), px(height_px))),
             ..Default::default()
-        };
+        }
+    }
 
-        let mount_gen = self.dialog_host.begin_dialog_mount(dialog);
+    /// Mounts or activates the independent modeless edition action window without closing any
+    /// modal dialog.
+    pub(crate) fn mount_modeless_edition_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .state
+            .chrome
+            .feature_visibility
+            .is_dialog_visible(ActiveDialog::EditionAction)
+        {
+            return;
+        }
+        self.dismiss_keyboard_chrome_mode(window, cx);
+        self.classic_menu.clear_popup();
+        self.state.chrome.ribbon_flyout_tab = None;
+        self.mini_toolbar.dismiss();
+        self.pending_mini_toolbar_show = false;
+
+        let title = self
+            .dialog_host
+            .modeless_edition_action
+            .action
+            .as_ref()
+            .map_or_else(|| "Edition Action".to_owned(), |a| a.label.clone());
+        let options = self.build_dialog_window_options(
+            title,
+            (
+                edition_action_dialog::EDITION_ACTION_DIALOG_WIDTH_PX,
+                edition_action_dialog::EDITION_ACTION_DIALOG_HEIGHT_PX,
+            ),
+            MODELESS_EDITION_PERSISTENCE_KEY,
+            false,
+            window,
+            cx,
+        );
         let weak = cx.entity().downgrade();
-        // Open the native dialog window outside any active `AppWorkspaceView` entity lease;
-        // `gpui_kit::open_window` runs its builder synchronously and updates `AppWorkspaceView`.
+        if let Some(existing) = self.dialog_host.modeless_edition_window_handle {
+            cx.defer(move |app| {
+                let _ = weak.update(app, |view, _| {
+                    #[cfg(target_os = "windows")]
+                    view.alt_tracker.ignore_synthetic_alt();
+                    view.keytips.reset();
+                    view.classic_menu.clear_popup();
+                });
+                if existing
+                    .update(app, |_, win, _| win.activate_window())
+                    .is_err()
+                {
+                    let maybe_gen = weak
+                        .update(app, |view, _| {
+                            if view.dialog_host.modeless_edition_window_handle == Some(existing) {
+                                view.dialog_host.modeless_edition_window_handle = None;
+                            }
+                            view.dialog_host
+                                .should_mount_modeless_edition()
+                                .then(|| view.dialog_host.begin_modeless_edition_mount())
+                        })
+                        .ok()
+                        .flatten();
+                    if let Some(mount_gen) = maybe_gen {
+                        open_deferred_modeless_edition_window(weak, mount_gen, options, app);
+                    }
+                }
+            });
+            cx.notify();
+            return;
+        }
+        if !self.dialog_host.should_mount_modeless_edition() {
+            cx.notify();
+            return;
+        }
+        let mount_gen = self.dialog_host.begin_modeless_edition_mount();
         cx.defer(move |app| {
-            open_deferred_dialog_window(weak, dialog, mount_gen, options, app);
+            open_deferred_modeless_edition_window(weak, mount_gen, options, app);
         });
+        cx.notify();
     }
 
     pub(crate) fn drain_dialog_gpu_drops(&mut self, window: &mut Window) {
@@ -104,7 +203,7 @@ impl AppWorkspaceView {
                 self.dialog_host.release_convert_master_previews();
                 persist_and_close_dialog_window(self, window, cx);
                 if had_open_window {
-                    focus_workspace_canvas_deferred(self, window, cx);
+                    focus_after_modal_dialog_close(self, window, cx);
                 }
             }
         } else if self.dialog_host.should_mount_dialog(target) {

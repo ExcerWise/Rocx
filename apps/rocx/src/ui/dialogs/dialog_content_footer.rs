@@ -635,7 +635,7 @@ pub(super) fn cleanup_closed_dialog(
     if closed_dialog == ActiveDialog::ConvertToMasterDocument {
         ws.dialog_host.release_convert_master_previews();
     }
-    focus_workspace_canvas_deferred(ws, window, cx);
+    focus_after_modal_dialog_close(ws, window, cx);
     cx.notify();
     maybe_open_pending_startup_update(ws, closed_dialog, cx);
 }
@@ -670,7 +670,7 @@ pub(in super::super) fn close_active_modal(
     ws.dialog_host.release_barcode_preview();
     ws.dialog_host.release_convert_master_previews();
     persist_and_close_dialog_window(ws, window, cx);
-    focus_workspace_canvas_deferred(ws, window, cx);
+    focus_after_modal_dialog_close(ws, window, cx);
     cx.notify();
     maybe_open_pending_startup_update(ws, closing_dialog, cx);
 }

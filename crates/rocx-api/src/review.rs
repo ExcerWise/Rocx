@@ -214,19 +214,26 @@ impl DocxClient {
         &mut self,
         opts: &PrivacyScrubOptions,
     ) -> Result<PrivacyScrubReport, ApiError> {
-        let wire: PrivacyScrubReportWire = self.execute_typed(
-            "privacy.stripMetadata",
-            json!({
-                "stripCoreProperties": opts.strip_core_properties,
-                "stripAppProperties": opts.strip_app_properties,
-                "stripCustomProperties": opts.strip_custom_properties,
-                "stripComments": opts.strip_comments,
-                "acceptAndStripRevisions": opts.accept_and_strip_revisions,
-                "stripRsids": opts.strip_rsids,
-                "stripPrinterAndAuthorSettings": opts.strip_printer_and_author_settings,
-                "stripImageMetadata": opts.strip_image_metadata,
-            }),
-        )?;
+        let mut params = json!({
+            "stripCoreProperties": opts.strip_core_properties,
+            "stripAppProperties": opts.strip_app_properties,
+            "stripCustomProperties": opts.strip_custom_properties,
+            "stripComments": opts.strip_comments,
+            "acceptAndStripRevisions": opts.accept_and_strip_revisions,
+            "stripRsids": opts.strip_rsids,
+            "stripPrinterAndAuthorSettings": opts.strip_printer_and_author_settings,
+            "stripImageMetadata": opts.strip_image_metadata,
+        });
+        if opts.preserve_accessibility_properties
+            && let Some(map) = params.as_object_mut()
+        {
+            map.insert(
+                "preserveAccessibilityProperties".to_owned(),
+                Value::Bool(true),
+            );
+        }
+        let wire: PrivacyScrubReportWire =
+            self.execute_typed("privacy.stripMetadata", params)?;
         Ok(wire.into_report())
     }
 

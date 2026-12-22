@@ -52,6 +52,7 @@ impl PrivacyInspectorDialogState {
             strip_printer_and_author_settings: report.has_printer_settings
                 || report.people_count > 0,
             strip_image_metadata: report.images_with_metadata > 0,
+            preserve_accessibility_properties: false,
         };
         Self {
             report,

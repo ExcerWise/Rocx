@@ -1,5 +1,5 @@
 use super::{
-    APP_PROPS_NS, Arc, BTreeSet, MAX_TREE_DEPTH, NodeIdAllocator, NodeKind, OoxmlElement,
+    APP_PROPS_NS, Arc, BTreeSet, DC_NS, MAX_TREE_DEPTH, NodeIdAllocator, NodeKind, OoxmlElement,
     OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlText, PartAuditStats, PartId, PrivacyAuditReport,
     REL_TYPE_CORE_PROPERTIES, REL_TYPE_CUSTOM_PROPERTIES, REL_TYPE_EXTENDED_PROPERTIES,
     REL_TYPE_IMAGE, REL_TYPE_PEOPLE, REL_TYPE_PRINTER_SETTINGS, StoreError, StoreRejection,
@@ -92,6 +92,43 @@ pub(super) fn collect_image_part_ids(pkg: &OoxmlPackage) -> Vec<PartId> {
     out
 }
 
+pub(super) fn is_accessibility_core_element(elem: &OoxmlElement) -> bool {
+    matches!(elem.local_name.as_ref(), "title" | "language")
+        && (elem.namespace.as_str() == DC_NS || elem.namespace == XmlNamespace::None)
+}
+
+/// Returns `true` when `docProps/core.xml` contains any non-empty property other than
+/// accessibility-required Dublin Core `dc:title` and `dc:language`.
+#[must_use]
+pub fn core_part_has_privacy_metadata(pkg: &OoxmlPackage) -> bool {
+    let core = read_core_properties(pkg);
+    if core.subject.is_some()
+        || core.creator.is_some()
+        || core.keywords.is_some()
+        || core.description.is_some()
+        || core.category.is_some()
+        || core.last_modified_by.is_some()
+        || core.created.is_some()
+        || core.modified.is_some()
+    {
+        return true;
+    }
+    resolve_root_part_id(pkg, REL_TYPE_CORE_PROPERTIES, "docProps/core.xml")
+        .and_then(|pid| pkg.part(&pid))
+        .is_some_and(|part| {
+            part.root
+                .children
+                .iter()
+                .filter_map(OoxmlNode::as_element)
+                .filter(|e| !is_accessibility_core_element(e))
+                .any(|e| {
+                    e.children
+                        .iter()
+                        .any(|c| c.as_text().is_some_and(|t| !t.value.is_empty()))
+                })
+        })
+}
+
 pub(super) fn core_part_has_metadata(pkg: &OoxmlPackage) -> bool {
     let core = read_core_properties(pkg);
     if core.title.is_some()
@@ -173,6 +210,7 @@ pub fn audit_privacy_metadata(pkg: &OoxmlPackage) -> PrivacyAuditReport {
 
 pub(super) fn scrub_core_properties_part(
     pkg: &mut OoxmlPackage,
+    preserve_accessibility: bool,
     touched: &mut Vec<PartId>,
 ) -> Result<usize, StoreRejection> {
     let Some(core_id) = resolve_root_part_id(pkg, REL_TYPE_CORE_PROPERTIES, "docProps/core.xml")
@@ -186,6 +224,10 @@ pub(super) fn scrub_core_properties_part(
     let mut next_children = Vec::with_capacity(part.root.children.len());
     for node in &part.root.children {
         if let Some(elem) = node.as_element() {
+            if preserve_accessibility && is_accessibility_core_element(elem) {
+                next_children.push(node.clone());
+                continue;
+            }
             if elem
                 .children
                 .iter()

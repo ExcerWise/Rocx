@@ -31,9 +31,24 @@ impl AppWorkspaceView {
             cx.notify();
             return;
         }
+        self.dialog_host.clear_restore_modeless_edition_on_modal_close();
         self.state.chrome.active_dialog = dialog;
         self.mount_active_dialog(dialog, window, cx);
         cx.notify();
+    }
+
+    /// Opens a modal dialog requested by the modeless edition window, remembering to bring the
+    /// modeless window back to the foreground once the modal dialog closes.
+    pub(crate) fn open_dialog_from_modeless_edition(
+        &mut self,
+        dialog: ActiveDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dialog_for_kind(dialog, window, cx);
+        if self.state.chrome.active_dialog != ActiveDialog::None {
+            self.dialog_host.mark_restore_modeless_edition_on_modal_close();
+        }
     }
 
     pub(super) fn maybe_evaluate_master_conversion_offer(
@@ -138,28 +153,44 @@ impl AppWorkspaceView {
         } else {
             self.close_backstage(window, cx);
         }
+        let is_modeless = self
+            .state
+            .edition_hooks
+            .action_uses_modeless_window(&self.state.session, action_id);
+        let slot = if is_modeless {
+            crate::ui::dialogs::EditionActionSlot::Modeless
+        } else {
+            crate::ui::dialogs::EditionActionSlot::Modal
+        };
         self.state
             .edition_hooks
             .prepare_ui_action(&self.state.session, &mut descriptor);
-        self.dialog_host.edition_action.open(descriptor);
+        self.dialog_host
+            .edition_action_state_mut(slot)
+            .open(descriptor);
         if self
             .state
             .edition_hooks
             .auto_run_ui_action(&self.state.session, action_id)
         {
-            let mut dialog_state = self.dialog_host.edition_action.clone();
+            let mut dialog_state = self.dialog_host.edition_action_state(slot).clone();
             let _ = crate::ui::dialogs::edition_action_dialog::execute_edition_action_state(
                 &mut self.state,
                 &mut dialog_state,
             );
-            self.dialog_host.edition_action = dialog_state;
+            *self.dialog_host.edition_action_state_mut(slot) = dialog_state;
         }
-        self.open_dialog_for_kind(ActiveDialog::EditionAction, window, cx);
+        if is_modeless {
+            self.mount_modeless_edition_dialog(window, cx);
+        } else {
+            self.open_dialog_for_kind(ActiveDialog::EditionAction, window, cx);
+        }
     }
 
-    /// Routes a generic [`crate::launcher::EditionHostTarget`] onto the workspace window.
-    pub(crate) fn apply_edition_host_target(
+    /// Routes a generic [`crate::launcher::EditionHostTarget`] onto the workspace window for `slot`.
+    pub(crate) fn apply_edition_host_target_for_slot(
         &mut self,
+        slot: crate::ui::dialogs::EditionActionSlot,
         target: crate::launcher::EditionHostTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -208,10 +239,17 @@ impl AppWorkspaceView {
                     EditionHostDialog::Paragraph => ActiveDialog::Paragraph,
                     EditionHostDialog::TableProperties => ActiveDialog::TableProperties,
                 };
+                let from_modeless = slot == crate::ui::dialogs::EditionActionSlot::Modeless;
                 if on_other_window {
                     crate::ui::dialogs::run_on_workspace_window(self, cx, move |ws, ws_win, ws_cx| {
-                        ws.open_dialog_for_kind(active_dialog, ws_win, ws_cx);
+                        if from_modeless {
+                            ws.open_dialog_from_modeless_edition(active_dialog, ws_win, ws_cx);
+                        } else {
+                            ws.open_dialog_for_kind(active_dialog, ws_win, ws_cx);
+                        }
                     });
+                } else if from_modeless {
+                    self.open_dialog_from_modeless_edition(active_dialog, window, cx);
                 } else {
                     self.open_dialog_for_kind(active_dialog, window, cx);
                 }
@@ -219,22 +257,23 @@ impl AppWorkspaceView {
         }
     }
 
-    /// Executes a row-level action button on an [`ActiveDialog::EditionAction`] result item.
-    pub(crate) fn execute_edition_result_action(
+    /// Executes a row-level action button on an edition action result item inside `slot`.
+    pub(crate) fn execute_edition_result_action_for_slot(
         &mut self,
+        slot: crate::ui::dialogs::EditionActionSlot,
         item_id: &str,
         action: &crate::launcher::EditionResultAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut dialog_state = self.dialog_host.edition_action.clone();
+        let mut dialog_state = self.dialog_host.edition_action_state(slot).clone();
         let res = crate::ui::dialogs::edition_action_dialog::execute_edition_result_action_state(
             &mut self.state,
             &mut dialog_state,
             item_id,
             &action.values,
         );
-        self.dialog_host.edition_action = dialog_state;
+        *self.dialog_host.edition_action_state_mut(slot) = dialog_state;
         if let Ok(result) = res {
             self.state.sync_chrome_from_session();
             self.set_inspector_highlights(result.highlights);
@@ -265,7 +304,7 @@ impl AppWorkspaceView {
                 });
             }
             if let Some(target) = result.open_host_target {
-                self.apply_edition_host_target(target, window, cx);
+                self.apply_edition_host_target_for_slot(slot, target, window, cx);
             }
         }
         cx.notify();
@@ -305,13 +344,29 @@ impl AppWorkspaceView {
         cx.notify();
     }
 
-    /// Executes the active [`ActiveDialog::EditionAction`] form against [`EditionHooks`].
+    /// Executes the active modal [`ActiveDialog::EditionAction`] form against [`EditionHooks`].
     pub(crate) fn execute_active_edition_action(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((panel_id, callback_cmd_id)) = self.pending_edition_panel_callback.clone() {
+        self.execute_edition_action_for_slot(
+            crate::ui::dialogs::EditionActionSlot::Modal,
+            window,
+            cx,
+        );
+    }
+
+    /// Executes the edition action form hosted in `slot` against [`EditionHooks`].
+    pub(crate) fn execute_edition_action_for_slot(
+        &mut self,
+        slot: crate::ui::dialogs::EditionActionSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if slot == crate::ui::dialogs::EditionActionSlot::Modal
+            && let Some((panel_id, callback_cmd_id)) = self.pending_edition_panel_callback.clone()
+        {
             let values = self.dialog_host.edition_action.values.clone();
             let outcome = {
                 let ctx = crate::launcher::EditionActionContext {
@@ -344,16 +399,16 @@ impl AppWorkspaceView {
             cx.notify();
             return;
         }
-        let mut dialog_state = self.dialog_host.edition_action.clone();
+        let mut dialog_state = self.dialog_host.edition_action_state(slot).clone();
         let res = crate::ui::dialogs::edition_action_dialog::execute_edition_action_state(
             &mut self.state,
             &mut dialog_state,
         );
-        self.dialog_host.edition_action = dialog_state;
+        *self.dialog_host.edition_action_state_mut(slot) = dialog_state;
         if res.is_ok()
             && let Some(action_id) = self
                 .dialog_host
-                .edition_action
+                .edition_action_state(slot)
                 .action
                 .as_ref()
                 .map(|a| a.id.clone())
@@ -368,7 +423,7 @@ impl AppWorkspaceView {
                 .edition_hooks
                 .prepare_ui_action(&self.state.session, &mut refreshed);
             self.dialog_host
-                .edition_action
+                .edition_action_state_mut(slot)
                 .refresh_descriptor(refreshed);
         }
         if res.is_ok() && self.state.chrome.document_library.visible {
@@ -428,14 +483,18 @@ impl AppWorkspaceView {
                                 .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
                         }
                         Err(err) => {
-                            self.dialog_host.edition_action.validation_error = Some(format!(
+                            self.dialog_host
+                                .edition_action_state_mut(slot)
+                                .validation_error = Some(format!(
                                 "Updated document applied, but session reload failed: {err}"
                             ));
                         }
                     }
                 }
                 Err(err) => {
-                    self.dialog_host.edition_action.validation_error =
+                    self.dialog_host
+                        .edition_action_state_mut(slot)
+                        .validation_error =
                         Some(format!("Updated document bytes invalid: {err}"));
                 }
             }

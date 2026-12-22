@@ -29,9 +29,10 @@ use crate::ui::AppWorkspaceView;
 use crate::ui::slot_widgets::lucide_15_icon;
 
 use super::{
-    DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, error_banner, form_row, info_banner,
-    input_control_full_width, mnemonics, option_pill, render_checkbox_line,
-    render_dropdown_menu_with_label, render_radio_selector, section_heading,
+    DIALOG_SCROLLBAR_GUTTER_PX, EditionActionSlot, close_active_modal,
+    close_modeless_edition_dialog, error_banner, form_row, info_banner, input_control_full_width,
+    mnemonics, option_pill, render_checkbox_line, render_dropdown_menu_with_label,
+    render_radio_selector, section_heading,
 };
 
 /// Default window width (in logical pixels) for [`crate::state::ActiveDialog::EditionAction`].
@@ -506,6 +507,7 @@ fn should_render_field(
 
 fn apply_chrome_command(
     view: &mut AppWorkspaceView,
+    slot: EditionActionSlot,
     op_field: &str,
     value: &str,
     run_immediately: bool,
@@ -513,10 +515,10 @@ fn apply_chrome_command(
     cx: &mut Context<AppWorkspaceView>,
 ) {
     view.dialog_host
-        .edition_action
+        .edition_action_state_mut(slot)
         .set_value(op_field, value.to_owned());
     if run_immediately {
-        view.execute_active_edition_action(win, cx);
+        view.execute_edition_action_for_slot(slot, win, cx);
     }
     cx.notify();
 }
@@ -524,6 +526,7 @@ fn apply_chrome_command(
 fn render_chrome_menu_bar(
     chrome: &EditionActionChrome,
     active_op: &str,
+    slot: EditionActionSlot,
     weak: &WeakEntity<AppWorkspaceView>,
     cx: &App,
 ) -> AnyElement {
@@ -571,7 +574,7 @@ fn render_chrome_menu_bar(
                                 let next_val = next_val.clone();
                                 let _ = w_item.update(app, |view, app_cx| {
                                     apply_chrome_command(
-                                        view, &field_id, &next_val, run_now, win, app_cx,
+                                        view, slot, &field_id, &next_val, run_now, win, app_cx,
                                     );
                                 });
                             }),
@@ -587,6 +590,7 @@ fn render_chrome_menu_bar(
 fn render_chrome_toolbar(
     chrome: &EditionActionChrome,
     active_op: &str,
+    slot: EditionActionSlot,
     weak: &WeakEntity<AppWorkspaceView>,
     cx: &App,
 ) -> AnyElement {
@@ -625,7 +629,7 @@ fn render_chrome_toolbar(
             let op_field = op_field.clone();
             let next_val = next_val.clone();
             let _ = w_btn.update(app, |view, app_cx| {
-                apply_chrome_command(view, &op_field, &next_val, run_now, win, app_cx);
+                apply_chrome_command(view, slot, &op_field, &next_val, run_now, win, app_cx);
             });
         }));
     }
@@ -690,6 +694,7 @@ fn render_result_filter_chip(
     key: String,
     label: String,
     is_selected: bool,
+    slot: EditionActionSlot,
     weak: &WeakEntity<AppWorkspaceView>,
     cx: &App,
 ) -> AnyElement {
@@ -726,7 +731,7 @@ fn render_result_filter_chip(
             let key = key.clone();
             let _ = w_chip.update(app, |view, view_cx| {
                 view.dialog_host
-                    .edition_action
+                    .edition_action_state_mut(slot)
                     .toggle_result_category(&key);
                 view_cx.notify();
             });
@@ -738,6 +743,7 @@ fn render_result_summary_header(
     st: &EditionActionDialogState,
     heading: &str,
     visible_count: usize,
+    slot: EditionActionSlot,
     weak: &WeakEntity<AppWorkspaceView>,
     cx: &App,
 ) -> AnyElement {
@@ -758,6 +764,7 @@ fn render_result_summary_header(
         "all".to_owned(),
         format!("All ({total})"),
         st.selected_result_category.is_none(),
+        slot,
         weak,
         cx,
     ));
@@ -768,6 +775,7 @@ fn render_result_summary_header(
             key,
             format!("{label} ({count})"),
             is_selected,
+            slot,
             weak,
             cx,
         ));
@@ -809,6 +817,7 @@ fn render_result_item_row(
     idx: usize,
     item: &EditionActionResultItem,
     is_selected: bool,
+    slot: EditionActionSlot,
     weak: &WeakEntity<AppWorkspaceView>,
     cx: &App,
 ) -> AnyElement {
@@ -836,7 +845,9 @@ fn render_result_item_row(
     row = row.on_click(move |_, _, app| {
         let id = select_id.clone();
         let _ = w_select.update(app, |view, view_cx| {
-            view.dialog_host.edition_action.select_result_item(&id);
+            view.dialog_host
+                .edition_action_state_mut(slot)
+                .select_result_item(&id);
             view_cx.notify();
         });
     });
@@ -924,7 +935,9 @@ fn render_result_item_row(
                 let item_id = item_id.clone();
                 let act_clone = act_clone.clone();
                 let _ = w_act.update(app, |view, app_cx| {
-                    view.execute_edition_result_action(&item_id, &act_clone, win, app_cx);
+                    view.execute_edition_result_action_for_slot(
+                        slot, &item_id, &act_clone, win, app_cx,
+                    );
                 });
             }));
         }
@@ -937,11 +950,12 @@ fn render_result_items_section(
     st: &EditionActionDialogState,
     heading: &str,
     list_max_height_px: f32,
+    slot: EditionActionSlot,
     weak: &WeakEntity<AppWorkspaceView>,
     cx: &App,
 ) -> Vec<AnyElement> {
     let visible = st.visible_result_items();
-    let header = render_result_summary_header(st, heading, visible.len(), weak, cx);
+    let header = render_result_summary_header(st, heading, visible.len(), slot, weak, cx);
     let mut list_inner = v_flex()
         .w_full()
         .min_w_0()
@@ -962,7 +976,8 @@ fn render_result_items_section(
     } else {
         for (idx, item) in visible.iter().enumerate() {
             let is_selected = st.selected_result_id.as_deref() == Some(item.id.as_str());
-            list_inner = list_inner.child(render_result_item_row(idx, item, is_selected, weak, cx));
+            list_inner =
+                list_inner.child(render_result_item_row(idx, item, is_selected, slot, weak, cx));
         }
     }
     let list_box = div()
@@ -1068,6 +1083,7 @@ fn render_select_control(
     options: &[EditionSelectOption],
     active_val: &str,
     force_dropdown: bool,
+    slot: EditionActionSlot,
     weak: &WeakEntity<AppWorkspaceView>,
     cx: &App,
 ) -> AnyElement {
@@ -1096,7 +1112,7 @@ fn render_select_control(
                     let val_inner = next_val.clone();
                     let _ = w_opt.update(app, |view, view_cx| {
                         view.dialog_host
-                            .edition_action
+                            .edition_action_state_mut(slot)
                             .set_value(&fid_inner, val_inner);
                         view_cx.notify();
                     });
@@ -1118,7 +1134,7 @@ fn render_select_control(
                 let val_inner = next_val.clone();
                 let _ = w_opt.update(app, |view, view_cx| {
                     view.dialog_host
-                        .edition_action
+                        .edition_action_state_mut(slot)
                         .set_value(&fid_inner, val_inner);
                     view_cx.notify();
                 });
@@ -1132,6 +1148,7 @@ fn render_radio_control(
     field_id: &str,
     options: &[EditionRadioOption],
     active_val: &str,
+    slot: EditionActionSlot,
     weak: &WeakEntity<AppWorkspaceView>,
     cx: &App,
 ) -> AnyElement {
@@ -1158,10 +1175,9 @@ fn render_radio_control(
                 let fid_inner = fid.clone();
                 let val_inner = next_val.clone();
                 let _ = w_opt.update(app, |view, view_cx| {
-                    view.dialog_host
-                        .edition_action
-                        .set_value(&fid_inner, val_inner);
-                    view.dialog_host.edition_action.result_message = None;
+                    let st = view.dialog_host.edition_action_state_mut(slot);
+                    st.set_value(&fid_inner, val_inner);
+                    st.result_message = None;
                     view_cx.notify();
                 });
             }
@@ -1201,13 +1217,35 @@ fn render_text_with_action_field(
     form_row(label, row.into_any_element(), cx)
 }
 
+fn close_edition_action_slot(
+    view: &mut AppWorkspaceView,
+    slot: EditionActionSlot,
+    win: &mut Window,
+    app_cx: &mut Context<AppWorkspaceView>,
+) {
+    match slot {
+        EditionActionSlot::Modal => close_active_modal(view, win, app_cx),
+        EditionActionSlot::Modeless => close_modeless_edition_dialog(view, win, app_cx),
+    }
+}
+
 pub(super) fn build_edition_action_dialog(
     ws: &AppWorkspaceView,
     weak: WeakEntity<AppWorkspaceView>,
     cat: &Catalog,
     cx: &App,
 ) -> (Vec<AnyElement>, AnyElement) {
-    let st = &ws.dialog_host.edition_action;
+    build_edition_action_dialog_for_slot(ws, EditionActionSlot::Modal, weak, cat, cx)
+}
+
+pub(super) fn build_edition_action_dialog_for_slot(
+    ws: &AppWorkspaceView,
+    slot: EditionActionSlot,
+    weak: WeakEntity<AppWorkspaceView>,
+    cat: &Catalog,
+    cx: &App,
+) -> (Vec<AnyElement>, AnyElement) {
+    let st = ws.dialog_host.edition_action_state(slot);
     let mut body = Vec::new();
     body.extend(error_banner(st.validation_error.as_deref(), cx));
     body.extend(info_banner(st.result_message.as_deref(), cx));
@@ -1223,7 +1261,7 @@ pub(super) fn build_edition_action_dialog(
         let w_cancel = weak;
         let footer = super::dialog_footer_close_only(cat, cx, move |win, app| {
             let _ = w_cancel.update(app, |view, app_cx| {
-                close_active_modal(view, win, app_cx);
+                close_edition_action_slot(view, slot, win, app_cx);
             });
         });
         return (body, footer);
@@ -1240,9 +1278,9 @@ pub(super) fn build_edition_action_dialog(
     let active_cmd = chrome.as_ref().and_then(|c| c.find_command(active_op));
 
     if let Some(chrome_cfg) = chrome.as_ref() {
-        body.push(render_chrome_menu_bar(chrome_cfg, active_op, &weak, cx));
+        body.push(render_chrome_menu_bar(chrome_cfg, active_op, slot, &weak, cx));
         if !chrome_cfg.toolbar_commands().is_empty() {
-            body.push(render_chrome_toolbar(chrome_cfg, active_op, &weak, cx));
+            body.push(render_chrome_toolbar(chrome_cfg, active_op, slot, &weak, cx));
         }
     }
 
@@ -1436,7 +1474,7 @@ pub(super) fn build_edition_action_dialog(
                     .values
                     .get(&field.id)
                     .map_or(field.default_value.as_str(), String::as_str);
-                let control = render_radio_control(&field_id, options, active_val, &weak, cx);
+                let control = render_radio_control(&field_id, options, active_val, slot, &weak, cx);
                 fields_col = fields_col.child(form_row(field.label.clone(), control, cx));
             }
             EditionFieldKind::Checkbox => {
@@ -1453,7 +1491,7 @@ pub(super) fn build_edition_action_dialog(
                         let next = if checked { "false" } else { "true" };
                         let _ = w_cb.update(app, |view, view_cx| {
                             view.dialog_host
-                                .edition_action
+                                .edition_action_state_mut(slot)
                                 .set_value(&fid, next.to_owned());
                             view_cx.notify();
                         });
@@ -1471,6 +1509,7 @@ pub(super) fn build_edition_action_dialog(
                     options,
                     active_val,
                     chrome.is_some(),
+                    slot,
                     &weak,
                     cx,
                 );
@@ -1508,6 +1547,7 @@ pub(super) fn build_edition_action_dialog(
             st,
             details_heading.unwrap_or("Results"),
             360.0,
+            slot,
             &weak,
             cx,
         ));
@@ -1517,6 +1557,7 @@ pub(super) fn build_edition_action_dialog(
                 st,
                 details_heading.unwrap_or("Results"),
                 330.0,
+                slot,
                 &weak,
                 cx,
             ) {
@@ -1585,7 +1626,7 @@ pub(super) fn build_edition_action_dialog(
             .outline()
             .on_click(move |_, win, app| {
                 let _ = w_close.update(app, |view, app_cx| {
-                    close_active_modal(view, win, app_cx);
+                    close_edition_action_slot(view, slot, win, app_cx);
                 });
             }),
         )
@@ -1595,7 +1636,7 @@ pub(super) fn build_edition_action_dialog(
                 .label(submit_text)
                 .on_click(move |_, win, app| {
                     let _ = w_run.update(app, |view, app_cx| {
-                        view.execute_active_edition_action(win, app_cx);
+                        view.execute_edition_action_for_slot(slot, win, app_cx);
                     });
                 }),
         )

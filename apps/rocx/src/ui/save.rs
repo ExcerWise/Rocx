@@ -512,7 +512,7 @@ impl AppWorkspaceView {
     pub(crate) fn trigger_exit_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.chrome.backstage_open = false;
         if self.state.request_window_close() {
-            crate::ui::dialogs::persist_and_close_dialog_window(self, window, cx);
+            crate::ui::dialogs::persist_and_close_all_dialog_windows(self, window, cx);
             self.state.close_confirmed = true;
             window.remove_window();
         } else {

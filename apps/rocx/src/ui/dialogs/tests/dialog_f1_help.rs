@@ -657,6 +657,111 @@ fn dialog_host_deferred_mount_tracks_generation_and_deduplicates_syncs() {
     assert!(host.should_mount_dialog(ActiveDialog::Font));
 }
 
+fn assert_modeless_and_modal_edition_slots_isolated(
+    host: &mut super::super::DialogHost,
+) {
+    use crate::launcher::{
+        EditionActionCategory, EditionActionDescriptor, EditionActionResultItem,
+    };
+
+    use super::super::EditionActionSlot;
+
+    let make_desc = |id: &str, label: &str| EditionActionDescriptor {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        description: String::new(),
+        category: EditionActionCategory::Governance,
+        submit_label: "Run".to_owned(),
+        fields: Vec::new(),
+    };
+    let modeless = host.edition_action_state_mut(EditionActionSlot::Modeless);
+    modeless.open(make_desc("pro.quality.inspect", "Quality Inspector"));
+    modeless.result_items = vec![EditionActionResultItem {
+        id: "q-1".to_owned(),
+        badge: "WARNING".to_owned(),
+        tone: "warning".to_owned(),
+        category: Some("style".to_owned()),
+        category_label: Some("Styles".to_owned()),
+        title: "style.heading-level".to_owned(),
+        location: "Body · Paragraph 1".to_owned(),
+        message: "Skipped heading".to_owned(),
+        evidence: None,
+        actions: Vec::new(),
+    }];
+    modeless.toggle_result_category("style");
+    modeless.select_result_item("q-1");
+
+    host.edition_action_state_mut(EditionActionSlot::Modal)
+        .open(make_desc("pro.other", "Other Action"));
+
+    let modeless_ref = host.edition_action_state(EditionActionSlot::Modeless);
+    assert_eq!(
+        modeless_ref.action.as_ref().map(|a| a.id.as_str()),
+        Some("pro.quality.inspect")
+    );
+    assert_eq!(modeless_ref.result_items.len(), 1);
+    assert_eq!(modeless_ref.selected_result_category.as_deref(), Some("style"));
+    assert_eq!(modeless_ref.selected_result_id.as_deref(), Some("q-1"));
+
+    let modal_ref = host.edition_action_state(EditionActionSlot::Modal);
+    assert_eq!(
+        modal_ref.action.as_ref().map(|a| a.id.as_str()),
+        Some("pro.other")
+    );
+    assert!(modal_ref.result_items.is_empty());
+}
+
+#[test]
+fn dialog_host_modeless_edition_lifecycle_and_modal_isolation() {
+    use super::super::DialogHost;
+
+    let mut host = DialogHost::default();
+    assert!(host.should_mount_modeless_edition());
+    host.mark_restore_modeless_edition_on_modal_close();
+    assert!(!host.take_restore_modeless_edition_on_modal_close());
+
+    let modeless_gen = host.begin_modeless_edition_mount();
+    assert!(!host.should_mount_modeless_edition());
+    assert!(host.is_pending_modeless_edition_mount_current(modeless_gen));
+
+    // Marking restore while modeless mount is pending records restoration.
+    host.mark_restore_modeless_edition_on_modal_close();
+    assert!(host.restore_modeless_edition_on_modal_close);
+
+    // Modal dialog mount/fail/cancel operations must never disturb the modeless slot.
+    let modal_gen = host.begin_dialog_mount(ActiveDialog::PageSetup);
+    assert!(host.is_pending_mount_current(ActiveDialog::PageSetup, modal_gen));
+    assert!(host.is_pending_modeless_edition_mount_current(modeless_gen));
+    assert!(host.fail_dialog_mount(ActiveDialog::PageSetup, modal_gen));
+    assert!(host.is_pending_modeless_edition_mount_current(modeless_gen));
+    let modal_gen2 = host.begin_dialog_mount(ActiveDialog::PrivacyInspector);
+    host.cancel_pending_dialog_mount();
+    assert!(!host.is_pending_mount_current(ActiveDialog::PrivacyInspector, modal_gen2));
+    assert!(host.is_pending_modeless_edition_mount_current(modeless_gen));
+
+    // Stale generation cannot fail or overwrite the current modeless mount.
+    assert!(!host.fail_modeless_edition_mount(modeless_gen.wrapping_sub(1)));
+    assert!(host.is_pending_modeless_edition_mount_current(modeless_gen));
+
+    assert_modeless_and_modal_edition_slots_isolated(&mut host);
+
+    // take consumes once; clear resets explicitly.
+    assert!(host.take_restore_modeless_edition_on_modal_close());
+    assert!(!host.take_restore_modeless_edition_on_modal_close());
+    host.mark_restore_modeless_edition_on_modal_close();
+    host.clear_restore_modeless_edition_on_modal_close();
+    assert!(!host.restore_modeless_edition_on_modal_close);
+
+    // Canceling or failing modeless mount restores eligibility and invalidates the generation.
+    host.cancel_pending_modeless_edition_mount();
+    assert!(!host.is_pending_modeless_edition_mount_current(modeless_gen));
+    assert!(host.should_mount_modeless_edition());
+
+    let modeless_gen2 = host.begin_modeless_edition_mount();
+    assert!(host.fail_modeless_edition_mount(modeless_gen2));
+    assert!(host.should_mount_modeless_edition());
+}
+
 #[test]
 fn dialog_alignment_icons_match_toolbar_slot_icons() {
     use gpui_kit::assets::IconName;
