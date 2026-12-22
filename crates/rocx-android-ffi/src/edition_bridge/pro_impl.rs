@@ -278,6 +278,7 @@ fn execute_compliance_pdf(
         status_message: format!("{label} export verified ({} bytes).", pdf_bytes.len()),
         details,
         updated_docx_bytes: None,
+        spawn_workspace_path: None,
     })
 }
 
@@ -354,6 +355,7 @@ fn execute_protect_aes256(ctx: EditionActionContext<'_>) -> Result<EditionAction
         status_message,
         details,
         updated_docx_bytes: None,
+        spawn_workspace_path: None,
     })
 }
 
@@ -414,6 +416,7 @@ fn execute_sign_x509(ctx: EditionActionContext<'_>) -> Result<EditionActionOutco
         status_message: format!("X.509 signature manifest prepared for {signer_name}."),
         details,
         updated_docx_bytes: None,
+        spawn_workspace_path: None,
     })
 }
 
@@ -495,6 +498,7 @@ fn execute_audit_summary(ctx: EditionActionContext<'_>) -> Result<EditionActionO
         ),
         details,
         updated_docx_bytes: None,
+        spawn_workspace_path: None,
     })
 }
 

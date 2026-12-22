@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rocx_commands::EditorSession;
-use rocx_contracts::{EditionInfo, SecurityProviders};
+use rocx_contracts::{DocumentCustomProperty, EditionInfo, SecurityProviders};
 use rocx_fonts::FontRegistry;
 use rocx_io::FormatRegistry;
 use rocx_sandbox::SandboxedDocumentLoader;
@@ -54,6 +54,17 @@ pub struct EditionSelectOption {
     pub label: String,
 }
 
+/// Selectable choice item for [`EditionFieldKind::Radio`] with optional sibling visibility rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionRadioOption {
+    /// Internal option value stored in the submitted field map.
+    pub value: String,
+    /// User-facing option label displayed beside the radio button.
+    pub label: String,
+    /// Sibling field IDs shown when this option is selected (empty across all options = controls nothing).
+    pub visible_fields: Vec<String>,
+}
+
 /// Visual control variant for an [`EditionActionField`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditionFieldKind {
@@ -67,6 +78,29 @@ pub enum EditionFieldKind {
     Select {
         /// Available options for this field.
         options: Vec<EditionSelectOption>,
+    },
+    /// File path input paired with an OS file/save picker (and optional folder shortcut).
+    FilePath {
+        /// `(label, extensions)` filter tuples passed to the native OS dialog.
+        filters: Vec<(String, Vec<String>)>,
+        /// When `true`, opens a Save File dialog and enables folder selection with default filename.
+        save_mode: bool,
+        /// Optional default filename (e.g. `document-assembled.docx`) appended when a folder is picked.
+        default_filename: Option<String>,
+    },
+    /// Directory path input paired with an OS folder picker.
+    DirectoryPath,
+    /// Single-line text entry field paired with an inline action button.
+    TextWithAction {
+        /// Label shown on the inline action button.
+        action_label: String,
+        /// Side-panel command ID executed when the button is clicked (keeps the dialog open).
+        callback_cmd_id: String,
+    },
+    /// Mutually exclusive radio button selector that can toggle sibling field visibility.
+    Radio {
+        /// Available radio choices for this field.
+        options: Vec<EditionRadioOption>,
     },
 }
 
@@ -206,6 +240,25 @@ pub struct EditionActionOutcome {
     pub details: Vec<String>,
     /// Optional updated `.docx`/`.dotx` package bytes to reload into the active session.
     pub updated_docx_bytes: Option<Vec<u8>>,
+    /// Optional `.workspace` file path requested to launch in a new SDI window.
+    pub spawn_workspace_path: Option<PathBuf>,
+}
+
+/// Generic workspace configuration supplied by [`EditionHooks::resolve_workspace_startup`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionWorkspaceContext {
+    /// Path to the `.workspace` definition file backing this window.
+    pub workspace_path: PathBuf,
+    /// Stable opaque identifier used to isolate per-workspace caches and storage.
+    pub workspace_id: String,
+    /// Human-readable workspace name for window chrome and status badges.
+    pub display_name: String,
+    /// Sparse JSON settings overrides merged over global `settings.json`.
+    pub settings_overrides: serde_json::Map<String, serde_json::Value>,
+    /// Workspace-specific serialized document library settings (`None` starts empty).
+    pub document_library: Option<serde_json::Value>,
+    /// Isolated thumbnail disk cache directory owned by this workspace.
+    pub thumbnails_dir: PathBuf,
 }
 
 /// Optional row-level follow-up action rendered on an [`EditionActionResultItem`].
@@ -248,6 +301,93 @@ pub struct EditionActionResultItem {
     pub actions: Vec<EditionResultAction>,
 }
 
+/// Generic host modal dialog that an edition action can request to open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditionHostDialog {
+    PageSetup,
+    PrivacyInspector,
+    DocumentProperties,
+    Language,
+    ManageSources,
+    ImageProperties,
+    ShapeProperties,
+    ContentControl,
+    Bookmark,
+    CrossReference,
+    Hyperlink,
+    ManageStyles,
+    Paragraph,
+    TableProperties,
+}
+
+/// Generic host docked side panel that an edition action can request to open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditionHostPanel {
+    Comments,
+    Styles,
+    StyleInspector,
+    ImageSettings,
+    TableSettings,
+    Reviewing,
+    Navigation,
+}
+
+/// Host UI surface (dialog or docked side panel) requested by an [`EditionActionResult`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditionHostTarget {
+    Dialog(EditionHostDialog),
+    Panel(EditionHostPanel),
+}
+
+/// Highlight and tooltip overlay range returned by an edition action (e.g., Quality Inspector).
+///
+/// Coordinates for explicit rectangles are stored in integer millipoints so [`EditionActionResult`]
+/// remains `Eq`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EditionHighlightRange {
+    /// OPC part path for text/paragraph highlights.
+    pub part_id: Option<String>,
+    /// Canonical paragraph `NodeId` raw value for text/paragraph highlights.
+    pub paragraph_id: Option<u64>,
+    /// Half-open UTF-16 start offset within the paragraph's final projection.
+    pub start_utf16: usize,
+    /// Half-open UTF-16 end offset within the paragraph's final projection.
+    pub end_utf16: usize,
+    /// Zero-based page index for page- or object-scoped layout highlights.
+    pub page_index: Option<usize>,
+    /// Optional explicit highlight rectangle `[x0, y0, x1, y1]` in millipoints (`pt * 1000`).
+    pub rect_milli_pt: Option<[i32; 4]>,
+    /// Semantic highlight tone (`"error"`, `"warning"`, or `"info"`).
+    pub tone: String,
+    /// Tooltip text displayed when hovering or jumping to this highlight.
+    pub tooltip: String,
+    /// When `true`, displays a floating callout tooltip immediately upon navigation.
+    pub primary: bool,
+}
+
+impl EditionHighlightRange {
+    /// Converts a `[x0, y0, x1, y1]` rectangle in points to clamped integer millipoints.
+    #[must_use]
+    pub fn rect_to_milli_pt(rect: [f64; 4]) -> [i32; 4] {
+        rect.map(|v| {
+            if v.is_finite() {
+                (v * 1000.0)
+                    .round()
+                    .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+            } else {
+                0
+            }
+        })
+    }
+
+    /// Returns the explicit highlight rectangle in points, if present.
+    #[must_use]
+    pub fn rect_pt(&self) -> Option<[f64; 4]> {
+        self.rect_milli_pt
+            .map(|r| r.map(|v| f64::from(v) / 1000.0))
+    }
+}
+
 /// Combined outcome and optional structured result rows returned by [`EditionHooks::execute_ui_action_result`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EditionActionResult {
@@ -255,6 +395,10 @@ pub struct EditionActionResult {
     pub outcome: EditionActionOutcome,
     /// Optional structured, selectable rows rendered instead of plain `details` text lines.
     pub items: Vec<EditionActionResultItem>,
+    /// Optional canvas highlights and tooltips to display on the workspace document.
+    pub highlights: Vec<EditionHighlightRange>,
+    /// Optional host dialog or side panel to open after executing the action.
+    pub open_host_target: Option<EditionHostTarget>,
 }
 
 /// Optional activation prompt descriptor returned by [`EditionHooks::about_license_prompt`]
@@ -267,6 +411,133 @@ pub struct EditionLicensePrompt {
     pub file_dialog_title: String,
     /// Optional explanatory hint shown above the button (for example invalid or expired license).
     pub status_hint: Option<String>,
+}
+
+/// Single toolbar command button inside a generic edition side panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelToolbarItem {
+    pub id: String,
+    pub label: String,
+    pub tooltip: String,
+    pub icon: String,
+}
+
+/// Draggable item (e.g., datasource field) rendered in an edition side panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelDragItem {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub insert_text: String,
+    pub badge: Option<String>,
+}
+
+/// Row-level action button rendered on an [`EditionSidePanelListItem`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelItemAction {
+    pub id: String,
+    pub label: String,
+    pub icon: Option<String>,
+    pub primary: bool,
+}
+
+/// Structured list row rendered inside an edition side panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelListItem {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub badge: Option<String>,
+    pub tone: Option<String>,
+    pub actions: Vec<EditionSidePanelItemAction>,
+}
+
+/// Content variant for an [`EditionSidePanelSection`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditionSidePanelSectionKind {
+    Summary {
+        lines: Vec<String>,
+    },
+    DraggableList {
+        items: Vec<EditionSidePanelDragItem>,
+        empty_hint: String,
+    },
+    ActionList {
+        items: Vec<EditionSidePanelListItem>,
+        empty_hint: String,
+    },
+    Diagnostics {
+        status: Option<String>,
+        warnings: Vec<String>,
+        errors: Vec<String>,
+        items: Vec<EditionActionResultItem>,
+    },
+}
+
+/// Logical section inside an [`EditionSidePanelDescriptor`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelSection {
+    pub id: String,
+    pub title: String,
+    pub kind: EditionSidePanelSectionKind,
+}
+
+/// Metadata describing an edition-supplied right/left dockable side panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSidePanelDescriptor {
+    pub id: String,
+    pub title: String,
+    pub toolbar: Vec<EditionSidePanelToolbarItem>,
+    pub sections: Vec<EditionSidePanelSection>,
+}
+
+/// Follow-up UI effect requested by [`EditionHooks::execute_side_panel_command`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditionSidePanelEffect {
+    /// Open an OS file/save/folder picker and invoke `callback_cmd_id` with `value` = selected path.
+    PickPath {
+        callback_cmd_id: String,
+        title: String,
+        filters: Vec<(String, Vec<String>)>,
+        save_mode: bool,
+        directory_only: bool,
+        default_filename: Option<String>,
+    },
+    /// Open an [`EditionActionDescriptor`] prompt dialog; submitting invokes `callback_cmd_id`.
+    OpenPrompt {
+        descriptor: EditionActionDescriptor,
+        callback_cmd_id: String,
+    },
+    /// Open the Document Properties dialog for the active document (`None`) or an external `.docx`.
+    OpenDocumentProperties {
+        target_path: Option<PathBuf>,
+    },
+    /// Refresh the active editor canvas selection/IME state after session mutations.
+    RefreshSession,
+}
+
+/// Outcome returned by [`EditionHooks::execute_side_panel_command`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EditionSidePanelOutcome {
+    pub status_message: Option<String>,
+    pub effect: Option<EditionSidePanelEffect>,
+}
+
+/// Extra edition-defined field rendered inside the Document Properties dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionDocumentPropertyField {
+    pub key: String,
+    pub label: String,
+    pub placeholder: String,
+    pub hint: String,
+    pub value: String,
+}
+
+/// Payload carried when dragging a field chip from an edition side panel onto the canvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionFieldDragPayload {
+    pub insert_text: String,
+    pub display_label: String,
 }
 
 /// Extension hooks allowing derivative editions (such as `Rocx Pro`) to customize startup,
@@ -365,6 +636,12 @@ pub trait EditionHooks: Send + Sync + 'static {
         false
     }
 
+    /// Returns `true` when opening `id` should host the action in an independent modeless window
+    /// that stays open when other dialogs are invoked from it or from the workspace.
+    fn action_uses_modeless_window(&self, _session: &EditorSession, _id: &str) -> bool {
+        false
+    }
+
     /// Returns the subset of interactive actions also offered in the Classic Tools menu.
     /// The desktop resolves the action ID against live UI actions again on activation.
     fn tools_menu_actions(&self, _session: &EditorSession) -> Vec<EditionActionDescriptor> {
@@ -429,7 +706,88 @@ pub trait EditionHooks: Send + Sync + 'static {
         Ok(EditionActionResult {
             outcome: self.execute_ui_action(action_id, ctx)?,
             items: Vec::new(),
+            highlights: Vec::new(),
+            open_host_target: None,
         })
+    }
+
+    /// Returns optional edition-supplied entries displayed in the File menu / Backstage rail.
+    fn file_menu_actions(&self, _session: &EditorSession) -> Vec<EditionActionDescriptor> {
+        Vec::new()
+    }
+
+    /// Returns an optional bracketed hint shown beside the filename in the window title.
+    fn window_title_hint(&self, _session: &EditorSession) -> Option<String> {
+        None
+    }
+
+    /// Returns `true` when activating `id` should open [`ActivePanel::EditionSidePanel`]
+    /// instead of a modal [`ActiveDialog::EditionAction`].
+    fn action_opens_side_panel(&self, _session: &EditorSession, _id: &str) -> bool {
+        false
+    }
+
+    /// Returns the live descriptor for the edition-supplied side panel, if available.
+    fn side_panel_descriptor(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+    ) -> Option<EditionSidePanelDescriptor> {
+        None
+    }
+
+    /// Executes a toolbar, row, or callback command inside the edition side panel.
+    fn execute_side_panel_command(
+        &self,
+        _panel_id: &str,
+        _cmd_id: &str,
+        _ctx: EditionActionContext<'_>,
+    ) -> Result<EditionSidePanelOutcome, String> {
+        Err("edition side panel is not supported in this build".to_owned())
+    }
+
+    /// Returns optional extra fields rendered inside the Document Properties dialog.
+    /// `external_custom_props` is `Some` when inspecting a linked `.docx` on disk.
+    fn document_properties_extra_fields(
+        &self,
+        _session: &EditorSession,
+        _external_custom_props: Option<&[DocumentCustomProperty]>,
+    ) -> Vec<EditionDocumentPropertyField> {
+        Vec::new()
+    }
+
+    /// Validates an extra Document Properties field before persisting to `docProps/custom.xml`.
+    fn validate_document_property_extra(&self, _key: &str, _value: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Resolves and activates a workspace definition for startup when launched with `--workspace`.
+    fn resolve_workspace_startup(
+        &self,
+        _profile: &ProfilePaths,
+        _workspace_path: &Path,
+    ) -> Result<Option<EditionWorkspaceContext>, String> {
+        Ok(None)
+    }
+
+    /// Persists sparse workspace settings overrides and workspace-specific document library state.
+    fn persist_workspace_settings(
+        &self,
+        _profile: &ProfilePaths,
+        _workspace_path: &Path,
+        _settings_overrides: &serde_json::Map<String, serde_json::Value>,
+        _document_library: Option<&serde_json::Value>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Clears all sparse settings overrides for the active workspace, reverting to global defaults.
+    fn reset_workspace_settings(
+        &self,
+        _profile: &ProfilePaths,
+        _workspace_path: &Path,
+    ) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -459,6 +817,7 @@ mod library_meta_tests {
         let paths = [PathBuf::from("a.docx")];
 
         assert!(!hooks.supports_library_status_tags_sort(&session));
+        assert!(!hooks.action_uses_modeless_window(&session, "any.action"));
         assert!(hooks.library_document_metadata(&session, &profile, &paths).is_empty());
         assert_eq!(
             EditionLibraryDocumentMeta::default(),

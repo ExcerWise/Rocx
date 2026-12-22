@@ -60,6 +60,13 @@ use crate::ui::slot_widgets::lucide_15_icon;
 
 pub(super) use crate::measurement::format_num_trim;
 
+/// Independent host slot backing an [`edition_action_dialog::EditionActionDialogState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditionActionSlot {
+    Modal,
+    Modeless,
+}
+
 /// Persistent dialog state + input entity registry held across renders on [`AppWorkspaceView`].
 #[derive(Default)]
 pub(crate) struct DialogHost {
@@ -67,6 +74,10 @@ pub(crate) struct DialogHost {
     pub(crate) pending_dialog_mount: Option<ActiveDialog>,
     pub(crate) dialog_mount_generation: u64,
     pub(crate) dialog_window_handle: Option<AnyWindowHandle>,
+    pub(crate) modeless_edition_window_handle: Option<AnyWindowHandle>,
+    pub(crate) modeless_edition_pending_mount: bool,
+    pub(crate) modeless_edition_mount_generation: u64,
+    pub(crate) restore_modeless_edition_on_modal_close: bool,
     pub(crate) workspace_window_handle: Option<AnyWindowHandle>,
     pub(crate) workspace_window_bounds: Option<Bounds<gpui_kit::Pixels>>,
     pub(crate) inputs: BTreeMap<&'static str, Entity<InputState>>,
@@ -159,6 +170,7 @@ pub(crate) struct DialogHost {
     pub(crate) settings: shell_dialogs::SettingsDialogState,
     pub(crate) onboarding: onboarding_dialog::OnboardingWizardDialogState,
     pub(crate) edition_action: edition_action_dialog::EditionActionDialogState,
+    pub(crate) modeless_edition_action: edition_action_dialog::EditionActionDialogState,
     pub(crate) pending_settings_tab: Option<shell_dialogs::SettingsTab>,
     pub(crate) keyboard_recorder_focus: Option<gpui_kit::FocusHandle>,
     pub(crate) insert_symbol: shell_dialogs::InsertSymbolDialogState,
@@ -236,6 +248,81 @@ impl DialogHost {
     /// Consumes and returns whether parent workspace reactivation should be skipped on dialog close.
     pub(crate) fn take_suppress_workspace_reactivation(&mut self) -> bool {
         std::mem::take(&mut self.suppress_workspace_reactivation_on_close)
+    }
+
+    pub(crate) fn edition_action_state(
+        &self,
+        slot: EditionActionSlot,
+    ) -> &edition_action_dialog::EditionActionDialogState {
+        match slot {
+            EditionActionSlot::Modal => &self.edition_action,
+            EditionActionSlot::Modeless => &self.modeless_edition_action,
+        }
+    }
+
+    pub(crate) fn edition_action_state_mut(
+        &mut self,
+        slot: EditionActionSlot,
+    ) -> &mut edition_action_dialog::EditionActionDialogState {
+        match slot {
+            EditionActionSlot::Modal => &mut self.edition_action,
+            EditionActionSlot::Modeless => &mut self.modeless_edition_action,
+        }
+    }
+
+    pub(crate) fn should_mount_modeless_edition(&self) -> bool {
+        !self.modeless_edition_pending_mount && self.modeless_edition_window_handle.is_none()
+    }
+
+    pub(crate) fn begin_modeless_edition_mount(&mut self) -> u64 {
+        self.modeless_edition_mount_generation =
+            self.modeless_edition_mount_generation.wrapping_add(1);
+        self.modeless_edition_pending_mount = true;
+        self.modeless_edition_mount_generation
+    }
+
+    pub(crate) fn cancel_pending_modeless_edition_mount(&mut self) {
+        self.modeless_edition_pending_mount = false;
+        self.modeless_edition_mount_generation =
+            self.modeless_edition_mount_generation.wrapping_add(1);
+    }
+
+    pub(crate) fn is_pending_modeless_edition_mount_current(&self, generation: u64) -> bool {
+        self.modeless_edition_pending_mount && self.modeless_edition_mount_generation == generation
+    }
+
+    pub(crate) fn finish_modeless_edition_mount(
+        &mut self,
+        generation: u64,
+        handle: AnyWindowHandle,
+    ) -> bool {
+        if !self.is_pending_modeless_edition_mount_current(generation) {
+            return false;
+        }
+        self.modeless_edition_pending_mount = false;
+        self.modeless_edition_window_handle = Some(handle);
+        true
+    }
+
+    pub(crate) fn fail_modeless_edition_mount(&mut self, generation: u64) -> bool {
+        if !self.is_pending_modeless_edition_mount_current(generation) {
+            return false;
+        }
+        self.modeless_edition_pending_mount = false;
+        true
+    }
+
+    pub(crate) fn mark_restore_modeless_edition_on_modal_close(&mut self) {
+        self.restore_modeless_edition_on_modal_close =
+            self.modeless_edition_window_handle.is_some() || self.modeless_edition_pending_mount;
+    }
+
+    pub(crate) fn clear_restore_modeless_edition_on_modal_close(&mut self) {
+        self.restore_modeless_edition_on_modal_close = false;
+    }
+
+    pub(crate) fn take_restore_modeless_edition_on_modal_close(&mut self) -> bool {
+        std::mem::replace(&mut self.restore_modeless_edition_on_modal_close, false)
     }
 
     pub(crate) fn set_input_text(
@@ -414,14 +501,16 @@ pub(super) const DIALOG_SCROLLBAR_GUTTER_PX: f32 = 18.0;
 
 mod dialog;
 use self::dialog::{
-    capture_dialog_placement_from_window, collect_display_work_areas,
-    dialog_default_height_for_kind, ensure_dialog_input, focus_workspace_canvas_deferred,
-    is_bare_f1_keystroke, open_deferred_dialog_window, resolve_dialog_window_title,
+    MODELESS_EDITION_PERSISTENCE_KEY, capture_dialog_placement_from_window,
+    capture_modeless_edition_placement_from_window, close_modeless_edition_dialog,
+    collect_display_work_areas, dialog_default_height_for_kind, ensure_dialog_input,
+    focus_after_modal_dialog_close, is_bare_f1_keystroke, open_deferred_dialog_window,
+    open_deferred_modeless_edition_window, resolve_dialog_window_title,
     should_bypass_dialog_shortcuts,
 };
 pub(crate) use self::dialog::{
     dialog_close_returns_to_workspace_root, dialog_is_resizable, dialog_persistence_key,
-    persist_and_close_dialog_window,
+    persist_and_close_all_dialog_windows, persist_and_close_dialog_window,
 };
 pub(super) use self::dialog::{run_on_workspace_window, sync_input_pair};
 

@@ -946,3 +946,104 @@ fn privacy_audit_and_scrub_detect_and_remove_people_and_modern_comment_pii() {
         ],
     );
 }
+
+#[test]
+fn preserve_accessibility_properties_keeps_title_and_language_and_clears_privacy_check() {
+    use super::core_part_has_privacy_metadata;
+
+    let ct = format!(
+        r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}">
+            <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+            <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+            <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
+        </Types>"#
+    );
+    let root_rels = format!(
+        r#"<Relationships xmlns="{OPC_RELS_NS}">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+        </Relationships>"#
+    );
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let make_pkg = |core: &str| {
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("docProps/core.xml".to_owned(), core.as_bytes()),
+        ])
+        .expect("zip");
+        OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT)
+            .expect("open pkg")
+            .0
+    };
+
+    let accessible_only = make_pkg(&format!(
+        r#"<cp:coreProperties xmlns:cp="{CP_NS}" xmlns:dc="{DC_NS}">
+            <dc:title>Annual Report</dc:title>
+            <dc:language>en-US</dc:language>
+        </cp:coreProperties>"#
+    ));
+    assert!(!core_part_has_privacy_metadata(&accessible_only));
+
+    let with_subject = make_pkg(&format!(
+        r#"<cp:coreProperties xmlns:cp="{CP_NS}" xmlns:dc="{DC_NS}">
+            <dc:title>Annual Report</dc:title>
+            <dc:language>en-US</dc:language>
+            <dc:subject>Internal</dc:subject>
+        </cp:coreProperties>"#
+    ));
+    assert!(core_part_has_privacy_metadata(&with_subject));
+
+    let with_revision = make_pkg(&format!(
+        r#"<cp:coreProperties xmlns:cp="{CP_NS}" xmlns:dc="{DC_NS}">
+            <dc:title>Annual Report</dc:title>
+            <cp:revision>4</cp:revision>
+        </cp:coreProperties>"#
+    ));
+    assert!(core_part_has_privacy_metadata(&with_revision));
+
+    let mut store = TreePackageStore::new(make_pkg(&format!(
+        r#"<cp:coreProperties xmlns:cp="{CP_NS}" xmlns:dc="{DC_NS}" xmlns:dcterms="{DCTERMS_NS}" xmlns:xsi="{XSI_NS}">
+            <dc:title>Annual Report</dc:title>
+            <dc:language>en-US</dc:language>
+            <dc:subject>Secret Subject</dc:subject>
+            <dc:creator>Alice Secret</dc:creator>
+            <cp:keywords>internal</cp:keywords>
+            <dc:description>Private</dc:description>
+            <cp:category>Restricted</cp:category>
+            <cp:lastModifiedBy>Bob Reviewer</cp:lastModifiedBy>
+            <dcterms:created xsi:type="dcterms:W3CDTF">2026-11-27T08:00:00Z</dcterms:created>
+            <dcterms:modified xsi:type="dcterms:W3CDTF">2026-11-27T09:00:00Z</dcterms:modified>
+        </cp:coreProperties>"#
+    )));
+    assert!(core_part_has_privacy_metadata(store.package()));
+
+    let opts = PrivacyScrubOptions {
+        preserve_accessibility_properties: true,
+        ..PrivacyScrubOptions::all()
+    };
+    let report =
+        crate::scrub_privacy_metadata(&mut store, &opts, TransactionOptions::interactive())
+            .expect("scrub preserving accessibility");
+    assert_eq!(report.cleared_core_fields, 8);
+    assert!(!core_part_has_privacy_metadata(store.package()));
+    assert_eq!(
+        crate::read_core_properties(store.package()).title.as_deref(),
+        Some("Annual Report")
+    );
+    assert_eq!(
+        crate::read_core_language(store.package()).as_deref(),
+        Some("en-US")
+    );
+    assert!(crate::read_core_properties(store.package()).creator.is_none());
+
+    store.undo().expect("undo scrub");
+    assert!(core_part_has_privacy_metadata(store.package()));
+    assert_eq!(
+        crate::read_core_properties(store.package()).creator.as_deref(),
+        Some("Alice Secret")
+    );
+}

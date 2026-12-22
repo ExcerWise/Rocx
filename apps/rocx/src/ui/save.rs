@@ -191,6 +191,8 @@ impl AppWorkspaceView {
             startup_update_check_started: false,
             control_poller_started: false,
             async_file_dialog_active: false,
+            pending_edition_panel_callback: None,
+            pending_docprops_external_path: None,
             zoom_slider,
             font_size_input: None,
             mini_font_size_input: None,
@@ -221,6 +223,10 @@ impl AppWorkspaceView {
             filtered_recent_files: Vec::new(),
             last_canvas_pipeline_key: None,
             last_workspace_props: None,
+            inspector_highlights: Vec::new(),
+            inspector_highlights_revision: None,
+            inspector_highlights_doc_id: None,
+            inspector_highlights_generation: 0,
             style_catalog_key: None,
             style_catalog: Vec::new(),
             nav_outline_key: None,
@@ -540,7 +546,7 @@ impl AppWorkspaceView {
     pub(crate) fn trigger_exit_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.chrome.backstage_open = false;
         if self.state.request_window_close() {
-            crate::ui::dialogs::persist_and_close_dialog_window(self, window, cx);
+            crate::ui::dialogs::persist_and_close_all_dialog_windows(self, window, cx);
             self.state.close_confirmed = true;
             window.remove_window();
         } else {

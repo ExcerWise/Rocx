@@ -126,6 +126,16 @@ pub fn render_macos_info_plist(identity: &InstallIdentity) -> String {
         push_plist_array(&mut out, 3, "LSItemContentTypes", spec.macos_utis);
         out.push_str("\t\t</dict>\n");
     }
+    for extra in &identity.extra_associations {
+        let uti_id = format!("{}.{}", identity.bundle_id, extra.prog_id_suffix);
+        out.push_str("\t\t<dict>\n");
+        push_plist_kv(&mut out, 3, "CFBundleTypeName", extra.display_name);
+        push_plist_kv(&mut out, 3, "CFBundleTypeRole", "Editor");
+        push_plist_kv(&mut out, 3, "LSHandlerRank", "Owner");
+        push_plist_array(&mut out, 3, "CFBundleTypeExtensions", &[extra.extension]);
+        push_plist_array(&mut out, 3, "LSItemContentTypes", &[uti_id.as_str()]);
+        out.push_str("\t\t</dict>\n");
+    }
     out.push_str("\t</array>\n");
 
     out.push_str("\t<key>UTImportedTypeDeclarations</key>\n\t<array>\n");
@@ -137,6 +147,18 @@ pub fn render_macos_info_plist(identity: &InstallIdentity) -> String {
         out.push_str("\t\t\t<key>UTTypeTagSpecification</key>\n\t\t\t<dict>\n");
         push_plist_array(&mut out, 4, "public.filename-extension", uti.extensions);
         push_plist_array(&mut out, 4, "public.mime-type", uti.mime_types);
+        out.push_str("\t\t\t</dict>\n");
+        out.push_str("\t\t</dict>\n");
+    }
+    for extra in &identity.extra_associations {
+        let uti_id = format!("{}.{}", identity.bundle_id, extra.prog_id_suffix);
+        out.push_str("\t\t<dict>\n");
+        push_plist_kv(&mut out, 3, "UTTypeIdentifier", &uti_id);
+        push_plist_kv(&mut out, 3, "UTTypeDescription", extra.display_name);
+        push_plist_array(&mut out, 3, "UTTypeConformsTo", &["public.json"]);
+        out.push_str("\t\t\t<key>UTTypeTagSpecification</key>\n\t\t\t<dict>\n");
+        push_plist_array(&mut out, 4, "public.filename-extension", &[extra.extension]);
+        push_plist_array(&mut out, 4, "public.mime-type", &[extra.mime_type]);
         out.push_str("\t\t\t</dict>\n");
         out.push_str("\t\t</dict>\n");
     }
@@ -174,7 +196,12 @@ pub fn render_linux_desktop_entry(
     icon_name: &str,
     selection: &AssociationSelection,
 ) -> String {
-    let mimes = selection.mime_types();
+    let mut mimes = selection.mime_types();
+    for extra in &identity.extra_associations {
+        if !mimes.contains(&extra.mime_type) {
+            mimes.push(extra.mime_type);
+        }
+    }
     let mime_line = if mimes.is_empty() {
         String::new()
     } else {
@@ -204,6 +231,16 @@ pub fn render_linux_desktop_entry(
 /// Generates a Freedesktop Shared MIME-info XML package for formats often absent from base distros.
 #[must_use]
 pub fn render_linux_shared_mime_xml(identity: &InstallIdentity) -> String {
+    let mut extra_xml = String::new();
+    for extra in &identity.extra_associations {
+        let _ = writeln!(
+            extra_xml,
+            "  <mime-type type=\"{}\">\n    <comment>{}</comment>\n    <glob pattern=\"*.{}\"/>\n  </mime-type>",
+            xml_escape(extra.mime_type),
+            xml_escape(extra.display_name),
+            xml_escape(extra.extension),
+        );
+    }
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!-- Generated for {} ({}) -->\n\
@@ -228,6 +265,7 @@ pub fn render_linux_shared_mime_xml(identity: &InstallIdentity) -> String {
          \x20\x20\x20\x20<glob pattern=\"*.md\"/>\n\
          \x20\x20\x20\x20<glob pattern=\"*.markdown\"/>\n\
          \x20\x20</mime-type>\n\
+         {extra_xml}\
          </mime-info>\n",
         identity.edition.display_name, identity.bundle_id
     )

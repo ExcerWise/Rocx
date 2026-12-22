@@ -470,6 +470,11 @@ pub(super) fn render_backstage_rail(
         about_label,
     );
 
+    let edition_file_actions = props
+        .state
+        .edition_hooks
+        .file_menu_actions(&props.state.session);
+
     let rail_items = v_flex()
         .w_full()
         .ps(px(BACKSTAGE_RAIL_PAD_X_PX), cx)
@@ -536,6 +541,28 @@ pub(super) fn render_backstage_rail(
             "desktop.documentProperties",
             cx,
         ))
+        .when(!edition_file_actions.is_empty(), |mut rail| {
+            for action in edition_file_actions {
+                let id = action.id.clone();
+                let on_act = Rc::clone(&props.on_edition_action);
+                rail = rail.child(render_backstage_rail_button(
+                    BackstageRailItemSpec {
+                        id: SharedString::from(format!("backstage-file-ed-{id}")),
+                        icon: IconName::FilePlus,
+                        label: action.label.clone(),
+                        tooltip: Some(action.label.clone()),
+                        shortcut: None,
+                        trailing_chevron: false,
+                        selected: false,
+                        enabled: true,
+                        fg,
+                    },
+                    move |window, cx| on_act(id.clone(), window, cx),
+                    cx,
+                ));
+            }
+            rail
+        })
         .child(render_backstage_rail_divider(cx))
         .child(render_backstage_slot_button(
             props,
@@ -1119,6 +1146,9 @@ pub fn render_active_side_pane(props: &SidePaneProps<'_>, cx: &App) -> Option<An
         ActivePanel::VersionHistory => Some(render_version_history_pane(props.version_pane, cx)),
         ActivePanel::ImageSettings => Some(render_image_settings_pane(props.image_pane, cx)),
         ActivePanel::TableSettings => Some(render_table_settings_pane(props.table_pane, cx)),
+        ActivePanel::EditionSidePanel => Some(
+            crate::ui::edition_side_pane::render_edition_side_pane_body(props.edition_side_pane, cx),
+        ),
     }
 }
 

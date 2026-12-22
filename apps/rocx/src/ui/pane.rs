@@ -77,6 +77,21 @@ impl AppWorkspaceView {
         let w_st_filter = weak.clone();
         let w_st_hier = weak.clone();
 
+        let edition_panel_desc = self
+            .state
+            .edition_hooks
+            .side_panel_descriptor(&self.state.session, &self.state.profile);
+        let w_ed_panel = weak.clone();
+        let edition_side_pane_props =
+            crate::ui::edition_side_pane::EditionSidePaneProps {
+                descriptor: edition_panel_desc.as_ref(),
+                on_command: Rc::new(move |panel_id, cmd_id, values, window, app| {
+                    let _ = w_ed_panel.update(app, |view, cx| {
+                        view.run_edition_side_panel_command(&panel_id, &cmd_id, values, window, cx);
+                    });
+                }),
+            };
+
         let help_reg = self.help_registry_if_active();
         let side_props = SidePaneProps {
             state: &self.state,
@@ -114,6 +129,7 @@ impl AppWorkspaceView {
             version_pane: &version_props,
             image_pane: &image_props,
             table_pane: &table_props,
+            edition_side_pane: &edition_side_pane_props,
             on_slot: Rc::clone(&inputs.on_slot),
             on_pane_command: Rc::new(move |cmd_str, params, window, app| {
                 let _ = w_pane_cmd.update(app, |view, cx| {

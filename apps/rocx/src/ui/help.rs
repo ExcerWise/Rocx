@@ -238,6 +238,7 @@ const fn panel_slug(panel: ActivePanel) -> Option<&'static str> {
         ActivePanel::VersionHistory => Some("version-history"),
         ActivePanel::ImageSettings => Some("image-settings"),
         ActivePanel::TableSettings => Some("table-settings"),
+        ActivePanel::EditionSidePanel => Some("edition-side-panel"),
     }
 }
 

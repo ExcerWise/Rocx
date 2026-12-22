@@ -283,6 +283,7 @@ fn native_io_respects_path_sandbox_and_builds_safe_sdi_args() {
 
     let spec = SdiLaunchSpec {
         profile_dir: PathBuf::from("C:\\tmp\\prof"),
+        workspace: Some(PathBuf::from("C:\\tmp\\acme.workspace")),
         open_path: Some(PathBuf::from("--a & b.docx")),
         open_as_copy: None,
         new_from_template: None,
@@ -298,6 +299,7 @@ fn native_io_respects_path_sandbox_and_builds_safe_sdi_args() {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     assert!(args.contains(&"--profile-dir".to_owned()));
+    assert!(args.windows(2).any(|w| w == ["--workspace", "C:\\tmp\\acme.workspace"]));
     assert!(args.contains(&"classic".to_owned()));
     assert!(!args.iter().any(|a| a == "--control"));
     assert!(!args.iter().any(|a| a == "--smoke-exit-ms"));
@@ -307,6 +309,7 @@ fn native_io_respects_path_sandbox_and_builds_safe_sdi_args() {
     let mut argv = vec!["rocx".to_owned()];
     argv.extend(args);
     let parsed = crate::cli::parse_cli_args(argv).expect("parse SDI args with -- path guard");
+    assert_eq!(parsed.workspace, Some(PathBuf::from("C:\\tmp\\acme.workspace")));
     assert_eq!(parsed.open_path, Some(PathBuf::from("--a & b.docx")));
 
     // Verify confined state propagates sandbox confinement and roots through CLI round-trip.
@@ -384,6 +387,7 @@ fn sdi_open_as_copy_and_execute_open_file_as_copy_leave_doc_untitled() {
 
     let copy_spec = SdiLaunchSpec {
         profile_dir: PathBuf::from("C:\\tmp\\prof"),
+        workspace: None,
         open_path: None,
         open_as_copy: Some(PathBuf::from("Copy Source.docx")),
         new_from_template: None,

@@ -7,7 +7,7 @@ use memchr::memchr;
 use rocx_contracts::{PartId, PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport};
 
 use crate::errors::{StoreError, StoreRejection};
-use crate::namespaces::{APP_PROPS_NS, W16CEX_NS, W16SE_NS, XmlNamespace};
+use crate::namespaces::{APP_PROPS_NS, DC_NS, W16CEX_NS, W16SE_NS, XmlNamespace};
 use crate::opc::{
     REL_TYPE_COMMENTS, REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_COMMENTS_EXTENSIBLE,
     REL_TYPE_COMMENTS_IDS, REL_TYPE_CORE_PROPERTIES, REL_TYPE_CUSTOM_PROPERTIES,
@@ -47,7 +47,7 @@ use self::scan_jpeg_segments::{
 };
 
 mod scrub_printer_author;
-pub use self::scrub_printer_author::audit_privacy_metadata;
+pub use self::scrub_printer_author::{audit_privacy_metadata, core_part_has_privacy_metadata};
 use self::scrub_printer_author::{
     prune_people_to_active_authors, scrub_app_properties_part, scrub_comments,
     scrub_core_properties_part, scrub_custom_properties, scrub_media_images, scrub_people_parts,

@@ -534,6 +534,76 @@ fn assert_privacy_scrub_and_undo_round_trip() {
     assert_eq!(audit_undone.data["commentCount"], json!(1));
 }
 
+#[test]
+fn privacy_strip_metadata_preserves_accessibility_properties_when_requested() {
+    use rocx_store::{
+        CONTENT_TYPE_CORE_PROPERTIES, CONTENT_TYPE_DOCUMENT_MAIN, CP_NS, DC_NS,
+        OPC_CONTENT_TYPES_NS, OPC_RELS_NS, REL_TYPE_CORE_PROPERTIES, REL_TYPE_OFFICE_DOCUMENT,
+        WML_NS, read_core_language, read_core_properties, write_zip_deterministic,
+    };
+
+    let make_session = || {
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                <Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/>
+                <Override PartName="/docProps/core.xml" ContentType="{CONTENT_TYPE_CORE_PROPERTIES}"/>
+            </Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}">
+                <Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/>
+                <Relationship Id="rId2" Type="{REL_TYPE_CORE_PROPERTIES}" Target="docProps/core.xml"/>
+            </Relationships>"#
+        );
+        let core = format!(
+            r#"<cp:coreProperties xmlns:cp="{CP_NS}" xmlns:dc="{DC_NS}">
+                <dc:title>Accessibility Report</dc:title>
+                <dc:language>en-US</dc:language>
+                <dc:creator>SecretAuthor</dc:creator>
+            </cp:coreProperties>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p w:rsidR="00AA11BB"><w:r><w:t>Body</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("docProps/core.xml".to_owned(), core.as_bytes()),
+        ])
+        .expect("zip");
+        let (pkg, _) =
+            rocx_store::OoxmlPackage::from_bytes(&bytes, &rocx_contracts::ResourceLimits::DEFAULT)
+                .expect("open pkg");
+        EditorSession::from_package(pkg, None, SessionConfig::default()).expect("session")
+    };
+
+    for params in [
+        json!({ "all": true, "preserveAccessibilityProperties": true }),
+        json!({ "preserveAccessibilityProperties": true }),
+    ] {
+        let mut session = make_session();
+        exec(&mut session, "comment.create", json!({ "text": "Review" }))
+            .expect("create comment");
+        let scrub = exec(&mut session, "privacy.stripMetadata", params).expect("strip metadata");
+        assert!(scrub.changed);
+        assert_eq!(scrub.data["clearedCoreFields"], json!(1));
+        assert_eq!(scrub.data["removedComments"], json!(1));
+        assert!(scrub.data["strippedRsids"].as_u64().unwrap_or(0) >= 1);
+        assert_eq!(
+            read_core_properties(session.package()).title.as_deref(),
+            Some("Accessibility Report")
+        );
+        assert_eq!(
+            read_core_language(session.package()).as_deref(),
+            Some("en-US")
+        );
+        assert!(read_core_properties(session.package()).creator.is_none());
+        assert!(!rocx_store::core_part_has_privacy_metadata(session.package()));
+    }
+}
+
 fn assert_redaction_and_flattened_pdf_round_trip(write_dir: &std::path::Path) {
     let mut session = EditorSession::new_blank(SessionConfig {
         sandbox: crate::PathSandbox::confined(Vec::new(), vec![write_dir.to_path_buf()]),

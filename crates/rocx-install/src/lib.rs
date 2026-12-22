@@ -10,6 +10,7 @@ pub mod error;
 pub mod manifest;
 pub mod payload;
 pub mod platform;
+pub mod shortcuts;
 pub mod templates;
 
 use std::path::Path;
@@ -20,8 +21,8 @@ pub use backend::{
 };
 pub use catalog::{
     ASSOCIATION_CATALOG, AssociationGroup, AssociationPreset, AssociationSelection,
-    DocumentAssociationSpec, InstallIdentity, MACOS_IMPORTED_UTIS, MacosImportedUtiSpec,
-    MacosTypeRole, spec_for_format, spec_for_token,
+    DocumentAssociationSpec, ExtraFileAssociation, InstallIdentity, MACOS_IMPORTED_UTIS,
+    MacosImportedUtiSpec, MacosTypeRole, spec_for_format, spec_for_token,
 };
 pub use engine::{InstallEngine, validate_install_dir};
 pub use error::InstallError;

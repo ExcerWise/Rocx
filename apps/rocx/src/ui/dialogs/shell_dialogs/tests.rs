@@ -395,5 +395,75 @@ fn verify_settings_execution_and_persistence_edges(
     assert_eq!(restored.measurement_system, MeasurementSystem::Imperial);
 }
 
+#[test]
+fn document_properties_external_docx_and_edition_extra_fields_roundtrip() {
+    use crate::launcher::{EditionDocumentPropertyField, EditionHooks};
+
+    struct PropHooks;
+    impl EditionHooks for PropHooks {
+        fn document_properties_extra_fields(
+            &self,
+            _session: &EditorSession,
+            _external_custom_props: Option<&[rocx_contracts::DocumentCustomProperty]>,
+        ) -> Vec<EditionDocumentPropertyField> {
+            vec![EditionDocumentPropertyField {
+                key: "rocx.test.condition".to_owned(),
+                label: "Condition".to_owned(),
+                placeholder: "flag".to_owned(),
+                hint: String::new(),
+                value: String::new(),
+            }]
+        }
+
+        fn validate_document_property_extra(&self, _key: &str, value: &str) -> Result<(), String> {
+            if value.contains("bad") {
+                Err("invalid condition".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("linked.docx");
+    let mut blank = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    let bytes = blank.export_to_bytes(rocx_io::FormatId::Docx).expect("export");
+    std::fs::write(&target, bytes).expect("write");
+
+    let sandbox = rocx_commands::PathSandbox::confined(
+        vec![dir.path().to_path_buf()],
+        vec![dir.path().to_path_buf()],
+    );
+    let mut cfg = SessionConfig::default();
+    cfg.sandbox = sandbox;
+    let host_sess = EditorSession::new_blank(cfg).expect("host");
+    let cat = rocx_i18n::catalog(rocx_i18n::Locale::En);
+    let hooks = PropHooks;
+
+    let mut dp = DocumentPropertiesDialogState::from_external_docx(&host_sess, &target)
+        .expect("load external");
+    dp.edition_extra_fields.push(EditionDocumentPropertyField {
+        key: "rocx.test.condition".to_owned(),
+        label: "Condition".to_owned(),
+        placeholder: "flag".to_owned(),
+        hint: String::new(),
+        value: "bad_expr".to_owned(),
+    });
+    assert!(dp.save_external_docx(&host_sess, &hooks, cat).is_err());
+
+    dp.edition_extra_fields[0].value = "include_sub".to_owned();
+    dp.save_external_docx(&host_sess, &hooks, cat)
+        .expect("save external");
+
+    let reloaded = DocumentPropertiesDialogState::from_external_docx(&host_sess, &target)
+        .expect("reload external");
+    assert!(
+        reloaded
+            .custom_properties
+            .iter()
+            .any(|p| p.name == "rocx.test.condition" && p.value == "include_sub")
+    );
+}
+
 mod extended_pack_catalog;
 mod shell_dialogs_symbol;

@@ -619,6 +619,46 @@ pub(super) fn clip_rect_to_visible_band(
     Some(kurbo::Rect::new(rect_pt.x0, y0, rect_pt.x1, y1))
 }
 
+fn inspector_highlight_hex(tone: &str) -> u32 {
+    match tone {
+        "error" => 0xDC2626,
+        "warning" => 0xD97706,
+        "info" => 0x2563EB,
+        _ => 0x64748B,
+    }
+}
+
+fn paint_inspector_highlights(
+    frame: &CanvasRenderFrame,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    for hl in &frame.inspector_highlights {
+        let Some(page) = frame.geometry.page_screen_rect(hl.page_index) else {
+            continue;
+        };
+        let mut fill_color: Hsla = rgb(inspector_highlight_hex(&hl.tone)).into();
+        fill_color.a = if hl.primary { 0.24 } else { 0.16 };
+        let mut border_color: Hsla = rgb(inspector_highlight_hex(&hl.tone)).into();
+        border_color.a = if hl.primary { 0.9 } else { 0.65 };
+        for rect in &hl.rects_pt {
+            if let Some(clipped) = clip_rect_to_visible_band(page, *rect)
+                && let Some(quad_bounds) =
+                    page_rect_to_window_bounds(&frame.geometry, bounds, hl.page_index, clipped)
+            {
+                window.paint_quad(PaintQuad {
+                    bounds: quad_bounds,
+                    corner_radii: Corners::all(px(2.0)),
+                    background: fill_color.into(),
+                    border_widths: Edges::all(px(1.5)),
+                    border_color,
+                    border_style: BorderStyle::Solid,
+                });
+            }
+        }
+    }
+}
+
 pub(super) fn paint_canvas_overlays(
     frame: &CanvasRenderFrame,
     extras: &CanvasOverlayExtras,
@@ -627,6 +667,7 @@ pub(super) fn paint_canvas_overlays(
     window: &mut Window,
     cx: &mut App,
 ) {
+    paint_inspector_highlights(frame, bounds, window);
     for sel in &frame.selection_rects {
         if let Some(page) = frame.geometry.page_screen_rect(sel.page_index)
             && let Some(clipped) = clip_rect_to_visible_band(page, sel.rect)

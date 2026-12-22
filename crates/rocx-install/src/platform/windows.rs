@@ -52,13 +52,14 @@ use crate::templates::update_path_env_string;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WindowsBackend;
 
-mod windows_lnk;
+pub(crate) mod windows_lnk;
 pub use self::windows_lnk::attach_parent_console_if_present;
 use self::windows_lnk::{
     broadcast_environment_change, create_windows_lnk, from_wide_slice,
     notify_shell_associations_changed, process_image_path, reg_delete_tree, reg_delete_value,
     reg_query_string, reg_set_dword, reg_set_empty_none, reg_set_string_typed, reg_set_sz,
-    register_prog_id, root_hkey, to_wide, unregister_prog_id_and_exts,
+    register_extra_association, register_prog_id, root_hkey, to_wide,
+    unregister_extra_association, unregister_prog_id_and_exts,
 };
 
 // --- Minimal COM ABI vtable bindings for Shell Link (.lnk) with AppUserModelID ---
@@ -207,6 +208,7 @@ impl SystemBackend for WindowsBackend {
             create_windows_lnk(
                 &lnk,
                 &target_exe,
+                None,
                 install_dir,
                 &identity.description,
                 &identity.bundle_id,
@@ -218,6 +220,7 @@ impl SystemBackend for WindowsBackend {
             create_windows_lnk(
                 &lnk,
                 &target_exe,
+                None,
                 install_dir,
                 &identity.description,
                 &identity.bundle_id,
@@ -360,6 +363,9 @@ impl SystemBackend for WindowsBackend {
                 )?;
             }
         }
+        for extra in &identity.extra_associations {
+            register_extra_association(root, identity, extra, desktop_exe)?;
+        }
 
         notify_shell_associations_changed();
         Ok(AssociationApplyOutcome {
@@ -393,6 +399,9 @@ impl SystemBackend for WindowsBackend {
                 &cap_assoc_key,
                 &supported_types_key,
             )?;
+        }
+        for extra in &identity.extra_associations {
+            unregister_extra_association(root, identity, extra)?;
         }
         reg_delete_value(
             root,

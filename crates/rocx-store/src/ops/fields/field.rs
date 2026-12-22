@@ -593,6 +593,44 @@ pub(super) fn find_complex_field_span(
     }
 }
 
+fn strip_wml_dirty_attr(elem: &mut OoxmlElement) {
+    elem.attributes = elem
+        .attributes
+        .iter()
+        .filter(|a| {
+            !(a.namespace == crate::namespaces::XmlNamespace::Wml && a.local_name.as_ref() == "dirty")
+        })
+        .cloned()
+        .collect();
+}
+
+fn clear_begin_fld_char_dirty(node: &OoxmlNode, begin_fc_id: NodeId) -> OoxmlNode {
+    let Some(run) = node.as_element() else {
+        return node.clone();
+    };
+    let mut updated_children = Vec::with_capacity(run.children.len());
+    let mut changed = false;
+    for ch in &run.children {
+        if let Some(el) = ch.as_element()
+            && el.kind == NodeKind::FldChar
+            && (el.id == begin_fc_id || el.wml_attr("fldCharType") == Some("begin"))
+            && el.wml_attr("dirty").is_some()
+        {
+            let mut cleaned = (**el).clone();
+            strip_wml_dirty_attr(&mut cleaned);
+            updated_children.push(OoxmlNode::Element(Arc::new(cleaned)));
+            changed = true;
+        } else {
+            updated_children.push(ch.clone());
+        }
+    }
+    if changed {
+        OoxmlNode::Element(run.with_children(updated_children))
+    } else {
+        node.clone()
+    }
+}
+
 pub(super) fn replace_complex_field_result_in_children(
     children: &[OoxmlNode],
     begin_fc_id: NodeId,
@@ -605,8 +643,12 @@ pub(super) fn replace_complex_field_result_in_children(
 
     let mut out = Vec::with_capacity(normalized.len() + 2);
     let prefix_end = span.sep_run_idx.unwrap_or(span.end_run_idx - 1);
-    for node in &normalized[..=prefix_end] {
-        out.push(node.clone());
+    for (idx, node) in normalized[..=prefix_end].iter().enumerate() {
+        if idx == span.begin_run_idx {
+            out.push(clear_begin_fld_char_dirty(node, begin_fc_id));
+        } else {
+            out.push(node.clone());
+        }
     }
     if span.sep_run_idx.is_none() {
         let (_, sep_run) = fld_char_run("separate", builder, alloc);
@@ -727,7 +769,8 @@ pub(super) fn apply_set_field_result(
         } else {
             vec![build_result_run(result, rpr.as_ref(), &builder, alloc)]
         };
-        let updated = target.with_children(next_children);
+        let mut updated = target.with_children(next_children);
+        strip_wml_dirty_attr(Arc::make_mut(&mut updated));
         let updated_part = replace_element_in_part(&part, index, field_start_id, updated)?;
         commit_part_to_package(pkg, index, updated_part);
         let dirty = index.parent_of(field_start_id).unwrap_or(field_start_id);

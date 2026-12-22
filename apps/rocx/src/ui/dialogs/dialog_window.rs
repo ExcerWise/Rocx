@@ -3,6 +3,7 @@ use super::*;
 pub(super) struct DialogWindowView {
     pub(super) workspace: Entity<AppWorkspaceView>,
     pub(super) dialog: ActiveDialog,
+    pub(super) is_modeless_edition: bool,
     pub(super) focus_handle: FocusHandle,
     pub(super) show_mnemonics: bool,
     pub(super) last_recorded_origin: Option<(f32, f32)>,
@@ -19,6 +20,23 @@ impl DialogWindowView {
         Self {
             workspace,
             dialog,
+            is_modeless_edition: false,
+            focus_handle: cx.focus_handle(),
+            show_mnemonics: false,
+            last_recorded_origin: None,
+            _workspace_obs,
+        }
+    }
+
+    pub(super) fn new_modeless_edition(
+        workspace: Entity<AppWorkspaceView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let _workspace_obs = cx.observe(&workspace, |_, _, cx| cx.notify());
+        Self {
+            workspace,
+            dialog: ActiveDialog::EditionAction,
+            is_modeless_edition: true,
             focus_handle: cx.focus_handle(),
             show_mnemonics: false,
             last_recorded_origin: None,
@@ -40,7 +58,12 @@ impl DialogWindowView {
 
     pub(super) fn handle_escape_in_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.dialog;
+        let is_modeless = self.is_modeless_edition;
         self.workspace.update(cx, |ws, ws_cx| {
+            if is_modeless {
+                close_modeless_edition_dialog(ws, window, ws_cx);
+                return;
+            }
             if dialog == ActiveDialog::NewStyle
                 && style_format_editors::cancel_style_sub_editor(
                     ws,
@@ -135,8 +158,27 @@ impl DialogWindowView {
             mnemonics::current_key_platform(),
         ) {
             self.show_mnemonics = false;
+            let is_modeless = self.is_modeless_edition;
             self.workspace.update(cx, |ws, ws_cx| {
-                mnemonics::dispatch_dialog_mnemonic(ws, dialog, action, window, ws_cx);
+                if is_modeless {
+                    match action {
+                        mnemonics::DialogMnemonicAction::Cancel => {
+                            close_modeless_edition_dialog(ws, window, ws_cx);
+                        }
+                        mnemonics::DialogMnemonicAction::Confirm => {
+                            ws.execute_edition_action_for_slot(
+                                EditionActionSlot::Modeless,
+                                window,
+                                ws_cx,
+                            );
+                        }
+                        _ => {
+                            mnemonics::dispatch_dialog_mnemonic(ws, dialog, action, window, ws_cx);
+                        }
+                    }
+                } else {
+                    mnemonics::dispatch_dialog_mnemonic(ws, dialog, action, window, ws_cx);
+                }
             });
             cx.stop_propagation();
             window.prevent_default();
@@ -183,8 +225,13 @@ impl DialogWindowView {
             && !ev.keystroke.modifiers.alt
         {
             let dialog = self.dialog;
+            let is_modeless = self.is_modeless_edition;
             self.workspace.update(cx, |ws, ws_cx| {
-                confirm_and_close_dialog(ws, dialog, window, ws_cx);
+                if is_modeless {
+                    ws.execute_edition_action_for_slot(EditionActionSlot::Modeless, window, ws_cx);
+                } else {
+                    confirm_and_close_dialog(ws, dialog, window, ws_cx);
+                }
             });
         }
     }
@@ -203,8 +250,13 @@ impl Render for DialogWindowView {
         if self.last_recorded_origin != Some(cur_origin) {
             self.last_recorded_origin = Some(cur_origin);
             let dialog = self.dialog;
+            let is_modeless = self.is_modeless_edition;
             self.workspace.update(cx, |ws, ws_cx| {
-                capture_dialog_placement_from_window(ws, &dialog, window, ws_cx);
+                if is_modeless {
+                    capture_modeless_edition_placement_from_window(ws, window, ws_cx);
+                } else {
+                    capture_dialog_placement_from_window(ws, &dialog, window, ws_cx);
+                }
             });
         }
 
@@ -226,7 +278,17 @@ impl Render for DialogWindowView {
         let locale = ws.state.session.locale();
         let cat = catalog(locale);
         let (body_items, footer) = mnemonics::with_dialog_mnemonics_scope(show_mnemonics, || {
-            build_dialog_content_and_footer(ws, self.dialog, weak_ws, cat, cx)
+            if self.is_modeless_edition {
+                edition_action_dialog::build_edition_action_dialog_for_slot(
+                    ws,
+                    EditionActionSlot::Modeless,
+                    weak_ws,
+                    cat,
+                    cx,
+                )
+            } else {
+                build_dialog_content_and_footer(ws, self.dialog, weak_ws, cat, cx)
+            }
         });
         let help_url = crate::ui::help::dialog_help_url(self.dialog, locale);
         let help_btn = help_url.map(|url| {

@@ -162,9 +162,10 @@ pub(super) fn parse_privacy_scrub_options(
         "stripRsids",
         "stripPrinterAndAuthorSettings",
         "stripImageMetadata",
+        "preserveAccessibilityProperties",
     ];
     reject_unknown_keys(map, &allowed)?;
-    let explicit_toggle = allowed[1..].iter().any(|k| map.contains_key(*k));
+    let explicit_toggle = allowed[1..9].iter().any(|k| map.contains_key(*k));
     let mut opts = match opt_bool(map, "all")? {
         Some(true) => PrivacyScrubOptions::all(),
         Some(false) => PrivacyScrubOptions::default(),
@@ -194,6 +195,9 @@ pub(super) fn parse_privacy_scrub_options(
     }
     if let Some(v) = opt_bool(map, "stripImageMetadata")? {
         opts.strip_image_metadata = v;
+    }
+    if let Some(v) = opt_bool(map, "preserveAccessibilityProperties")? {
+        opts.preserve_accessibility_properties = v;
     }
     Ok(opts)
 }

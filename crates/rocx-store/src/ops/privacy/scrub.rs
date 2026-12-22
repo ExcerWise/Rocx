@@ -243,7 +243,11 @@ pub(crate) fn apply_scrub_privacy_metadata_with_summary(
     let mut report = PrivacyScrubReport::default();
 
     if opts.strip_core_properties {
-        report.cleared_core_fields = scrub_core_properties_part(pkg, &mut touched_parts)?;
+        report.cleared_core_fields = scrub_core_properties_part(
+            pkg,
+            opts.preserve_accessibility_properties,
+            &mut touched_parts,
+        )?;
     }
     if opts.strip_app_properties {
         report.cleared_app_fields = scrub_app_properties_part(pkg, &mut touched_parts)?;

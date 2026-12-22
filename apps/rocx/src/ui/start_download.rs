@@ -572,7 +572,7 @@ impl AppWorkspaceView {
     ) {
         match crate::updater::launch_downloaded_update(installer_path) {
             Ok(()) => {
-                dialogs::persist_and_close_dialog_window(self, window, cx);
+                dialogs::persist_and_close_all_dialog_windows(self, window, cx);
                 self.state.close_confirmed = true;
                 window.remove_window();
             }

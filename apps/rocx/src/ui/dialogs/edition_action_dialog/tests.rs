@@ -68,6 +68,7 @@ impl EditionHooks for FakeActionHooks {
             status_message: format!("ran {action_id} -> {out}"),
             details: vec![format!("flag={flag}")],
             updated_docx_bytes: None,
+            spawn_workspace_path: None,
         })
     }
 }
@@ -431,8 +432,11 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
                     status_message: format!("ok:{op}"),
                     details: Vec::new(),
                     updated_docx_bytes: None,
+                    spawn_workspace_path: None,
                 },
                 items,
+                highlights: Vec::new(),
+                open_host_target: None,
             })
         }
     }
@@ -466,7 +470,7 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
     let out = dialog
         .execute_result_action("0-2", &overrides, &RichHooks { fail_row: false }, &mut session, &profile)
         .unwrap();
-    assert_eq!(out.status_message, "ok:jump");
+    assert_eq!(out.outcome.status_message, "ok:jump");
     assert_eq!(dialog.selected_result_id.as_deref(), Some("0-2"));
     assert!(!dialog.values.contains_key("op"));
 
@@ -483,4 +487,238 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
     dialog.clear_results_on_error("blocked".to_owned());
     assert!(dialog.result_items.is_empty());
     assert!(dialog.selected_result_id.is_none());
+}
+
+#[test]
+fn file_and_directory_path_fields_bind_text_slots_and_window_title_hint() {
+    struct HintHooks;
+    impl EditionHooks for HintHooks {
+        fn window_title_hint(&self, _session: &EditorSession) -> Option<String> {
+            Some("Smart Assembly".to_owned())
+        }
+    }
+
+    let mut desc = sample_descriptor();
+    desc.fields = vec![
+        EditionActionField {
+            id: "tpl".to_owned(),
+            label: "Template".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::FilePath {
+                filters: vec![("Word Document".to_owned(), vec!["docx".to_owned()])],
+                save_mode: false,
+                default_filename: None,
+            },
+            default_value: String::new(),
+            required: true,
+        },
+        EditionActionField {
+            id: "out_dir".to_owned(),
+            label: "Output Folder".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::DirectoryPath,
+            default_value: String::new(),
+            required: false,
+        },
+    ];
+    let mut dialog = EditionActionDialogState::default();
+    dialog.open(desc);
+    assert_eq!(dialog.text_slot_bindings().len(), 2);
+    dialog.set_text_slot(0, "C:/docs/a.docx".to_owned());
+    dialog.set_text_slot(1, "C:/out/result.docx".to_owned());
+    assert_eq!(dialog.values.get("tpl").map(String::as_str), Some("C:/docs/a.docx"));
+    assert_eq!(
+        dialog.values.get("out_dir").map(String::as_str),
+        Some("C:/out/result.docx")
+    );
+
+    let session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    let profile = ProfilePaths::from_root(std::env::temp_dir().join("rocx-ea-hint"));
+    let state = DocumentWindowState::from_startup(
+        session,
+        profile,
+        DesktopSettings::default(),
+        rocx_store::TemplateUpdateOutcome::NoAttachedTemplate,
+        false,
+    )
+    .with_edition_hooks(Arc::new(HintHooks));
+    assert!(state.window_title().contains("[Smart Assembly]"));
+}
+
+#[test]
+fn radio_field_controls_visibility_validation_and_keeps_text_slots_stable() {
+    use super::is_field_visible_for_radios;
+    use crate::launcher::EditionRadioOption;
+
+    let mut desc = sample_descriptor();
+    desc.fields = vec![
+        EditionActionField {
+            id: "source_kind".to_owned(),
+            label: "Source".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::Radio {
+                options: vec![
+                    EditionRadioOption {
+                        value: "file".to_owned(),
+                        label: "File".to_owned(),
+                        visible_fields: vec!["data_file".to_owned()],
+                    },
+                    EditionRadioOption {
+                        value: "odbc".to_owned(),
+                        label: "Data Connection".to_owned(),
+                        visible_fields: vec!["odbc_conn".to_owned(), "odbc_query".to_owned()],
+                    },
+                ],
+            },
+            default_value: "file".to_owned(),
+            required: true,
+        },
+        EditionActionField {
+            id: "data_file".to_owned(),
+            label: "Datasource file".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::FilePath {
+                filters: Vec::new(),
+                save_mode: false,
+                default_filename: None,
+            },
+            default_value: String::new(),
+            required: true,
+        },
+        EditionActionField {
+            id: "odbc_conn".to_owned(),
+            label: "ODBC connection string".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::TextWithAction {
+                action_label: "Test connection".to_owned(),
+                callback_cmd_id: "test_odbc".to_owned(),
+            },
+            default_value: String::new(),
+            required: true,
+        },
+        EditionActionField {
+            id: "odbc_query".to_owned(),
+            label: "Query".to_owned(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::Text,
+            default_value: String::new(),
+            required: true,
+        },
+    ];
+    let mut dialog = EditionActionDialogState::default();
+    dialog.open(desc);
+    let action = dialog.action.as_ref().unwrap();
+    assert!(is_field_visible_for_radios(action, &dialog.values, "data_file"));
+    assert!(!is_field_visible_for_radios(action, &dialog.values, "odbc_conn"));
+    assert!(!is_field_visible_for_radios(action, &dialog.values, "odbc_query"));
+    assert_eq!(dialog.text_slot_bindings().len(), 3);
+    assert_eq!(dialog.text_slot_bindings()[1].1, "odbc_conn");
+
+    // In "file" mode, empty hidden ODBC required fields do not fail validation.
+    dialog.set_value("data_file", "C:/data.json".to_owned());
+    assert!(dialog.validate().is_ok());
+
+    // Switching to "odbc" flips visibility and skips hidden `data_file` requirement.
+    dialog.set_value("source_kind", "odbc".to_owned());
+    dialog.set_value("data_file", String::new());
+    let action = dialog.action.as_ref().unwrap();
+    assert!(!is_field_visible_for_radios(action, &dialog.values, "data_file"));
+    assert!(is_field_visible_for_radios(action, &dialog.values, "odbc_conn"));
+    assert!(dialog.validate().is_err());
+    dialog.set_value("odbc_conn", "DSN=quotes".to_owned());
+    dialog.set_value("odbc_query", "SELECT a FROM t".to_owned());
+    assert!(dialog.validate().is_ok());
+}
+
+#[test]
+fn highlight_range_roundtrips_millipoints_and_propagates_through_result_action() {
+    use crate::launcher::{
+        EditionActionResult, EditionHighlightRange, EditionHostDialog, EditionHostTarget,
+    };
+
+    let milli = EditionHighlightRange::rect_to_milli_pt([12.3456, 72.0, 200.5, 100.25]);
+    assert_eq!(milli, [12_346, 72_000, 200_500, 100_250]);
+    let hl = EditionHighlightRange {
+        page_index: Some(0),
+        rect_milli_pt: Some(milli),
+        tone: "warning".to_owned(),
+        tooltip: "Check margins".to_owned(),
+        primary: true,
+        ..EditionHighlightRange::default()
+    };
+    assert_eq!(hl.rect_pt(), Some([12.346, 72.0, 200.5, 100.25]));
+
+    let nan_milli = EditionHighlightRange::rect_to_milli_pt([f64::NAN, f64::INFINITY, -1.0, 2.0]);
+    assert_eq!(nan_milli, [0, 0, -1_000, 2_000]);
+
+    struct HighlightHooks;
+    impl EditionHooks for HighlightHooks {
+        fn ui_actions(
+            &self,
+            _: &EditorSession,
+            _: &ProfilePaths,
+        ) -> Vec<EditionActionDescriptor> {
+            vec![sample_descriptor()]
+        }
+
+        fn execute_ui_action_result(
+            &self,
+            _: &str,
+            _: EditionActionContext<'_>,
+        ) -> Result<EditionActionResult, String> {
+            Ok(EditionActionResult {
+                outcome: EditionActionOutcome {
+                    status_message: "jumped".to_owned(),
+                    ..Default::default()
+                },
+                items: Vec::new(),
+                highlights: vec![EditionHighlightRange {
+                    page_index: Some(0),
+                    rect_milli_pt: Some(EditionHighlightRange::rect_to_milli_pt([
+                        10.0, 20.0, 100.0, 40.0,
+                    ])),
+                    tone: "warning".to_owned(),
+                    tooltip: "Highlight tip".to_owned(),
+                    primary: true,
+                    ..EditionHighlightRange::default()
+                }],
+                open_host_target: Some(EditionHostTarget::Dialog(EditionHostDialog::PageSetup)),
+            })
+        }
+    }
+
+    let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    let profile = ProfilePaths::from_root(std::env::temp_dir().join("rocx-ea-hl"));
+    let mut dialog = EditionActionDialogState::default();
+    dialog.open(sample_descriptor());
+    let res = dialog
+        .execute_result_action("item-1", &BTreeMap::new(), &HighlightHooks, &mut session, &profile)
+        .expect("result action ok");
+    assert_eq!(res.highlights.len(), 1);
+    assert_eq!(
+        res.open_host_target,
+        Some(EditionHostTarget::Dialog(EditionHostDialog::PageSetup))
+    );
+
+    let layout = session.ensure_layout().expect("layout").clone();
+    let resolved = crate::ui::ruler::resolve_inspector_highlights(&layout, &res.highlights);
+    assert_eq!(resolved.len(), 1);
+    assert!(resolved[0].primary);
+    assert_eq!(resolved[0].tooltip, "Highlight tip");
+
+    let empty_para_hl = EditionHighlightRange {
+        part_id: Some(session.package().main_part_id().as_str().to_owned()),
+        paragraph_id: Some(session.selection().focus().paragraph_id.0),
+        start_utf16: 0,
+        end_utf16: 0,
+        tone: "error".to_owned(),
+        tooltip: "Empty heading".to_owned(),
+        primary: true,
+        ..EditionHighlightRange::default()
+    };
+    let resolved_para =
+        crate::ui::ruler::resolve_inspector_highlights(&layout, &[empty_para_hl]);
+    assert_eq!(resolved_para.len(), 1);
+    assert!(resolved_para[0].rects_pt[0].width() >= 28.0);
+    assert!(resolved_para[0].rects_pt[0].height() >= 14.0);
 }

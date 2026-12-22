@@ -96,6 +96,7 @@ fn canvas_render_frame_hit_tests_and_reports_rotated_handle_cursors() {
         comment_icons: Vec::new(),
         header_footer_overlays: Vec::new(),
         textbox_badges: Vec::new(),
+        inspector_highlights: Vec::new(),
         tokens: crate::ui::theme::DocumentSurfaceTokens::for_surface(false, false),
         os_scale: 1.0,
     };

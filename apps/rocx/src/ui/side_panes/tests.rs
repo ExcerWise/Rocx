@@ -551,3 +551,20 @@ fn side_pane_widths_and_scroll_padding_account_for_scrollbar_gutter() {
     assert!((side_pane_scroll_padding_right_px(f32::INFINITY) - 16.0).abs() < 1e-4);
     assert!((side_pane_scroll_padding_right_px(f32::NEG_INFINITY) - 16.0).abs() < 1e-4);
 }
+
+#[test]
+fn edition_side_panel_defaults_to_right_dock_with_title() {
+    assert_eq!(
+        default_dock_for_panel(ActivePanel::EditionSidePanel),
+        PaneDockSide::Right
+    );
+    let cat = rocx_i18n::catalog(rocx_i18n::Locale::En);
+    assert_eq!(
+        super::panel_title(ActivePanel::EditionSidePanel, cat),
+        "Smart Document"
+    );
+    let mut layout = PaneDockLayout::default();
+    open_panel_in_dock(&mut layout, ActivePanel::EditionSidePanel, PaneDockSide::Right);
+    assert_eq!(layout.right, ActivePanel::EditionSidePanel);
+    assert!(layout.contains(ActivePanel::EditionSidePanel));
+}

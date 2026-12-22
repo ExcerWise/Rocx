@@ -31,6 +31,10 @@ pub struct DocumentPropertiesDialogState {
     pub images: usize,
     pub is_read_only: bool,
     pub validation_error: Option<String>,
+    /// When `Some`, the dialog edits properties of an external `.docx` file on disk instead of the active session.
+    pub external_target_path: Option<std::path::PathBuf>,
+    /// Optional edition-supplied fields synced with `docProps/custom.xml`.
+    pub edition_extra_fields: Vec<crate::launcher::EditionDocumentPropertyField>,
 }
 
 impl DocumentPropertiesDialogState {
@@ -88,7 +92,125 @@ impl DocumentPropertiesDialogState {
             images: json_usize_field(stats, "images"),
             is_read_only,
             validation_error: None,
+            external_target_path: None,
+            edition_extra_fields: Vec::new(),
         }
+    }
+
+    /// Loads metadata and custom properties from an external `.docx` file inside `session.sandbox()`.
+    pub fn from_external_docx(
+        session: &EditorSession,
+        target_path: &std::path::Path,
+    ) -> Result<Self, String> {
+        let (_, bytes) = rocx_commands::sandbox::read_sandboxed_regular_file(
+            session.sandbox(),
+            target_path,
+            64 * 1024 * 1024,
+        )
+        .map_err(|err| format!("Unable to read linked document: {err}"))?;
+        let limits = rocx_contracts::ResourceLimits {
+            max_package_bytes: 64 * 1024 * 1024,
+            ..rocx_contracts::ResourceLimits::DEFAULT
+        };
+        let (pkg, _) = rocx_store::OoxmlPackage::from_bytes(&bytes, &limits)
+            .map_err(|err| format!("Invalid DOCX file: {err}"))?;
+        let core = rocx_store::read_core_properties(&pkg);
+        let custom_properties = rocx_store::read_custom_properties(&pkg);
+        Ok(Self {
+            title: core.title.unwrap_or_default(),
+            subject: core.subject.unwrap_or_default(),
+            author: core.creator.unwrap_or_default(),
+            keywords: core.keywords.unwrap_or_default(),
+            description: core.description.unwrap_or_default(),
+            category: core.category.unwrap_or_default(),
+            initial_custom_properties: custom_properties.clone(),
+            custom_properties,
+            created: core.created.unwrap_or_default(),
+            modified: core.modified.unwrap_or_default(),
+            last_modified_by: core.last_modified_by.unwrap_or_default(),
+            is_read_only: pkg.has_digital_signatures() || rocx_store::has_vba_macros(&pkg),
+            external_target_path: Some(target_path.to_path_buf()),
+            ..Self::default()
+        })
+    }
+
+    /// Syncs `edition_extra_fields` into `custom_properties` (removing empty values).
+    pub fn sync_edition_extra_into_custom_props(&mut self) {
+        for field in &self.edition_extra_fields {
+            self.custom_properties
+                .retain(|p| !p.name.trim().eq_ignore_ascii_case(&field.key));
+            let trimmed = field.value.trim();
+            if !trimmed.is_empty() {
+                self.custom_properties.push(DocumentCustomProperty {
+                    name: field.key.clone(),
+                    prop_type: CustomPropertyType::Text,
+                    value: trimmed.to_owned(),
+                });
+            }
+        }
+    }
+
+    /// Saves edits back to `external_target_path` atomically within `session.sandbox()`.
+    pub fn save_external_docx(
+        &mut self,
+        session: &EditorSession,
+        hooks: &dyn crate::launcher::EditionHooks,
+        cat: &Catalog,
+    ) -> Result<(), String> {
+        let Some(target) = self.external_target_path.clone() else {
+            return Err("No external document path set.".to_owned());
+        };
+        if self.is_read_only {
+            return Err(cat.translate("dialogs.docProps.readOnlyNote"));
+        }
+        for field in &self.edition_extra_fields {
+            hooks.validate_document_property_extra(&field.key, &field.value)?;
+        }
+        self.sync_edition_extra_into_custom_props();
+        validate_custom_properties_list(&self.custom_properties)
+            .map_err(|_| cat.translate("dialogs.docProps.customInvalid"))?;
+        let (_, bytes) = rocx_commands::sandbox::read_sandboxed_regular_file(
+            session.sandbox(),
+            &target,
+            64 * 1024 * 1024,
+        )
+        .map_err(|err| format!("Unable to read linked document: {err}"))?;
+        let resolved_write = session
+            .sandbox()
+            .resolve_write_path(&target)
+            .map_err(|err| format!("Write denied by sandbox: {err}"))?;
+        let parent = std::fs::canonicalize(
+            resolved_write
+                .parent()
+                .ok_or_else(|| "Invalid parent directory".to_owned())?,
+        )
+        .map_err(|err| err.to_string())?;
+        let limits = rocx_contracts::ResourceLimits {
+            max_package_bytes: 64 * 1024 * 1024,
+            ..rocx_contracts::ResourceLimits::DEFAULT
+        };
+        let (pkg, _) = rocx_store::OoxmlPackage::from_bytes(&bytes, &limits)
+            .map_err(|err| format!("Invalid DOCX file: {err}"))?;
+        let mut temp_sess =
+            EditorSession::from_package(pkg, None, rocx_commands::SessionConfig::default())
+                .map_err(|err| err.to_string())?;
+        temp_sess
+            .execute_command(self.to_command(cat)?)
+            .map_err(|err| err.to_string())?;
+        let updated = temp_sess
+            .export_to_bytes(rocx_io::FormatId::Docx)
+            .map_err(|err| err.to_string())?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&parent).map_err(|err| err.to_string())?;
+        std::io::Write::write_all(&mut tmp, &updated)
+            .and_then(|_| tmp.as_file().sync_all())
+            .map_err(|err| err.to_string())?;
+        let dest = parent.join(
+            resolved_write
+                .file_name()
+                .ok_or_else(|| "Invalid filename".to_owned())?,
+        );
+        tmp.persist(&dest).map_err(|err| err.to_string())?;
+        Ok(())
     }
 
     /// Validates draft custom property inputs and appends to `custom_properties`.

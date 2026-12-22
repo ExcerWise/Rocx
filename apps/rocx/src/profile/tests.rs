@@ -95,3 +95,52 @@ fn assert_dictionaries_symlink_rejected(temp_root: &std::path::Path, reloaded: &
 
 mod initializes_profile_seeds;
 mod open_document_session;
+
+#[test]
+fn workspace_settings_merge_and_sparse_diff_round_trip() {
+    let mut global = DesktopSettings {
+        dark_canvas: false,
+        locale: Locale::En,
+        chrome_mode: ChromeMode::ModernRibbon,
+        ..Default::default()
+    };
+    global
+        .document_library
+        .folders
+        .push(PathBuf::from("C:\\global-docs"));
+    global.recent_files.push(PathBuf::from("C:\\global.docx"));
+
+    // Fresh workspace gets an empty document_library rather than inheriting global folders.
+    let mut overrides = serde_json::Map::new();
+    overrides.insert("dark_canvas".to_owned(), serde_json::json!(true));
+    overrides.insert("chrome_mode".to_owned(), serde_json::json!("ClassicMenus"));
+    // Excluded global-only key must be ignored even if present in overrides.
+    overrides.insert(
+        "recent_files".to_owned(),
+        serde_json::json!(["C:\\sneaky.docx"]),
+    );
+    let merged = super::merge_workspace_settings(&global, &overrides, None);
+    assert!(merged.dark_canvas);
+    assert_eq!(merged.chrome_mode, ChromeMode::ClassicMenus);
+    assert!(merged.document_library.folders.is_empty());
+    assert_eq!(merged.recent_files, vec![PathBuf::from("C:\\global.docx")]);
+
+    // Sparse diff captures only overridden keys and omits excluded keys.
+    let diff = super::diff_workspace_settings(&global, &merged, &serde_json::Map::new());
+    assert_eq!(diff.get("dark_canvas"), Some(&serde_json::json!(true)));
+    assert_eq!(
+        diff.get("chrome_mode"),
+        Some(&serde_json::json!("ClassicMenus"))
+    );
+    assert!(!diff.contains_key("document_library"));
+    assert!(!diff.contains_key("recent_files"));
+    assert!(!diff.contains_key("locale"));
+
+    // Passing explicit workspace document_library restores only workspace folders.
+    let ws_lib = serde_json::json!({ "folders": ["C:\\ws-docs"] });
+    let merged_with_lib = super::merge_workspace_settings(&global, &diff, Some(&ws_lib));
+    assert_eq!(
+        merged_with_lib.document_library.folders,
+        vec![PathBuf::from("C:\\ws-docs")]
+    );
+}

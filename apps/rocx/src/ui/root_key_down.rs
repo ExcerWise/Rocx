@@ -527,6 +527,15 @@ impl AppWorkspaceView {
                 self.close_classic_menu_to_canvas(window, cx);
                 return;
             }
+            if self.state.chrome.active_dialog == ActiveDialog::None
+                && !self.inspector_highlights.is_empty()
+            {
+                self.clear_inspector_highlights();
+                cx.stop_propagation();
+                window.prevent_default();
+                cx.notify();
+                return;
+            }
             let (changed, focus_target) =
                 handle_workspace_escape_with_focus(&mut self.state, &mut self.nav_tab);
             if changed {

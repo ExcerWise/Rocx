@@ -31,9 +31,24 @@ impl AppWorkspaceView {
             cx.notify();
             return;
         }
+        self.dialog_host.clear_restore_modeless_edition_on_modal_close();
         self.state.chrome.active_dialog = dialog;
         self.mount_active_dialog(dialog, window, cx);
         cx.notify();
+    }
+
+    /// Opens a modal dialog requested by the modeless edition window, remembering to bring the
+    /// modeless window back to the foreground once the modal dialog closes.
+    pub(crate) fn open_dialog_from_modeless_edition(
+        &mut self,
+        dialog: ActiveDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dialog_for_kind(dialog, window, cx);
+        if self.state.chrome.active_dialog != ActiveDialog::None {
+            self.dialog_host.mark_restore_modeless_edition_on_modal_close();
+        }
     }
 
     pub(super) fn maybe_evaluate_master_conversion_offer(
@@ -55,13 +70,59 @@ impl AppWorkspaceView {
         self.open_dialog_for_kind(ActiveDialog::ConvertToMasterPrompt, window, cx);
     }
 
-    /// Opens an interactive modal dialog for the edition action matching `action_id`.
+    /// Opens an interactive modal dialog or side panel for the edition action matching `action_id`.
     pub(crate) fn open_edition_action(
         &mut self,
         action_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(file_action) = self
+            .state
+            .edition_hooks
+            .file_menu_actions(&self.state.session)
+            .into_iter()
+            .find(|a| a.id == action_id)
+        {
+            let ctx = crate::launcher::EditionActionContext {
+                session: &mut self.state.session,
+                profile: &self.state.profile,
+                values: &std::collections::BTreeMap::new(),
+            };
+            match self
+                .state
+                .edition_hooks
+                .execute_ui_action(&file_action.id, ctx)
+            {
+                Ok(out) => {
+                    if !out.status_message.is_empty() {
+                        self.state.chrome.last_status_banner = Some(out.status_message);
+                    }
+                    self.state.sync_chrome_from_session();
+                    if self
+                        .state
+                        .edition_hooks
+                        .action_opens_side_panel(&self.state.session, action_id)
+                    {
+                        self.open_edition_side_panel(window, cx);
+                        return;
+                    }
+                }
+                Err(err) => {
+                    self.state.chrome.last_status_banner = Some(err);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if self
+            .state
+            .edition_hooks
+            .action_opens_side_panel(&self.state.session, action_id)
+        {
+            self.open_edition_side_panel(window, cx);
+            return;
+        }
         let Some(mut descriptor) = self
             .state
             .edition_hooks
@@ -92,43 +153,134 @@ impl AppWorkspaceView {
         } else {
             self.close_backstage(window, cx);
         }
+        let is_modeless = self
+            .state
+            .edition_hooks
+            .action_uses_modeless_window(&self.state.session, action_id);
+        let slot = if is_modeless {
+            crate::ui::dialogs::EditionActionSlot::Modeless
+        } else {
+            crate::ui::dialogs::EditionActionSlot::Modal
+        };
         self.state
             .edition_hooks
             .prepare_ui_action(&self.state.session, &mut descriptor);
-        self.dialog_host.edition_action.open(descriptor);
+        self.dialog_host
+            .edition_action_state_mut(slot)
+            .open(descriptor);
         if self
             .state
             .edition_hooks
             .auto_run_ui_action(&self.state.session, action_id)
         {
-            let mut dialog_state = self.dialog_host.edition_action.clone();
+            let mut dialog_state = self.dialog_host.edition_action_state(slot).clone();
             let _ = crate::ui::dialogs::edition_action_dialog::execute_edition_action_state(
                 &mut self.state,
                 &mut dialog_state,
             );
-            self.dialog_host.edition_action = dialog_state;
+            *self.dialog_host.edition_action_state_mut(slot) = dialog_state;
         }
-        self.open_dialog_for_kind(ActiveDialog::EditionAction, window, cx);
+        if is_modeless {
+            self.mount_modeless_edition_dialog(window, cx);
+        } else {
+            self.open_dialog_for_kind(ActiveDialog::EditionAction, window, cx);
+        }
     }
 
-    /// Executes a row-level action button on an [`ActiveDialog::EditionAction`] result item.
-    pub(crate) fn execute_edition_result_action(
+    /// Routes a generic [`crate::launcher::EditionHostTarget`] onto the workspace window for `slot`.
+    pub(crate) fn apply_edition_host_target_for_slot(
         &mut self,
+        slot: crate::ui::dialogs::EditionActionSlot,
+        target: crate::launcher::EditionHostTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::launcher::{EditionHostDialog, EditionHostPanel, EditionHostTarget};
+        let on_other_window = self
+            .dialog_host
+            .workspace_window_handle
+            .is_some_and(|h| h != window.window_handle());
+        match target {
+            EditionHostTarget::Panel(panel) => {
+                let active_panel = match panel {
+                    EditionHostPanel::Comments => ActivePanel::Comments,
+                    EditionHostPanel::Styles => ActivePanel::Styles,
+                    EditionHostPanel::StyleInspector => ActivePanel::StyleInspector,
+                    EditionHostPanel::ImageSettings => ActivePanel::ImageSettings,
+                    EditionHostPanel::TableSettings => ActivePanel::TableSettings,
+                    EditionHostPanel::Reviewing => ActivePanel::Reviewing,
+                    EditionHostPanel::Navigation => ActivePanel::Navigation,
+                };
+                if on_other_window {
+                    crate::ui::dialogs::run_on_workspace_window(self, cx, move |ws, ws_win, ws_cx| {
+                        ws.open_workspace_panel_preserving_slot(active_panel);
+                        ws_win.refresh();
+                        ws_cx.notify();
+                    });
+                } else {
+                    self.open_workspace_panel_preserving_slot(active_panel);
+                    window.refresh();
+                }
+            }
+            EditionHostTarget::Dialog(dlg) => {
+                let active_dialog = match dlg {
+                    EditionHostDialog::PageSetup => ActiveDialog::PageSetup,
+                    EditionHostDialog::PrivacyInspector => ActiveDialog::PrivacyInspector,
+                    EditionHostDialog::DocumentProperties => ActiveDialog::DocumentProperties,
+                    EditionHostDialog::Language => ActiveDialog::Language,
+                    EditionHostDialog::ManageSources => ActiveDialog::ManageSources,
+                    EditionHostDialog::ImageProperties => ActiveDialog::ImageProperties,
+                    EditionHostDialog::ShapeProperties => ActiveDialog::ShapeProperties,
+                    EditionHostDialog::ContentControl => ActiveDialog::ContentControl,
+                    EditionHostDialog::Bookmark => ActiveDialog::Bookmark,
+                    EditionHostDialog::CrossReference => ActiveDialog::CrossReference,
+                    EditionHostDialog::Hyperlink => ActiveDialog::Hyperlink,
+                    EditionHostDialog::ManageStyles => ActiveDialog::ManageStyles,
+                    EditionHostDialog::Paragraph => ActiveDialog::Paragraph,
+                    EditionHostDialog::TableProperties => ActiveDialog::TableProperties,
+                };
+                let from_modeless = slot == crate::ui::dialogs::EditionActionSlot::Modeless;
+                if on_other_window {
+                    crate::ui::dialogs::run_on_workspace_window(self, cx, move |ws, ws_win, ws_cx| {
+                        if from_modeless {
+                            ws.open_dialog_from_modeless_edition(active_dialog, ws_win, ws_cx);
+                        } else {
+                            ws.open_dialog_for_kind(active_dialog, ws_win, ws_cx);
+                        }
+                    });
+                } else if from_modeless {
+                    self.open_dialog_from_modeless_edition(active_dialog, window, cx);
+                } else {
+                    self.open_dialog_for_kind(active_dialog, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Executes a row-level action button on an edition action result item inside `slot`.
+    pub(crate) fn execute_edition_result_action_for_slot(
+        &mut self,
+        slot: crate::ui::dialogs::EditionActionSlot,
         item_id: &str,
         action: &crate::launcher::EditionResultAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut dialog_state = self.dialog_host.edition_action.clone();
+        let mut dialog_state = self.dialog_host.edition_action_state(slot).clone();
         let res = crate::ui::dialogs::edition_action_dialog::execute_edition_result_action_state(
             &mut self.state,
             &mut dialog_state,
             item_id,
             &action.values,
         );
-        self.dialog_host.edition_action = dialog_state;
-        if let Ok(outcome) = res {
+        *self.dialog_host.edition_action_state_mut(slot) = dialog_state;
+        if let Ok(result) = res {
             self.state.sync_chrome_from_session();
+            self.set_inspector_highlights(result.highlights);
+            let on_other_window = self
+                .dialog_host
+                .workspace_window_handle
+                .is_some_and(|h| h != window.window_handle());
             if let Some(page) = action.jump_to_page {
                 crate::ui::dialogs::edition_action_dialog::jump_to_result_page_in_workspace(
                     self, page, window, cx,
@@ -137,37 +289,126 @@ impl AppWorkspaceView {
                 crate::ui::dialogs::edition_action_dialog::reveal_result_selection_in_workspace(
                     self, window, cx,
                 );
-            } else if outcome.updated_docx_bytes.is_none() {
+            } else if result.outcome.updated_docx_bytes.is_none() {
                 self.invalidate_document_caches();
-                if let Some(ws_handle) = self.dialog_host.workspace_window_handle
-                    && ws_handle != window.window_handle()
-                {
+                if on_other_window {
                     crate::ui::dialogs::run_on_workspace_window(self, cx, |_, ws_win, ws_cx| {
                         ws_win.refresh();
                         ws_cx.notify();
                     });
                 }
+            } else if on_other_window {
+                crate::ui::dialogs::run_on_workspace_window(self, cx, |_, ws_win, ws_cx| {
+                    ws_win.refresh();
+                    ws_cx.notify();
+                });
+            }
+            if let Some(target) = result.open_host_target {
+                self.apply_edition_host_target_for_slot(slot, target, window, cx);
             }
         }
         cx.notify();
     }
 
-    /// Executes the active [`ActiveDialog::EditionAction`] form against [`EditionHooks`].
+    /// Executes an inline field action button inside an open side-panel prompt without closing it.
+    pub(crate) fn execute_edition_field_action(
+        &mut self,
+        callback_cmd_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((panel_id, _)) = self.pending_edition_panel_callback.clone() else {
+            return;
+        };
+        let values = self.dialog_host.edition_action.values.clone();
+        let outcome = {
+            let ctx = crate::launcher::EditionActionContext {
+                session: &mut self.state.session,
+                profile: &self.state.profile,
+                values: &values,
+            };
+            self.state
+                .edition_hooks
+                .execute_side_panel_command(&panel_id, callback_cmd_id, ctx)
+        };
+        match outcome {
+            Ok(out) => {
+                self.dialog_host.edition_action.validation_error = None;
+                self.dialog_host.edition_action.result_message =
+                    out.status_message.or_else(|| Some("OK".to_owned()));
+            }
+            Err(err) => {
+                self.dialog_host.edition_action.result_message = None;
+                self.dialog_host.edition_action.validation_error = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Executes the active modal [`ActiveDialog::EditionAction`] form against [`EditionHooks`].
     pub(crate) fn execute_active_edition_action(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut dialog_state = self.dialog_host.edition_action.clone();
+        self.execute_edition_action_for_slot(
+            crate::ui::dialogs::EditionActionSlot::Modal,
+            window,
+            cx,
+        );
+    }
+
+    /// Executes the edition action form hosted in `slot` against [`EditionHooks`].
+    pub(crate) fn execute_edition_action_for_slot(
+        &mut self,
+        slot: crate::ui::dialogs::EditionActionSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if slot == crate::ui::dialogs::EditionActionSlot::Modal
+            && let Some((panel_id, callback_cmd_id)) = self.pending_edition_panel_callback.clone()
+        {
+            let values = self.dialog_host.edition_action.values.clone();
+            let outcome = {
+                let ctx = crate::launcher::EditionActionContext {
+                    session: &mut self.state.session,
+                    profile: &self.state.profile,
+                    values: &values,
+                };
+                self.state
+                    .edition_hooks
+                    .execute_side_panel_command(&panel_id, &callback_cmd_id, ctx)
+            };
+            match outcome {
+                Ok(out) => {
+                    self.pending_edition_panel_callback = None;
+                    self.state.chrome.active_dialog = ActiveDialog::None;
+                    if let Some(msg) = out.status_message {
+                        self.state.chrome.last_status_banner = Some(msg);
+                    }
+                    if let Some(effect) = out.effect {
+                        self.apply_edition_side_panel_effect(&panel_id, effect, window, cx);
+                    }
+                    self.state.sync_chrome_from_session();
+                    self.canvas_view
+                        .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
+                }
+                Err(err) => {
+                    self.dialog_host.edition_action.validation_error = Some(err);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        let mut dialog_state = self.dialog_host.edition_action_state(slot).clone();
         let res = crate::ui::dialogs::edition_action_dialog::execute_edition_action_state(
             &mut self.state,
             &mut dialog_state,
         );
-        self.dialog_host.edition_action = dialog_state;
+        *self.dialog_host.edition_action_state_mut(slot) = dialog_state;
         if res.is_ok()
             && let Some(action_id) = self
                 .dialog_host
-                .edition_action
+                .edition_action_state(slot)
                 .action
                 .as_ref()
                 .map(|a| a.id.clone())
@@ -182,7 +423,7 @@ impl AppWorkspaceView {
                 .edition_hooks
                 .prepare_ui_action(&self.state.session, &mut refreshed);
             self.dialog_host
-                .edition_action
+                .edition_action_state_mut(slot)
                 .refresh_descriptor(refreshed);
         }
         if res.is_ok() && self.state.chrome.document_library.visible {
@@ -194,9 +435,20 @@ impl AppWorkspaceView {
                 .document_library
                 .prune_selection_to_visible(&model.visible_paths_order);
         }
-        if let Ok(outcome) = res
-            && let Some(bytes) = outcome.updated_docx_bytes
-        {
+        if let Ok(outcome) = res {
+            if let Some(ws_path) = outcome.spawn_workspace_path.as_ref() {
+                let mut spec = crate::native_io::sdi_spec_from_state(&self.state);
+                spec.workspace = Some(ws_path.clone());
+                spec.open_path = None;
+                spec.open_as_copy = None;
+                spec.new_from_template = None;
+                spec.edit_template = false;
+                if let Err(err) = crate::native_io::spawn_sdi_window(&spec) {
+                    self.state.chrome.last_status_banner =
+                        Some(format!("Unable to open workspace window: {err}"));
+                }
+            }
+            if let Some(bytes) = outcome.updated_docx_bytes {
             match OoxmlPackage::from_bytes(&bytes, &rocx_contracts::ResourceLimits::DEFAULT) {
                 Ok((pkg, _warnings)) => {
                     let source_path = self.state.session.lifecycle().source_path.clone();
@@ -231,16 +483,21 @@ impl AppWorkspaceView {
                                 .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
                         }
                         Err(err) => {
-                            self.dialog_host.edition_action.validation_error = Some(format!(
+                            self.dialog_host
+                                .edition_action_state_mut(slot)
+                                .validation_error = Some(format!(
                                 "Updated document applied, but session reload failed: {err}"
                             ));
                         }
                     }
                 }
                 Err(err) => {
-                    self.dialog_host.edition_action.validation_error =
+                    self.dialog_host
+                        .edition_action_state_mut(slot)
+                        .validation_error =
                         Some(format!("Updated document bytes invalid: {err}"));
                 }
+            }
             }
         }
         cx.notify();
@@ -781,7 +1038,7 @@ impl AppWorkspaceView {
         }
         let sandbox = self.state.session.sandbox().clone();
         let fonts = self.state.session.fonts_arc().clone();
-        let cache_dir = self.state.profile.recent_thumbnails_dir();
+        let cache_dir = self.state.effective_library_thumbnails_dir();
         let path = path.to_owned();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {

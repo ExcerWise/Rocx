@@ -69,6 +69,7 @@ fn embedded_object_suppresses_transform_handles_on_frame() {
         comment_icons: Vec::new(),
         header_footer_overlays: Vec::new(),
         textbox_badges: Vec::new(),
+        inspector_highlights: Vec::new(),
         tokens: crate::ui::theme::DocumentSurfaceTokens::for_surface(false, false),
         os_scale: 1.0,
     };

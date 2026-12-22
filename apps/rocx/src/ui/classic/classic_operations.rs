@@ -221,6 +221,9 @@ pub(crate) fn count_classic_menu_entries(
         }
     }
 
+    if menu_def.id == "file" && !data.edition_file_actions.is_empty() {
+        item_count += data.edition_file_actions.len();
+    }
     if menu_def.id == "tools" && !data.edition_tools.is_empty() {
         item_count += data.edition_tools.len();
         separator_count += 1;
@@ -335,6 +338,18 @@ pub(super) fn append_projected_menu_items(
                     );
                 }
                 if menu_id == "file" && slot.descriptor.id == "file.properties" {
+                    for (label, dispatch) in &data.edition_file_actions {
+                        let dispatch = Rc::clone(dispatch);
+                        menu = menu.item(
+                            classic_leaf_popup_menu_item(
+                                label.clone(),
+                                None,
+                                data.scrollbar_gutter_px,
+                            )
+                            .icon(lucide_15_icon(IconName::FilePlus))
+                            .on_click(move |_, win, app| dispatch(win, app)),
+                        );
+                    }
                     menu = append_file_recent_submenu(menu, data, window, cx);
                 }
             }

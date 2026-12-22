@@ -667,6 +667,40 @@ pub(in super::super) fn build_document_properties_dialog(
             ))
             .into_any_element(),
     );
+    if !st.edition_extra_fields.is_empty() {
+        scroll_items.push(section_heading("Smart Assembly", cx));
+        for (idx, field) in st.edition_extra_fields.iter().enumerate() {
+            let key = match idx {
+                0 => "docprops.edition.0",
+                1 => "docprops.edition.1",
+                2 => "docprops.edition.2",
+                _ => continue,
+            };
+            scroll_items.push(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_height(gpui_kit::relative(1.4))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(field.label.clone()),
+                    )
+                    .child(input_control_full_width_disabled(host, key, st.is_read_only))
+                    .when(!field.hint.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(field.hint.clone()),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+    }
     build_document_properties_custom_section(&mut scroll_items, st, host, weak.clone(), cat, cx);
     scroll_items.push(render_docprops_timestamps_and_stats(st, cat, cx));
 
@@ -700,6 +734,44 @@ pub(in super::super) fn build_document_properties_dialog(
             move |window, app| {
                 let _ = w_ok.update(app, |view, cx| {
                     let c = catalog(view.state.session.locale());
+                    for field in &view.dialog_host.document_properties.edition_extra_fields {
+                        if let Err(err) = view
+                            .state
+                            .edition_hooks
+                            .validate_document_property_extra(&field.key, &field.value)
+                        {
+                            view.dialog_host.document_properties.validation_error = Some(err);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    if view
+                        .dialog_host
+                        .document_properties
+                        .external_target_path
+                        .is_some()
+                    {
+                        let hooks = std::sync::Arc::clone(&view.state.edition_hooks);
+                        match view.dialog_host.document_properties.save_external_docx(
+                            &view.state.session,
+                            hooks.as_ref(),
+                            c,
+                        ) {
+                            Ok(()) => {
+                                view.state.chrome.last_status_banner =
+                                    Some("Linked document properties saved.".to_owned());
+                                close_active_modal(view, window, cx);
+                            }
+                            Err(err) => {
+                                view.dialog_host.document_properties.validation_error = Some(err);
+                                cx.notify();
+                            }
+                        }
+                        return;
+                    }
+                    view.dialog_host
+                        .document_properties
+                        .sync_edition_extra_into_custom_props();
                     match view.dialog_host.document_properties.to_command(c) {
                         Ok(cmd) => apply_and_close_dialog(view, &[cmd], window, cx),
                         Err(err) => {

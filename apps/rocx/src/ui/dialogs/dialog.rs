@@ -248,6 +248,8 @@ pub(super) fn read_window_placement(win: &Window, cx: &App) -> Option<DialogWind
     })
 }
 
+pub(super) const MODELESS_EDITION_PERSISTENCE_KEY: &str = "edition_action_modeless";
+
 pub(super) fn capture_dialog_placement_from_window(
     ws: &mut AppWorkspaceView,
     dialog: &ActiveDialog,
@@ -262,6 +264,19 @@ pub(super) fn capture_dialog_placement_from_window(
             .settings
             .dialog_positions
             .insert(dialog_persistence_key(dialog).to_owned(), placed);
+    }
+}
+
+pub(super) fn capture_modeless_edition_placement_from_window(
+    ws: &mut AppWorkspaceView,
+    win: &Window,
+    cx: &App,
+) {
+    if let Some(placed) = read_window_placement(win, cx) {
+        ws.state
+            .settings
+            .dialog_positions
+            .insert(MODELESS_EDITION_PERSISTENCE_KEY.to_owned(), placed);
     }
 }
 
@@ -298,6 +313,102 @@ pub(crate) fn persist_and_close_dialog_window(
         }
     }
     ws.dialog_host.mounted_dialog = ActiveDialog::None;
+}
+
+pub(super) fn persist_and_close_modeless_edition_window(
+    ws: &mut AppWorkspaceView,
+    current_window: &mut Window,
+    cx: &mut App,
+) {
+    ws.dialog_host.cancel_pending_modeless_edition_mount();
+    ws.dialog_host.clear_restore_modeless_edition_on_modal_close();
+    if let Some(handle) = ws.dialog_host.modeless_edition_window_handle.take() {
+        if handle == current_window.window_handle() {
+            capture_modeless_edition_placement_from_window(ws, current_window, cx);
+            let _ = ws.state.sync_and_persist_settings();
+            current_window.remove_window();
+        } else {
+            let captured = handle
+                .update(cx, |_, win, app| {
+                    let placed = read_window_placement(win, app);
+                    win.remove_window();
+                    placed
+                })
+                .ok()
+                .flatten();
+            if let Some(placed) = captured {
+                ws.state
+                    .settings
+                    .dialog_positions
+                    .insert(MODELESS_EDITION_PERSISTENCE_KEY.to_owned(), placed);
+            }
+            let _ = ws.state.sync_and_persist_settings();
+        }
+    }
+}
+
+pub(crate) fn persist_and_close_all_dialog_windows(
+    ws: &mut AppWorkspaceView,
+    current_window: &mut Window,
+    cx: &mut App,
+) {
+    persist_and_close_dialog_window(ws, current_window, cx);
+    persist_and_close_modeless_edition_window(ws, current_window, cx);
+}
+
+pub(super) fn close_modeless_edition_dialog(
+    ws: &mut AppWorkspaceView,
+    current_window: &mut Window,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    persist_and_close_modeless_edition_window(ws, current_window, cx);
+    if ws.dialog_host.dialog_window_handle.is_none() {
+        focus_workspace_canvas_deferred(ws, current_window, cx);
+    }
+    cx.notify();
+}
+
+pub(super) fn focus_after_modal_dialog_close(
+    ws: &mut AppWorkspaceView,
+    current_window: &mut Window,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    if ws.state.chrome.active_dialog != ActiveDialog::None {
+        return;
+    }
+    if ws.dialog_host.take_restore_modeless_edition_on_modal_close()
+        && let Some(inspector_handle) = ws.dialog_host.modeless_edition_window_handle
+        && inspector_handle != current_window.window_handle()
+    {
+        ws.keytips.reset();
+        ws.classic_menu.clear_popup();
+        let ws_handle = ws.dialog_host.workspace_window_handle;
+        let weak = cx.entity().downgrade();
+        cx.defer(move |app| {
+            let _ = weak.update(app, |view, view_cx| {
+                #[cfg(target_os = "windows")]
+                view.alt_tracker.ignore_synthetic_alt();
+                view.keytips.reset();
+                view.classic_menu.clear_popup();
+                view_cx.notify();
+            });
+            if inspector_handle
+                .update(app, |_, win, _| win.activate_window())
+                .is_err()
+            {
+                let _ = weak.update(app, |view, _| {
+                    if view.dialog_host.modeless_edition_window_handle == Some(inspector_handle) {
+                        view.dialog_host.modeless_edition_window_handle = None;
+                    }
+                });
+                if let Some(ws_handle) = ws_handle {
+                    let _ = ws_handle.update(app, |_, win, _| win.activate_window());
+                }
+            }
+        });
+        return;
+    }
+    focus_workspace_canvas_deferred(ws, current_window, cx);
 }
 
 pub(in super::super) fn run_on_workspace_window<F>(
@@ -484,6 +595,77 @@ pub(super) fn open_deferred_dialog_window(
             workspace_entity.update(app, |ws, ws_cx| {
                 if ws.dialog_host.fail_dialog_mount(dialog, mount_gen) {
                     ws.state.chrome.active_dialog = ActiveDialog::None;
+                    ws.state.chrome.last_status_banner = Some(err.to_string());
+                }
+                ws_cx.notify();
+            });
+        }
+    }
+}
+
+pub(super) fn open_deferred_modeless_edition_window(
+    weak: WeakEntity<AppWorkspaceView>,
+    mount_gen: u64,
+    options: WindowOptions,
+    app: &mut App,
+) {
+    let Some(workspace_entity) = weak.upgrade() else {
+        return;
+    };
+    let is_current = workspace_entity
+        .read(app)
+        .dialog_host
+        .is_pending_modeless_edition_mount_current(mount_gen);
+    if !is_current {
+        return;
+    }
+
+    let ws_for_window = workspace_entity.clone();
+    let weak_for_window = weak.clone();
+    let opened = gpui_kit::open_window(options, app, move |dialog_window, cx| {
+        let w_close = weak_for_window.clone();
+        dialog_window.on_window_should_close(cx, move |win, app| {
+            let _ = w_close.update(app, |ws, ws_cx| {
+                capture_modeless_edition_placement_from_window(ws, win, ws_cx);
+                let _ = ws.state.sync_and_persist_settings();
+                if ws.dialog_host.modeless_edition_window_handle == Some(win.window_handle()) {
+                    ws.dialog_host.modeless_edition_window_handle = None;
+                }
+                ws.dialog_host.cancel_pending_modeless_edition_mount();
+                ws.dialog_host.clear_restore_modeless_edition_on_modal_close();
+                if ws.dialog_host.dialog_window_handle.is_none() {
+                    focus_workspace_canvas_deferred(ws, win, ws_cx);
+                }
+                ws_cx.notify();
+            });
+            true
+        });
+
+        let dialog_view = cx.new(|cx| DialogWindowView::new_modeless_edition(ws_for_window, cx));
+        let dialog_focus = dialog_view.read(cx).focus_handle(cx);
+        dialog_window.defer(cx, move |win, app| {
+            win.focus(&dialog_focus, app);
+        });
+
+        dialog_view
+    });
+
+    match opened {
+        Ok((handle, _)) => {
+            let kept = workspace_entity.update(app, |ws, ws_cx| {
+                let kept = ws
+                    .dialog_host
+                    .finish_modeless_edition_mount(mount_gen, handle);
+                ws_cx.notify();
+                kept
+            });
+            if !kept {
+                let _ = handle.update(app, |_, win, _| win.remove_window());
+            }
+        }
+        Err(err) => {
+            workspace_entity.update(app, |ws, ws_cx| {
+                if ws.dialog_host.fail_modeless_edition_mount(mount_gen) {
                     ws.state.chrome.last_status_banner = Some(err.to_string());
                 }
                 ws_cx.notify();

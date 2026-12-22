@@ -23,6 +23,7 @@ pub mod splash;
 pub mod start_screen;
 pub mod status_bar;
 pub mod table_handles;
+pub mod edition_side_pane;
 pub mod table_pane;
 pub mod template_previews;
 pub mod theme;
@@ -391,6 +392,7 @@ struct CanvasPipelineKey {
     split_view_active: bool,
     split_view_mode: SplitViewMode,
     split_ratio_bits: u32,
+    inspector_highlights_gen: u64,
 }
 
 type InspectorCacheKey = (
@@ -509,6 +511,8 @@ pub struct AppWorkspaceView {
     startup_update_check_started: bool,
     control_poller_started: bool,
     async_file_dialog_active: bool,
+    pending_edition_panel_callback: Option<(String, String)>,
+    pending_docprops_external_path: Option<std::path::PathBuf>,
     zoom_slider: Entity<SliderState>,
     font_size_input: Option<Entity<InputState>>,
     mini_font_size_input: Option<Entity<InputState>>,
@@ -546,6 +550,10 @@ pub struct AppWorkspaceView {
     filtered_recent_files: Vec<PathBuf>,
     last_canvas_pipeline_key: Option<CanvasPipelineKey>,
     last_workspace_props: Option<DocumentWorkspaceProps>,
+    inspector_highlights: Vec<crate::launcher::EditionHighlightRange>,
+    inspector_highlights_revision: Option<RevisionId>,
+    inspector_highlights_doc_id: Option<DocumentId>,
+    inspector_highlights_generation: u64,
     style_catalog_key: Option<(DocumentId, RevisionId)>,
     style_catalog: Vec<StyleQuickPick>,
     nav_outline_key: Option<(DocumentId, RevisionId)>,
@@ -681,6 +689,7 @@ struct SharedPaneFrameInputs<'a> {
     suppressed_crop_rect: Option<(usize, kurbo::Rect)>,
     suppress_table_handles: bool,
     suppress_textbox_badges: bool,
+    inspector_highlights: Vec<canvas::CanvasInspectorHighlight>,
     tokens: DocumentSurfaceTokens,
     os_scale: f32,
 }

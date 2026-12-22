@@ -193,6 +193,9 @@ pub struct PrivacyScrubOptions {
     pub strip_printer_and_author_settings: bool,
     /// Losslessly strip EXIF/XMP/IPTC/tEXt/eXIf/tIME metadata from embedded JPEG/PNG images.
     pub strip_image_metadata: bool,
+    /// Preserve accessibility-required Dublin Core properties (`dc:title` and `dc:language`)
+    /// when `strip_core_properties` is enabled.
+    pub preserve_accessibility_properties: bool,
 }
 
 impl PrivacyScrubOptions {
@@ -208,6 +211,7 @@ impl PrivacyScrubOptions {
             strip_rsids: true,
             strip_printer_and_author_settings: true,
             strip_image_metadata: true,
+            preserve_accessibility_properties: false,
         }
     }
 }

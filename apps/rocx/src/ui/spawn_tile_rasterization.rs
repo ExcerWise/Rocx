@@ -149,6 +149,7 @@ impl AppWorkspaceView {
             comment_icons: shared.comment_icons.clone(),
             header_footer_overlays,
             textbox_badges,
+            inspector_highlights: shared.inspector_highlights.clone(),
             tokens: shared.tokens,
             os_scale: shared.os_scale,
         }

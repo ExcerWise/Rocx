@@ -59,7 +59,8 @@ pub use media_ole::{
     validate_ole_filename_and_bytes,
 };
 pub use privacy::{
-    apply_scrub_privacy_metadata, audit_privacy_metadata, scrub_image_metadata_bytes,
+    apply_scrub_privacy_metadata, audit_privacy_metadata, core_part_has_privacy_metadata,
+    scrub_image_metadata_bytes,
 };
 pub use sdt::{
     ContentControlKind, ContentControlListItem, ContentControlLock, ContentControlSummary,

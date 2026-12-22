@@ -732,6 +732,23 @@ impl AppWorkspaceView {
             },
             callbacks,
         );
+        if menu.id == "file" {
+            for action in self
+                .state
+                .edition_hooks
+                .file_menu_actions(&self.state.session)
+            {
+                let weak = cx.weak_entity();
+                build_data.edition_file_actions.push((
+                    action.label,
+                    Rc::new(move |window, app| {
+                        let _ = weak.update(app, |view, cx| {
+                            view.open_edition_action(&action.id, window, cx);
+                        });
+                    }),
+                ));
+            }
+        }
         if menu.id == "tools" {
             for action in self
                 .state

@@ -135,6 +135,7 @@ impl Render for DocumentCanvasView {
         let table_overlays = self.render_table_handle_overlays(&frame, cx);
         let hf_pill_overlays = self.render_header_footer_pill_overlays(&frame, cx);
         let textbox_badge_overlays = self.render_textbox_badge_overlays(&frame);
+        let inspector_highlight_overlays = self.render_inspector_highlight_overlays(&frame, cx);
         let form_picker_overlay = self.render_inline_form_picker_overlay(&frame, cx);
         let elem = DocumentCanvasElement {
             frame,
@@ -204,6 +205,7 @@ impl Render for DocumentCanvasView {
             .children(table_overlays)
             .children(hf_pill_overlays)
             .children(textbox_badge_overlays)
+            .children(inspector_highlight_overlays)
             .children(form_picker_overlay)
             .into_any_element()
     }
