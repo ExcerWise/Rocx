@@ -602,9 +602,15 @@ struct FieldScanEnv<'a> {
     cited_tags: &'a [String],
 }
 
+fn is_wml_dirty(el: &OoxmlElement) -> bool {
+    el.wml_attr("dirty")
+        .is_some_and(|v| matches!(v, "1" | "true" | "on"))
+}
+
 #[derive(Default)]
 struct ParaFieldScanner {
     active_begin: Option<NodeId>,
+    active_dirty: bool,
     instr_buf: String,
     cached_buf: String,
     in_instr: bool,
@@ -647,9 +653,10 @@ impl ParaFieldScanner {
             return;
         };
         let current = project_final_paragraph_text_nodes(&el.children);
+        let dirty = is_wml_dirty(el);
         if is_field_updatable(env.target.pkg, env.target.part_id, env.target.index, el.id)
             && let Some(next_val) = resolve_special_or_settled_field(el.id, instr, env)
-            && next_val != current
+            && (next_val != current || dirty)
         {
             ops.push(TreeDocOp::SetFieldResult {
                 field_start_id: el.id,
@@ -669,6 +676,7 @@ impl ParaFieldScanner {
                 self.depth += 1;
                 if self.depth == 1 {
                     self.active_begin = Some(el.id);
+                    self.active_dirty = is_wml_dirty(el);
                     self.instr_buf.clear();
                     self.cached_buf.clear();
                     self.in_instr = true;
@@ -682,22 +690,25 @@ impl ParaFieldScanner {
             Some("end") => {
                 if self.depth == 1
                     && let Some(begin_id) = self.active_begin.take()
-                    && is_field_updatable(
+                {
+                    let dirty = std::mem::take(&mut self.active_dirty);
+                    if is_field_updatable(
                         env.target.pkg,
                         env.target.part_id,
                         env.target.index,
                         begin_id,
-                    )
-                    && let Some(next_val) =
+                    ) && let Some(next_val) =
                         resolve_special_or_settled_field(begin_id, &self.instr_buf, env)
-                    && next_val != self.cached_buf
-                {
-                    ops.push(TreeDocOp::SetFieldResult {
-                        field_start_id: begin_id,
-                        result: next_val,
-                    });
+                        && (next_val != self.cached_buf || dirty)
+                    {
+                        ops.push(TreeDocOp::SetFieldResult {
+                            field_start_id: begin_id,
+                            result: next_val,
+                        });
+                    }
                 }
                 if self.depth <= 1 {
+                    self.active_dirty = false;
                     self.in_instr = false;
                     self.in_result = false;
                 }

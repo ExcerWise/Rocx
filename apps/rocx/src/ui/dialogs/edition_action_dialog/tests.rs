@@ -435,6 +435,8 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
                     spawn_workspace_path: None,
                 },
                 items,
+                highlights: Vec::new(),
+                open_host_target: None,
             })
         }
     }
@@ -468,7 +470,7 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
     let out = dialog
         .execute_result_action("0-2", &overrides, &RichHooks { fail_row: false }, &mut session, &profile)
         .unwrap();
-    assert_eq!(out.status_message, "ok:jump");
+    assert_eq!(out.outcome.status_message, "ok:jump");
     assert_eq!(dialog.selected_result_id.as_deref(), Some("0-2"));
     assert!(!dialog.values.contains_key("op"));
 
@@ -626,4 +628,97 @@ fn radio_field_controls_visibility_validation_and_keeps_text_slots_stable() {
     dialog.set_value("odbc_conn", "DSN=quotes".to_owned());
     dialog.set_value("odbc_query", "SELECT a FROM t".to_owned());
     assert!(dialog.validate().is_ok());
+}
+
+#[test]
+fn highlight_range_roundtrips_millipoints_and_propagates_through_result_action() {
+    use crate::launcher::{
+        EditionActionResult, EditionHighlightRange, EditionHostDialog, EditionHostTarget,
+    };
+
+    let milli = EditionHighlightRange::rect_to_milli_pt([12.3456, 72.0, 200.5, 100.25]);
+    assert_eq!(milli, [12_346, 72_000, 200_500, 100_250]);
+    let hl = EditionHighlightRange {
+        page_index: Some(0),
+        rect_milli_pt: Some(milli),
+        tone: "warning".to_owned(),
+        tooltip: "Check margins".to_owned(),
+        primary: true,
+        ..EditionHighlightRange::default()
+    };
+    assert_eq!(hl.rect_pt(), Some([12.346, 72.0, 200.5, 100.25]));
+
+    let nan_milli = EditionHighlightRange::rect_to_milli_pt([f64::NAN, f64::INFINITY, -1.0, 2.0]);
+    assert_eq!(nan_milli, [0, 0, -1_000, 2_000]);
+
+    struct HighlightHooks;
+    impl EditionHooks for HighlightHooks {
+        fn ui_actions(
+            &self,
+            _: &EditorSession,
+            _: &ProfilePaths,
+        ) -> Vec<EditionActionDescriptor> {
+            vec![sample_descriptor()]
+        }
+
+        fn execute_ui_action_result(
+            &self,
+            _: &str,
+            _: EditionActionContext<'_>,
+        ) -> Result<EditionActionResult, String> {
+            Ok(EditionActionResult {
+                outcome: EditionActionOutcome {
+                    status_message: "jumped".to_owned(),
+                    ..Default::default()
+                },
+                items: Vec::new(),
+                highlights: vec![EditionHighlightRange {
+                    page_index: Some(0),
+                    rect_milli_pt: Some(EditionHighlightRange::rect_to_milli_pt([
+                        10.0, 20.0, 100.0, 40.0,
+                    ])),
+                    tone: "warning".to_owned(),
+                    tooltip: "Highlight tip".to_owned(),
+                    primary: true,
+                    ..EditionHighlightRange::default()
+                }],
+                open_host_target: Some(EditionHostTarget::Dialog(EditionHostDialog::PageSetup)),
+            })
+        }
+    }
+
+    let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    let profile = ProfilePaths::from_root(std::env::temp_dir().join("rocx-ea-hl"));
+    let mut dialog = EditionActionDialogState::default();
+    dialog.open(sample_descriptor());
+    let res = dialog
+        .execute_result_action("item-1", &BTreeMap::new(), &HighlightHooks, &mut session, &profile)
+        .expect("result action ok");
+    assert_eq!(res.highlights.len(), 1);
+    assert_eq!(
+        res.open_host_target,
+        Some(EditionHostTarget::Dialog(EditionHostDialog::PageSetup))
+    );
+
+    let layout = session.ensure_layout().expect("layout").clone();
+    let resolved = crate::ui::ruler::resolve_inspector_highlights(&layout, &res.highlights);
+    assert_eq!(resolved.len(), 1);
+    assert!(resolved[0].primary);
+    assert_eq!(resolved[0].tooltip, "Highlight tip");
+
+    let empty_para_hl = EditionHighlightRange {
+        part_id: Some(session.package().main_part_id().as_str().to_owned()),
+        paragraph_id: Some(session.selection().focus().paragraph_id.0),
+        start_utf16: 0,
+        end_utf16: 0,
+        tone: "error".to_owned(),
+        tooltip: "Empty heading".to_owned(),
+        primary: true,
+        ..EditionHighlightRange::default()
+    };
+    let resolved_para =
+        crate::ui::ruler::resolve_inspector_highlights(&layout, &[empty_para_hl]);
+    assert_eq!(resolved_para.len(), 1);
+    assert!(resolved_para[0].rects_pt[0].width() >= 28.0);
+    assert!(resolved_para[0].rects_pt[0].height() >= 14.0);
 }

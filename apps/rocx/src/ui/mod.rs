@@ -391,6 +391,7 @@ struct CanvasPipelineKey {
     split_view_active: bool,
     split_view_mode: SplitViewMode,
     split_ratio_bits: u32,
+    inspector_highlights_gen: u64,
 }
 
 type InspectorCacheKey = (
@@ -548,6 +549,10 @@ pub struct AppWorkspaceView {
     filtered_recent_files: Vec<PathBuf>,
     last_canvas_pipeline_key: Option<CanvasPipelineKey>,
     last_workspace_props: Option<DocumentWorkspaceProps>,
+    inspector_highlights: Vec<crate::launcher::EditionHighlightRange>,
+    inspector_highlights_revision: Option<RevisionId>,
+    inspector_highlights_doc_id: Option<DocumentId>,
+    inspector_highlights_generation: u64,
     style_catalog_key: Option<(DocumentId, RevisionId)>,
     style_catalog: Vec<StyleQuickPick>,
     nav_outline_key: Option<(DocumentId, RevisionId)>,
@@ -678,6 +683,7 @@ struct SharedPaneFrameInputs<'a> {
     suppressed_crop_rect: Option<(usize, kurbo::Rect)>,
     suppress_table_handles: bool,
     suppress_textbox_badges: bool,
+    inspector_highlights: Vec<canvas::CanvasInspectorHighlight>,
     tokens: DocumentSurfaceTokens,
     os_scale: f32,
 }

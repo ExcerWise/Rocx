@@ -459,6 +459,13 @@ impl AppWorkspaceView {
             self.invalidate_document_caches();
         }
         let revision = self.state.session.store().revision();
+        let current_doc_id = self.state.session.document_id().clone();
+        if !self.inspector_highlights.is_empty()
+            && (self.inspector_highlights_revision != Some(revision)
+                || self.inspector_highlights_doc_id.as_ref() != Some(&current_doc_id))
+        {
+            self.clear_inspector_highlights();
+        }
         let preview_gen = self.active_preview_generation();
         let split_view_active = split_mode.is_active();
         let scroll_off = self.scroll_handle.offset();
@@ -531,6 +538,7 @@ impl AppWorkspaceView {
             split_view_active,
             split_view_mode: split_mode,
             split_ratio_bits: split_ratio.to_bits(),
+            inspector_highlights_gen: self.inspector_highlights_generation,
         };
         if self.last_canvas_pipeline_key.as_ref() == Some(&pipeline_key)
             && let Some(cached_props) = self.last_workspace_props.clone()
@@ -822,6 +830,11 @@ impl AppWorkspaceView {
         let suppress_table_handles = preview_gen.is_some() || is_print_preview;
         let suppress_textbox_badges =
             preview_gen.is_some() || is_print_preview || is_canvas_read_only(&self.state.session);
+        let inspector_highlights = if preview_gen.is_some() || is_print_preview {
+            Vec::new()
+        } else {
+            resolve_inspector_highlights(&layout, &self.inspector_highlights)
+        };
         let shared = SharedPaneFrameInputs {
             layout: &layout,
             active_page_index,
@@ -839,6 +852,7 @@ impl AppWorkspaceView {
             suppressed_crop_rect,
             suppress_table_handles,
             suppress_textbox_badges,
+            inspector_highlights,
             tokens,
             os_scale,
         };
@@ -918,4 +932,189 @@ impl AppWorkspaceView {
             base_ruler.map_or(0, |r| r.page_index)
         }
     }
+
+    /// Replaces the transient canvas highlights and tooltips for the active document revision.
+    pub(crate) fn set_inspector_highlights(
+        &mut self,
+        highlights: Vec<crate::launcher::EditionHighlightRange>,
+    ) {
+        self.inspector_highlights = highlights;
+        self.inspector_highlights_doc_id = Some(self.state.session.document_id().clone());
+        self.inspector_highlights_revision = Some(self.state.session.store().revision());
+        self.inspector_highlights_generation =
+            self.inspector_highlights_generation.wrapping_add(1);
+        self.last_canvas_pipeline_key = None;
+    }
+
+    /// Clears any transient canvas highlights and invalidates the cached canvas frame.
+    pub(crate) fn clear_inspector_highlights(&mut self) {
+        if self.inspector_highlights.is_empty() {
+            return;
+        }
+        self.inspector_highlights.clear();
+        self.inspector_highlights_doc_id = None;
+        self.inspector_highlights_revision = None;
+        self.inspector_highlights_generation =
+            self.inspector_highlights_generation.wrapping_add(1);
+        self.last_canvas_pipeline_key = None;
+    }
+}
+
+fn find_paragraph_box_in_blocks(
+    blocks: &[rocx_layout::BlockBox],
+    part_id: &str,
+    paragraph_id: NodeId,
+) -> Option<kurbo::Rect> {
+    for block in blocks {
+        match block {
+            rocx_layout::BlockBox::Paragraph(p) => {
+                if p.part_id.as_str() == part_id && p.paragraph_id == paragraph_id {
+                    let r = p.content_rect;
+                    let w = r.width().max(28.0);
+                    let h = r.height().max(p.empty_line_height_pt.max(14.0));
+                    return Some(kurbo::Rect::new(r.x0, r.y0, r.x0 + w, r.y0 + h));
+                }
+            }
+            rocx_layout::BlockBox::Table(tbl) => {
+                for row in tbl.rows.iter() {
+                    for cell in row.cells.iter() {
+                        if let Some(found) =
+                            find_paragraph_box_in_blocks(&cell.blocks, part_id, paragraph_id)
+                        {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            rocx_layout::BlockBox::SubDocument(_) => {}
+        }
+    }
+    None
+}
+
+fn find_paragraph_rect_on_layout(
+    layout: &DocumentLayout,
+    part_id: &str,
+    paragraph_id: NodeId,
+) -> Option<(usize, kurbo::Rect)> {
+    for page in layout.pages.iter() {
+        for col in page.columns.iter() {
+            if let Some(rect) = find_paragraph_box_in_blocks(&col.blocks, part_id, paragraph_id) {
+                return Some((page.page_index, rect));
+            }
+        }
+        for hf in page.headers.iter().chain(page.footers.iter()) {
+            if let Some(rect) = find_paragraph_box_in_blocks(&hf.blocks, part_id, paragraph_id) {
+                return Some((page.page_index, rect));
+            }
+        }
+        if let Some(rect) = find_paragraph_box_in_blocks(&page.footnotes, part_id, paragraph_id) {
+            return Some((page.page_index, rect));
+        }
+        if let Some(rect) = find_paragraph_box_in_blocks(&page.endnotes, part_id, paragraph_id) {
+            return Some((page.page_index, rect));
+        }
+    }
+    None
+}
+
+fn push_grouped_selection_highlights(
+    rects: Vec<rocx_layout::SelectionRect>,
+    item: &crate::launcher::EditionHighlightRange,
+    out: &mut Vec<canvas::CanvasInspectorHighlight>,
+) {
+    let mut grouped: BTreeMap<usize, Vec<kurbo::Rect>> = BTreeMap::new();
+    for sel in rects {
+        grouped.entry(sel.page_index).or_default().push(sel.rect);
+    }
+    let mut first = true;
+    for (page_index, rects_pt) in grouped {
+        out.push(canvas::CanvasInspectorHighlight {
+            page_index,
+            rects_pt,
+            tone: item.tone.clone(),
+            tooltip: item.tooltip.clone(),
+            primary: item.primary && first,
+        });
+        first = false;
+    }
+}
+
+fn fallback_page_highlight_rect(page: &rocx_layout::PageLayout) -> kurbo::Rect {
+    let r = page.content_rect;
+    if r.width() > 1.0 && r.height() > 1.0 && r.x0 >= 0.0 && r.y0 >= 0.0 {
+        r
+    } else {
+        let w = page.width_pt.max(72.0);
+        let h = page.height_pt.max(72.0);
+        kurbo::Rect::new(8.0, 8.0, w - 8.0, h - 8.0)
+    }
+}
+
+/// Resolves edition inspector highlight descriptors against the settled [`DocumentLayout`].
+pub(super) fn resolve_inspector_highlights(
+    layout: &DocumentLayout,
+    items: &[crate::launcher::EditionHighlightRange],
+) -> Vec<canvas::CanvasInspectorHighlight> {
+    let mut out = Vec::new();
+    for item in items {
+        if let (Some(page_index), Some([x0, y0, x1, y1])) = (item.page_index, item.rect_pt()) {
+            if page_index < layout.pages.len() {
+                out.push(canvas::CanvasInspectorHighlight {
+                    page_index,
+                    rects_pt: vec![kurbo::Rect::new(x0, y0, x1.max(x0 + 6.0), y1.max(y0 + 6.0))],
+                    tone: item.tone.clone(),
+                    tooltip: item.tooltip.clone(),
+                    primary: item.primary,
+                });
+            }
+            continue;
+        }
+        if let (Some(part_str), Some(raw_node)) = (item.part_id.as_deref(), item.paragraph_id)
+            && let Ok(part_id) = rocx_contracts::PartId::new(part_str)
+        {
+            let paragraph_id = NodeId(raw_node);
+            if item.start_utf16 < item.end_utf16 {
+                let start = CaretPosition {
+                    part_id: part_id.clone(),
+                    paragraph_id,
+                    utf16_offset: item.start_utf16 as u32,
+                };
+                let end = CaretPosition {
+                    part_id,
+                    paragraph_id,
+                    utf16_offset: item.end_utf16 as u32,
+                };
+                let rects = rocx_layout::selection_rects(layout, &start, &end);
+                if !rects.is_empty() {
+                    push_grouped_selection_highlights(rects, item, &mut out);
+                    continue;
+                }
+            }
+            if let Some((page_index, rect)) =
+                find_paragraph_rect_on_layout(layout, part_str, paragraph_id)
+            {
+                out.push(canvas::CanvasInspectorHighlight {
+                    page_index,
+                    rects_pt: vec![rect],
+                    tone: item.tone.clone(),
+                    tooltip: item.tooltip.clone(),
+                    primary: item.primary,
+                });
+                continue;
+            }
+        }
+        if let Some(page_index) = item.page_index
+            && let Some(page) = layout.pages.get(page_index)
+        {
+            out.push(canvas::CanvasInspectorHighlight {
+                page_index,
+                rects_pt: vec![fallback_page_highlight_rect(page)],
+                tone: item.tone.clone(),
+                tooltip: item.tooltip.clone(),
+                primary: item.primary,
+            });
+        }
+    }
+    out
 }

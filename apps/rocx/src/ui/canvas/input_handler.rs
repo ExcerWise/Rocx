@@ -37,6 +37,136 @@ impl DocumentCanvasView {
         out
     }
 
+    pub(super) fn render_inspector_highlight_overlays(
+        &self,
+        frame: &CanvasRenderFrame,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if frame.inspector_highlights.is_empty()
+            || matches!(
+                frame.geometry.view_mode,
+                DocumentViewMode::PrintPreview | DocumentViewMode::ReadMode
+            )
+        {
+            return Vec::new();
+        }
+        let z = frame.geometry.zoom.max(0.1);
+        let pane_tag = if self.pane == SplitPaneFocus::Bottom {
+            "-bottom"
+        } else {
+            ""
+        };
+        let mut out = Vec::new();
+        for (idx, hl) in frame.inspector_highlights.iter().enumerate() {
+            if !frame.visible_pages.contains(&hl.page_index) {
+                continue;
+            }
+            let Some(page) = frame.geometry.page_screen_rect(hl.page_index) else {
+                continue;
+            };
+            let Some(anchor) = hl.rects_pt.first() else {
+                continue;
+            };
+            if anchor.y1 < page.visible_y_min_pt || anchor.y0 > page.visible_y_max_pt {
+                continue;
+            }
+            let left_px = (page.screen_x_px + anchor.x0 * z) as f32;
+            let right_px = (page.screen_x_px + anchor.x1 * z) as f32;
+            let top_px = (page.screen_y_px + (anchor.y0 - page.visible_y_min_pt) * z) as f32;
+            let bottom_px = (page.screen_y_px + (anchor.y1 - page.visible_y_min_pt) * z) as f32;
+            let accent = match hl.tone.as_str() {
+                "error" => rgb(0xDC2626),
+                "warning" => rgb(0xD97706),
+                "info" => rgb(0x2563EB),
+                _ => rgb(0x64748B),
+            };
+            let tip = hl.tooltip.clone();
+            let badge_id = SharedString::from(format!("inspector-hl-badge-{idx}{pane_tag}"));
+            let badge = div()
+                .id(badge_id)
+                .absolute()
+                .left(px((right_px - 6.0).max(left_px)))
+                .top(px((top_px - 7.0).max(page.screen_y_px as f32)))
+                .w(px(14.0))
+                .h(px(14.0))
+                .rounded_full()
+                .bg(accent)
+                .border_1()
+                .border_color(rgb(0xFFFFFF))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(rgb(0xFFFFFF))
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .child("!")
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element();
+            out.push(badge);
+            if hl.primary && !hl.tooltip.is_empty() {
+                let page_right = (page.screen_x_px + page.screen_width_px) as f32;
+                let callout_w = 320.0_f32.min((page.screen_width_px as f32 - 16.0).max(160.0));
+                let callout_x = left_px
+                    .max(page.screen_x_px as f32 + 8.0)
+                    .min((page_right - callout_w - 8.0).max(page.screen_x_px as f32 + 8.0));
+                let callout_y = if top_px - page.screen_y_px as f32 >= 56.0 {
+                    top_px - 48.0
+                } else {
+                    bottom_px + 6.0
+                };
+                let dismiss_id =
+                    SharedString::from(format!("inspector-hl-dismiss-{idx}{pane_tag}"));
+                let callout_id =
+                    SharedString::from(format!("inspector-hl-callout-{idx}{pane_tag}"));
+                let callout = h_flex()
+                    .id(callout_id)
+                    .absolute()
+                    .left(px(callout_x))
+                    .top(px(callout_y))
+                    .max_w(px(callout_w))
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_l_4()
+                    .border_color(accent)
+                    .bg(cx.theme().popover)
+                    .shadow_md()
+                    .items_start()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(cx.theme().popover_foreground)
+                            .child(hl.tooltip.clone()),
+                    )
+                    .child(
+                        Button::new(dismiss_id)
+                            .xsmall()
+                            .ghost()
+                            .label("×")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                cx.stop_propagation();
+                                let _ = view.workspace.update(cx, |ws, ws_cx| {
+                                    ws.clear_inspector_highlights();
+                                    ws_cx.notify();
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element();
+                out.push(callout);
+            }
+        }
+        out
+    }
+
     pub(super) fn select_comment_balloon(&mut self, comment_id: &str, cx: &mut Context<Self>) {
         let _ = self.workspace.update(cx, |ws, ws_cx| {
             ws.select_comment_and_open_pane(comment_id, ws_cx);

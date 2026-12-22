@@ -530,6 +530,16 @@ pub struct DocumentWorkspaceProps {
     pub help_registry: Option<HelpHitRegistry>,
 }
 
+/// Resolved canvas highlight region and tooltip emitted by an edition inspector action.
+#[derive(Debug, Clone)]
+pub struct CanvasInspectorHighlight {
+    pub page_index: usize,
+    pub rects_pt: Vec<kurbo::Rect>,
+    pub tone: String,
+    pub tooltip: String,
+    pub primary: bool,
+}
+
 /// Latest layout, tiles, and crisp overlay primitives synced into [`DocumentCanvasView`].
 #[derive(Debug, Clone)]
 pub struct CanvasRenderFrame {
@@ -559,6 +569,8 @@ pub struct CanvasRenderFrame {
     pub header_footer_overlays: Vec<HeaderFooterCanvasOverlay>,
     /// Non-printing linked-chain and overflow text-box badges (suppressed in Print Preview & PDF).
     pub textbox_badges: Vec<TextBoxCanvasBadge>,
+    /// Transient highlight regions and tooltips from an edition inspector (e.g., Quality Inspector).
+    pub inspector_highlights: Vec<CanvasInspectorHighlight>,
     pub tokens: DocumentSurfaceTokens,
     pub os_scale: f32,
 }

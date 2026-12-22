@@ -157,6 +157,68 @@ impl AppWorkspaceView {
         self.open_dialog_for_kind(ActiveDialog::EditionAction, window, cx);
     }
 
+    /// Routes a generic [`crate::launcher::EditionHostTarget`] onto the workspace window.
+    pub(crate) fn apply_edition_host_target(
+        &mut self,
+        target: crate::launcher::EditionHostTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::launcher::{EditionHostDialog, EditionHostPanel, EditionHostTarget};
+        let on_other_window = self
+            .dialog_host
+            .workspace_window_handle
+            .is_some_and(|h| h != window.window_handle());
+        match target {
+            EditionHostTarget::Panel(panel) => {
+                let active_panel = match panel {
+                    EditionHostPanel::Comments => ActivePanel::Comments,
+                    EditionHostPanel::Styles => ActivePanel::Styles,
+                    EditionHostPanel::StyleInspector => ActivePanel::StyleInspector,
+                    EditionHostPanel::ImageSettings => ActivePanel::ImageSettings,
+                    EditionHostPanel::TableSettings => ActivePanel::TableSettings,
+                    EditionHostPanel::Reviewing => ActivePanel::Reviewing,
+                    EditionHostPanel::Navigation => ActivePanel::Navigation,
+                };
+                if on_other_window {
+                    crate::ui::dialogs::run_on_workspace_window(self, cx, move |ws, ws_win, ws_cx| {
+                        ws.open_workspace_panel_preserving_slot(active_panel);
+                        ws_win.refresh();
+                        ws_cx.notify();
+                    });
+                } else {
+                    self.open_workspace_panel_preserving_slot(active_panel);
+                    window.refresh();
+                }
+            }
+            EditionHostTarget::Dialog(dlg) => {
+                let active_dialog = match dlg {
+                    EditionHostDialog::PageSetup => ActiveDialog::PageSetup,
+                    EditionHostDialog::PrivacyInspector => ActiveDialog::PrivacyInspector,
+                    EditionHostDialog::DocumentProperties => ActiveDialog::DocumentProperties,
+                    EditionHostDialog::Language => ActiveDialog::Language,
+                    EditionHostDialog::ManageSources => ActiveDialog::ManageSources,
+                    EditionHostDialog::ImageProperties => ActiveDialog::ImageProperties,
+                    EditionHostDialog::ShapeProperties => ActiveDialog::ShapeProperties,
+                    EditionHostDialog::ContentControl => ActiveDialog::ContentControl,
+                    EditionHostDialog::Bookmark => ActiveDialog::Bookmark,
+                    EditionHostDialog::CrossReference => ActiveDialog::CrossReference,
+                    EditionHostDialog::Hyperlink => ActiveDialog::Hyperlink,
+                    EditionHostDialog::ManageStyles => ActiveDialog::ManageStyles,
+                    EditionHostDialog::Paragraph => ActiveDialog::Paragraph,
+                    EditionHostDialog::TableProperties => ActiveDialog::TableProperties,
+                };
+                if on_other_window {
+                    crate::ui::dialogs::run_on_workspace_window(self, cx, move |ws, ws_win, ws_cx| {
+                        ws.open_dialog_for_kind(active_dialog, ws_win, ws_cx);
+                    });
+                } else {
+                    self.open_dialog_for_kind(active_dialog, window, cx);
+                }
+            }
+        }
+    }
+
     /// Executes a row-level action button on an [`ActiveDialog::EditionAction`] result item.
     pub(crate) fn execute_edition_result_action(
         &mut self,
@@ -173,8 +235,13 @@ impl AppWorkspaceView {
             &action.values,
         );
         self.dialog_host.edition_action = dialog_state;
-        if let Ok(outcome) = res {
+        if let Ok(result) = res {
             self.state.sync_chrome_from_session();
+            self.set_inspector_highlights(result.highlights);
+            let on_other_window = self
+                .dialog_host
+                .workspace_window_handle
+                .is_some_and(|h| h != window.window_handle());
             if let Some(page) = action.jump_to_page {
                 crate::ui::dialogs::edition_action_dialog::jump_to_result_page_in_workspace(
                     self, page, window, cx,
@@ -183,16 +250,22 @@ impl AppWorkspaceView {
                 crate::ui::dialogs::edition_action_dialog::reveal_result_selection_in_workspace(
                     self, window, cx,
                 );
-            } else if outcome.updated_docx_bytes.is_none() {
+            } else if result.outcome.updated_docx_bytes.is_none() {
                 self.invalidate_document_caches();
-                if let Some(ws_handle) = self.dialog_host.workspace_window_handle
-                    && ws_handle != window.window_handle()
-                {
+                if on_other_window {
                     crate::ui::dialogs::run_on_workspace_window(self, cx, |_, ws_win, ws_cx| {
                         ws_win.refresh();
                         ws_cx.notify();
                     });
                 }
+            } else if on_other_window {
+                crate::ui::dialogs::run_on_workspace_window(self, cx, |_, ws_win, ws_cx| {
+                    ws_win.refresh();
+                    ws_cx.notify();
+                });
+            }
+            if let Some(target) = result.open_host_target {
+                self.apply_edition_host_target(target, window, cx);
             }
         }
         cx.notify();

@@ -542,6 +542,7 @@ fn drop_caret_overlay_bounds_rejects_non_finite_and_non_positive_heights() {
         comment_icons: Vec::new(),
         header_footer_overlays: Vec::new(),
         textbox_badges: Vec::new(),
+        inspector_highlights: Vec::new(),
         tokens: crate::ui::theme::DocumentSurfaceTokens::for_surface(false, false),
         os_scale: 1.0,
     };
@@ -606,6 +607,7 @@ fn header_footer_pill_overlays_suppress_off_band_scrolled_pills() {
         comment_icons: Vec::new(),
         header_footer_overlays: vec![overlay.clone()],
         textbox_badges: Vec::new(),
+        inspector_highlights: Vec::new(),
         tokens: crate::ui::theme::DocumentSurfaceTokens::for_surface(false, false),
         os_scale: 1.0,
     };
@@ -703,6 +705,7 @@ fn textbox_badge_overlays_suppress_off_band_and_split_pane_clipped_badges() {
         comment_icons: Vec::new(),
         header_footer_overlays: Vec::new(),
         textbox_badges: vec![hdr_badge, straddling_top_badge, body_badge, footer_badge],
+        inspector_highlights: Vec::new(),
         tokens: crate::ui::theme::DocumentSurfaceTokens::for_surface(false, false),
         os_scale: 1.0,
     };

@@ -301,6 +301,93 @@ pub struct EditionActionResultItem {
     pub actions: Vec<EditionResultAction>,
 }
 
+/// Generic host modal dialog that an edition action can request to open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditionHostDialog {
+    PageSetup,
+    PrivacyInspector,
+    DocumentProperties,
+    Language,
+    ManageSources,
+    ImageProperties,
+    ShapeProperties,
+    ContentControl,
+    Bookmark,
+    CrossReference,
+    Hyperlink,
+    ManageStyles,
+    Paragraph,
+    TableProperties,
+}
+
+/// Generic host docked side panel that an edition action can request to open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditionHostPanel {
+    Comments,
+    Styles,
+    StyleInspector,
+    ImageSettings,
+    TableSettings,
+    Reviewing,
+    Navigation,
+}
+
+/// Host UI surface (dialog or docked side panel) requested by an [`EditionActionResult`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditionHostTarget {
+    Dialog(EditionHostDialog),
+    Panel(EditionHostPanel),
+}
+
+/// Highlight and tooltip overlay range returned by an edition action (e.g., Quality Inspector).
+///
+/// Coordinates for explicit rectangles are stored in integer millipoints so [`EditionActionResult`]
+/// remains `Eq`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EditionHighlightRange {
+    /// OPC part path for text/paragraph highlights.
+    pub part_id: Option<String>,
+    /// Canonical paragraph `NodeId` raw value for text/paragraph highlights.
+    pub paragraph_id: Option<u64>,
+    /// Half-open UTF-16 start offset within the paragraph's final projection.
+    pub start_utf16: usize,
+    /// Half-open UTF-16 end offset within the paragraph's final projection.
+    pub end_utf16: usize,
+    /// Zero-based page index for page- or object-scoped layout highlights.
+    pub page_index: Option<usize>,
+    /// Optional explicit highlight rectangle `[x0, y0, x1, y1]` in millipoints (`pt * 1000`).
+    pub rect_milli_pt: Option<[i32; 4]>,
+    /// Semantic highlight tone (`"error"`, `"warning"`, or `"info"`).
+    pub tone: String,
+    /// Tooltip text displayed when hovering or jumping to this highlight.
+    pub tooltip: String,
+    /// When `true`, displays a floating callout tooltip immediately upon navigation.
+    pub primary: bool,
+}
+
+impl EditionHighlightRange {
+    /// Converts a `[x0, y0, x1, y1]` rectangle in points to clamped integer millipoints.
+    #[must_use]
+    pub fn rect_to_milli_pt(rect: [f64; 4]) -> [i32; 4] {
+        rect.map(|v| {
+            if v.is_finite() {
+                (v * 1000.0)
+                    .round()
+                    .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+            } else {
+                0
+            }
+        })
+    }
+
+    /// Returns the explicit highlight rectangle in points, if present.
+    #[must_use]
+    pub fn rect_pt(&self) -> Option<[f64; 4]> {
+        self.rect_milli_pt
+            .map(|r| r.map(|v| f64::from(v) / 1000.0))
+    }
+}
+
 /// Combined outcome and optional structured result rows returned by [`EditionHooks::execute_ui_action_result`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EditionActionResult {
@@ -308,6 +395,10 @@ pub struct EditionActionResult {
     pub outcome: EditionActionOutcome,
     /// Optional structured, selectable rows rendered instead of plain `details` text lines.
     pub items: Vec<EditionActionResultItem>,
+    /// Optional canvas highlights and tooltips to display on the workspace document.
+    pub highlights: Vec<EditionHighlightRange>,
+    /// Optional host dialog or side panel to open after executing the action.
+    pub open_host_target: Option<EditionHostTarget>,
 }
 
 /// Optional activation prompt descriptor returned by [`EditionHooks::about_license_prompt`]
@@ -609,6 +700,8 @@ pub trait EditionHooks: Send + Sync + 'static {
         Ok(EditionActionResult {
             outcome: self.execute_ui_action(action_id, ctx)?,
             items: Vec::new(),
+            highlights: Vec::new(),
+            open_host_target: None,
         })
     }
 

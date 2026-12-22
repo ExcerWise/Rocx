@@ -20,8 +20,8 @@ use rocx_i18n::Catalog;
 
 use crate::launcher::{
     EditionActionChrome, EditionActionCommand, EditionActionContext, EditionActionDescriptor,
-    EditionActionOutcome, EditionActionResultItem, EditionFieldKind, EditionHooks,
-    EditionRadioOption, EditionResultAction, EditionSelectOption,
+    EditionActionOutcome, EditionActionResult, EditionActionResultItem, EditionFieldKind,
+    EditionHooks, EditionRadioOption, EditionResultAction, EditionSelectOption,
 };
 use crate::profile::ProfilePaths;
 use crate::state::DocumentWindowState;
@@ -316,9 +316,11 @@ impl EditionActionDialogState {
         {
             hooks
                 .execute_library_action(ctx, &lib.selected_paths, &mut lib.edition_filter)
-                .map(|outcome| crate::launcher::EditionActionResult {
+                .map(|outcome| EditionActionResult {
                     outcome,
                     items: Vec::new(),
+                    highlights: Vec::new(),
+                    open_host_target: None,
                 })
         } else {
             hooks.execute_ui_action_result(&action_id, ctx)
@@ -344,7 +346,7 @@ impl EditionActionDialogState {
         hooks: &dyn EditionHooks,
         session: &mut rocx_commands::EditorSession,
         profile: &ProfilePaths,
-    ) -> Result<EditionActionOutcome, String> {
+    ) -> Result<EditionActionResult, String> {
         let action_id = self
             .action
             .as_ref()
@@ -362,8 +364,8 @@ impl EditionActionDialogState {
         };
         match hooks.execute_ui_action_result(&action_id, ctx) {
             Ok(result) => {
-                self.apply_result_success(&result.outcome, result.items);
-                Ok(result.outcome)
+                self.apply_result_success(&result.outcome, result.items.clone());
+                Ok(result)
             }
             Err(err) => {
                 self.validation_error = Some(err.clone());
@@ -397,18 +399,18 @@ pub(crate) fn execute_edition_result_action_state(
     dialog: &mut EditionActionDialogState,
     item_id: &str,
     overrides: &BTreeMap<String, String>,
-) -> Result<EditionActionOutcome, String> {
+) -> Result<EditionActionResult, String> {
     let hooks = std::sync::Arc::clone(&state.edition_hooks);
     let profile = state.profile.clone();
-    let outcome = dialog.execute_result_action(
+    let result = dialog.execute_result_action(
         item_id,
         overrides,
         hooks.as_ref(),
         &mut state.session,
         &profile,
     )?;
-    state.chrome.last_status_banner = Some(outcome.status_message.clone());
-    Ok(outcome)
+    state.chrome.last_status_banner = Some(result.outcome.status_message.clone());
+    Ok(result)
 }
 
 fn checkbox_is_true(raw: Option<&String>, default: &str) -> bool {
