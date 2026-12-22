@@ -524,3 +524,30 @@ fn reconcile_table_caret_layout_opens_respects_manual_close_yields_to_image_and_
     assert_eq!(layout.right, ActivePanel::Styles);
     assert_eq!(layout.left, ActivePanel::Navigation);
 }
+
+#[test]
+fn side_pane_widths_and_scroll_padding_account_for_scrollbar_gutter() {
+    use super::{
+        DEFAULT_DETACHED_WIDTH_PX, DEFAULT_PANE_WIDTH_PX, MAX_PANE_WIDTH_PX, MIN_PANE_WIDTH_PX,
+        SIDE_PANE_SCROLLBAR_GUTTER_PX, side_pane_scroll_padding_right_px,
+    };
+
+    assert!(
+        (SIDE_PANE_SCROLLBAR_GUTTER_PX
+            - f32::from(gpui_kit::component::scroll::Scrollbar::width()))
+        .abs()
+            < 0.01
+    );
+    assert!((MIN_PANE_WIDTH_PX - (200.0 + SIDE_PANE_SCROLLBAR_GUTTER_PX)).abs() < 1e-4);
+    assert!((MAX_PANE_WIDTH_PX - (520.0 + SIDE_PANE_SCROLLBAR_GUTTER_PX)).abs() < 1e-4);
+    assert!((DEFAULT_PANE_WIDTH_PX - (280.0 + SIDE_PANE_SCROLLBAR_GUTTER_PX)).abs() < 1e-4);
+    assert!((DEFAULT_DETACHED_WIDTH_PX - (300.0 + SIDE_PANE_SCROLLBAR_GUTTER_PX)).abs() < 1e-4);
+
+    assert!((side_pane_scroll_padding_right_px(0.0) - 16.0).abs() < 1e-4);
+    assert!((side_pane_scroll_padding_right_px(8.0) - 24.0).abs() < 1e-4);
+    assert!((side_pane_scroll_padding_right_px(12.0) - 28.0).abs() < 1e-4);
+    assert!((side_pane_scroll_padding_right_px(-5.0) - 16.0).abs() < 1e-4);
+    assert!((side_pane_scroll_padding_right_px(f32::NAN) - 16.0).abs() < 1e-4);
+    assert!((side_pane_scroll_padding_right_px(f32::INFINITY) - 16.0).abs() < 1e-4);
+    assert!((side_pane_scroll_padding_right_px(f32::NEG_INFINITY) - 16.0).abs() < 1e-4);
+}

@@ -150,7 +150,9 @@ pub(crate) fn render_image_settings_pane_body(props: &ImagePaneProps<'_>, cx: &A
         .min_h_0()
         .w_full()
         .overflow_y_scrollbar()
-        .p_3()
+        .py_3()
+        .pl_3()
+        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(12.0)))
         .gap_3()
         .child(render_size_section(props, cat, cx))
         .child(section_divider(props.tokens))
@@ -175,7 +177,7 @@ pub fn render_image_settings_pane(props: &ImagePaneProps<'_>, cx: &App) -> AnyEl
     let pane = v_flex()
         .id("rocx-image-settings-pane")
         .flex_none()
-        .w(px(280.0))
+        .w(px(crate::ui::side_panes::DEFAULT_PANE_WIDTH_PX))
         .h_full()
         .min_h_0();
     let border_edge = SidePaneLogicalDividerEdge::for_panel(ActivePanel::ImageSettings)
@@ -656,11 +658,67 @@ pub(super) fn render_rotation_section(
     let enabled = props.model.is_some();
     let flip_h = props.model.is_some_and(|m| m.flip_h);
     let flip_v = props.model.is_some_and(|m| m.flip_v);
+    let on_up = Rc::clone(&props.on_step_rotation);
+    let on_down = Rc::clone(&props.on_step_rotation);
     let on_ccw = Rc::clone(&props.on_rotate_90);
     let on_cw = Rc::clone(&props.on_rotate_90);
     let on_fh = Rc::clone(&props.on_flip);
     let on_fv = Rc::clone(&props.on_flip);
     let muted = cx.theme().muted_foreground;
+
+    let steppers = v_flex()
+        .flex_none()
+        .child(
+            Button::new("img-sidebar-rot-up")
+                .icon(lucide_15_icon(IconName::ChevronUp))
+                .xsmall()
+                .ghost()
+                .compact()
+                .h(px(12.0))
+                .disabled(!enabled)
+                .on_click(move |event, window, app| {
+                    on_up(1.0, event.modifiers().control, window, app);
+                }),
+        )
+        .child(
+            Button::new("img-sidebar-rot-down")
+                .icon(lucide_15_icon(IconName::ChevronDown))
+                .xsmall()
+                .ghost()
+                .compact()
+                .h(px(12.0))
+                .disabled(!enabled)
+                .on_click(move |event, window, app| {
+                    on_down(-1.0, event.modifiers().control, window, app);
+                }),
+        );
+
+    let angle_row = h_flex()
+        .w_full()
+        .flex_row_dir(cx)
+        .items_center()
+        .gap_1p5()
+        .child(div().text_xs().text_color(muted).child("0°"))
+        .child(
+            div().flex_1().min_w(px(56.0)).child(
+                Slider::new(props.rotation_slider)
+                    .horizontal()
+                    .disabled(!enabled),
+            ),
+        )
+        .child(div().text_xs().text_color(muted).child("360°"))
+        .child(
+            h_flex()
+                .flex_none()
+                .items_center()
+                .gap_0p5()
+                .child(
+                    div()
+                        .w(px(58.0))
+                        .child(Input::new(props.rotation_input).xsmall()),
+                )
+                .child(steppers),
+        );
 
     let rotate_col = v_flex()
         .gap_1()
@@ -735,6 +793,7 @@ pub(super) fn render_rotation_section(
             cat.translate("imageSidebar.rotation"),
             cx,
         ))
+        .child(angle_row)
         .child(
             h_flex()
                 .w_full()

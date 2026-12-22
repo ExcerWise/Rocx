@@ -929,7 +929,9 @@ pub fn render_table_settings_pane_body(props: &TablePaneProps<'_>, cx: &App) -> 
         .flex_1()
         .min_h_0()
         .overflow_y_scrollbar()
-        .p_3()
+        .py_3()
+        .pl_3()
+        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(12.0)))
         .gap_2p5()
         .when(props.show_advanced_tables, |col| {
             col.child(render_look_section(props, cat, cx))
@@ -954,7 +956,7 @@ pub fn render_table_settings_pane(props: &TablePaneProps<'_>, cx: &App) -> AnyEl
     let pane = v_flex()
         .id("rocx-table-settings-pane")
         .flex_none()
-        .w(px(280.0))
+        .w(px(crate::ui::side_panes::DEFAULT_PANE_WIDTH_PX))
         .h_full()
         .min_h_0();
     let border_edge = SidePaneLogicalDividerEdge::for_panel(ActivePanel::TableSettings)

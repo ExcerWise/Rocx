@@ -197,7 +197,7 @@ pub(crate) const THUMBNAIL_COL_GAP_PX: f32 = 8.0;
 /// Vertical spacing in logical pixels between adjacent thumbnail rows.
 pub(crate) const THUMBNAIL_ROW_GAP_PX: f32 = 8.0;
 /// Vertical scrollbar track width in logical pixels (`Scrollbar::width() == 16.0`).
-pub(crate) const NAV_SCROLLBAR_GUTTER_PX: f32 = 16.0;
+pub(crate) const NAV_SCROLLBAR_GUTTER_PX: f32 = crate::ui::side_panes::SIDE_PANE_SCROLLBAR_GUTTER_PX;
 /// Symmetric horizontal viewport padding in logical pixels inside the Pages scroll container.
 pub(crate) const THUMBNAIL_VIEWPORT_PAD_X_PX: f32 = 6.0;
 

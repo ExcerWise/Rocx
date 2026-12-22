@@ -90,7 +90,7 @@ pub struct ClassicMenuBarState {
 }
 
 mod classic_operations;
-use self::classic_operations::visible_classic_menu_count;
+use self::classic_operations::{resolve_recent_submenu_max_widths_px, visible_classic_menu_count};
 pub use self::classic_operations::{
     all_classic_menu_label_keys, should_activate_trigger_on_click,
     toggle_classic_toolbar_visibility, visible_classic_menus, visible_classic_toolbars,
@@ -312,6 +312,23 @@ const CLASSIC_MENU_OUTER_CHROME_ALLOWANCE_PX: f32 = 2.0;
 const CLASSIC_MENU_BELOW_RESERVE_PX: f32 = CLASSIC_MENU_VIEWPORT_SNAP_MARGIN_PX
     + CLASSIC_MENU_ATTACH_OFFSET_Y_PX
     + CLASSIC_MENU_OUTER_CHROME_ALLOWANCE_PX;
+
+/// Default maximum width applied by `gpui_component::menu::PopupMenu` to `#items` (`500px` at `16px` rem).
+const RECENT_SUBMENU_DEFAULT_MAX_WIDTH_REMS: f32 = 31.25;
+
+/// Horizontal chrome subtracted from the Recent submenu popup max width: `#items` `p_1` (`0.50rem`)
+/// + `MenuItemElement` `px(0.5rem)` (`1.00rem`) + `gap_x_1` (`0.25rem`) + `Icon::xsmall` (`0.75rem`)
+/// + `0.25rem` rounding headroom.
+const RECENT_SUBMENU_ITEM_CHROME_REMS: f32 = 2.75;
+
+/// Viewport horizontal margin reserved when clamping the Recent submenu on narrow windows.
+const RECENT_SUBMENU_VIEWPORT_MARGIN_PX: f32 = 32.0;
+
+/// Lower bound for the Recent submenu popup width.
+const RECENT_SUBMENU_MIN_POPUP_WIDTH_PX: f32 = 160.0;
+
+/// Lower bound for the Recent submenu text column width.
+const RECENT_SUBMENU_MIN_TEXT_WIDTH_PX: f32 = 96.0;
 
 /// Live GPUI host state owned by `AppWorkspaceView` for Classic Menu Bar popups and focus.
 pub struct ClassicMenuHostState {

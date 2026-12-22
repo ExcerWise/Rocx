@@ -57,7 +57,7 @@ pub const fn default_dock_for_panel(panel: ActivePanel) -> PaneDockSide {
     }
 }
 
-/// Clamps a single open dock pane width within `[200.0, 520.0]` while preserving `>= 240.0` canvas px.
+/// Clamps a single open dock pane width within `[MIN_PANE_WIDTH_PX, MAX_PANE_WIDTH_PX]` while preserving `>= 240.0` canvas px.
 #[must_use]
 pub fn clamp_single_pane_width(width_px: f32, viewport_w_px: f32) -> f32 {
     let clamped = clamp_stored_pane_width(width_px);
@@ -69,7 +69,7 @@ pub fn clamp_single_pane_width(width_px: f32, viewport_w_px: f32) -> f32 {
     clamped.min(max_budget)
 }
 
-/// Clamps simultaneous Left and Right pane widths to `[200.0, 520.0]` while preserving
+/// Clamps simultaneous Left and Right pane widths to `[MIN_PANE_WIDTH_PX, MAX_PANE_WIDTH_PX]` while preserving
 /// `>= 240.0` canvas px whenever the viewport permits both minimum panes (`>= 640.0 px`).
 #[must_use]
 pub fn clamp_dual_pane_widths(left_px: f32, right_px: f32, viewport_w_px: f32) -> (f32, f32) {

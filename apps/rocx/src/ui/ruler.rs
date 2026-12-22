@@ -763,6 +763,11 @@ impl AppWorkspaceView {
         let selected_drawing_crop = selected_drawing
             .map(|(id, _, _, _)| selected_drawing_crop_fraction(&self.state.session, id))
             .unwrap_or_default();
+        let selected_drawing_rotation_deg = selected_drawing
+            .map(|(id, _, _, _)| selected_drawing_rotation_deg(&layout, id))
+            .unwrap_or(0.0);
+        let selected_drawing_unrotated_rect =
+            selected_drawing.and_then(|(id, _, _, _)| selected_drawing_unrotated_rect(&layout, id));
         let image_crop_mode = self.state.chrome.image_crop_mode
             && selected_drawing.is_some()
             && !selected_drawing_is_shape
@@ -832,6 +837,8 @@ impl AppWorkspaceView {
             selected_drawing_is_shape,
             selected_drawing_is_embedded_object,
             selected_drawing_crop,
+            selected_drawing_rotation_deg,
+            selected_drawing_unrotated_rect,
             image_crop_mode,
             active_table_id,
             ruler_unit,

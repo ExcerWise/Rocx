@@ -88,20 +88,42 @@ impl AppWorkspaceView {
             }),
             ..Default::default()
         };
+        let _ = self
+            .dialog_host
+            .suppress_workspace_reactivation_if_dialog_open();
         let smoke_ms = self.smoke_exit_ms;
         let weak = cx.entity().downgrade();
         // Defer secondary OS window creation so parent focus-out handlers cannot double-lease
         // `AppWorkspaceView` while `self` is still borrowed.
         cx.defer(move |app| {
-            if let Err(err) = gpui_kit::open_window(options, app, move |_, cx| {
-                cx.new(|cx| {
+            match gpui_kit::open_window(options, app, move |new_win, cx| {
+                let view = cx.new(|cx| {
                     AppWorkspaceView::new_with_runtime(new_state, new_runtime, smoke_ms, cx)
-                })
-            }) {
-                let _ = weak.update(app, |ws, ws_cx| {
-                    ws.state.chrome.last_status_banner = Some(err.to_string());
-                    ws_cx.notify();
                 });
+                let canvas_focus = view.read(cx).canvas_view.read(cx).focus_handle(cx);
+                let new_weak = view.downgrade();
+                // Defer activation/focus until after the initial draw so the focus handle is
+                // registered, `DestroyWindow` on any closing modal dialog has already been
+                // queued, and the Windows synthetic-Alt guard window starts right at activation.
+                new_win.defer(cx, move |win, app| {
+                    let _ = new_weak.update(app, |ws, _| {
+                        #[cfg(target_os = "windows")]
+                        ws.alt_tracker.ignore_synthetic_alt();
+                    });
+                    win.activate_window();
+                    win.focus(&canvas_focus, app);
+                });
+                view
+            }) {
+                Ok(_) => {
+                    app.activate(true);
+                }
+                Err(err) => {
+                    let _ = weak.update(app, |ws, ws_cx| {
+                        ws.state.chrome.last_status_banner = Some(err.to_string());
+                        ws_cx.notify();
+                    });
+                }
             }
         });
     }

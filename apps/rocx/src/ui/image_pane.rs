@@ -169,6 +169,8 @@ pub type CropAspectDispatcher = Rc<dyn Fn(f64, f64, &mut Window, &mut App)>;
 pub type FlagDispatcher = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 /// Callback taking an integer opacity step (`+5` / `-5`).
 pub type StepOpacityDispatcher = Rc<dyn Fn(i32, &mut Window, &mut App)>;
+/// Callback taking `(delta_deg, ctrl_snap_5)`.
+pub type StepRotationDispatcher = Rc<dyn Fn(f64, bool, &mut Window, &mut App)>;
 /// Callback selecting an [`ImageWrapStyle`].
 pub type WrapStyleDispatcher = Rc<dyn Fn(ImageWrapStyle, &mut Window, &mut App)>;
 /// Callback selecting an [`ImageColorMode`].
@@ -182,8 +184,10 @@ pub struct ImagePaneProps<'a> {
     pub width_input: &'a Entity<InputState>,
     pub height_input: &'a Entity<InputState>,
     pub opacity_input: &'a Entity<InputState>,
+    pub rotation_input: &'a Entity<InputState>,
     pub alt_text_input: &'a Entity<InputState>,
     pub opacity_slider: &'a Entity<SliderState>,
+    pub rotation_slider: &'a Entity<SliderState>,
     pub brightness_slider: &'a Entity<SliderState>,
     pub contrast_slider: &'a Entity<SliderState>,
     pub saturation_slider: &'a Entity<SliderState>,
@@ -201,6 +205,7 @@ pub struct ImagePaneProps<'a> {
     pub on_crop_aspect: CropAspectDispatcher,
     pub on_reset_crop: CustomUiDispatcher,
     pub on_step_opacity: StepOpacityDispatcher,
+    pub on_step_rotation: StepRotationDispatcher,
     pub on_select_color_mode: ColorModeDispatcher,
     pub on_reset_effects: CustomUiDispatcher,
     pub on_rotate_90: FlagDispatcher,

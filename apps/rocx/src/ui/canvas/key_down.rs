@@ -443,6 +443,7 @@ impl DocumentCanvasView {
     pub(super) fn try_start_overhang_drawing_handle_drag(
         &mut self,
         pos: Point<Pixels>,
+        modifiers: &Modifiers,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(frame) = self.frame.as_ref() else {
@@ -460,7 +461,7 @@ impl DocumentCanvasView {
         else {
             return false;
         };
-        self.try_start_drawing_handle_drag(d_page, page_pt, cx)
+        self.try_start_drawing_handle_drag(d_page, page_pt, modifiers, cx)
     }
 
     pub(super) fn on_left_mouse_down(
@@ -481,7 +482,7 @@ impl DocumentCanvasView {
         });
         if let Some((page_idx, page_pt)) = self.window_point_to_page(event.position) {
             if !self.is_read_only_workspace(cx)
-                && self.try_start_drawing_handle_drag(page_idx, page_pt, cx)
+                && self.try_start_drawing_handle_drag(page_idx, page_pt, &event.modifiers, cx)
             {
                 self.cancel_active_ime_if_needed(window, cx);
                 return;
@@ -505,7 +506,7 @@ impl DocumentCanvasView {
         }
         self.cancel_active_ime_if_needed(window, cx);
         if !self.is_read_only_workspace(cx)
-            && self.try_start_overhang_drawing_handle_drag(event.position, cx)
+            && self.try_start_overhang_drawing_handle_drag(event.position, &event.modifiers, cx)
         {
             return;
         }
@@ -527,27 +528,39 @@ impl DocumentCanvasView {
         &mut self,
         page_idx: usize,
         page_pt: (f64, f64),
+        modifiers: &Modifiers,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(frame) = self.frame.as_ref() else {
             return false;
         };
-        let Some((drawing_id, _, rect, is_floating)) = frame.selected_drawing else {
+        let Some((drawing_id, _, frame_rect, is_floating)) = frame.selected_drawing_frame_rect()
+        else {
             return false;
         };
         let Some(handle) = frame.hit_test_selected_drawing_handle(page_idx, page_pt) else {
             return false;
         };
+        let rot_deg = frame.selected_drawing_rotation_deg;
+        let constrain_proportions = if handle == DrawingHandleKind::Rotate {
+            is_drawing_rotation_snap_modifier(modifiers)
+        } else {
+            is_drawing_resize_constrain_modifier(modifiers)
+        };
         self.pointer_drag = Some(CanvasPointerDrag::Drawing {
             drawing_id,
             page_index: page_idx,
             handle,
-            initial_rect: rect,
+            initial_rect: frame_rect,
+            unrotated_rect: frame_rect,
+            base_rotation_deg: rot_deg,
             start_page_pt: page_pt,
+            raw_delta_pt: (0.0, 0.0),
             current_delta_pt: (0.0, 0.0),
             is_floating,
+            constrain_proportions,
         });
-        self.hover_cursor = handle.cursor_style();
+        self.hover_cursor = handle.cursor_style_rotated(rot_deg);
         cx.notify();
         true
     }

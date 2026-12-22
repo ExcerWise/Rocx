@@ -123,7 +123,7 @@ enum ClipInline {
         rpr: Vec<OoxmlProperty>,
         link: Option<ClipLink>,
     },
-    Image(ClipImage),
+    Image(Box<ClipImage>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +141,7 @@ struct ClipImage {
     height_emu: i64,
     name: String,
     alt_text: Option<String>,
+    props: ClipImageProps,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -194,6 +195,15 @@ use self::clip_paragraph::{
     flatten_doc_to_plain, insert_clip_paragraph, materialize_inner, snapshot_dest_run_props,
     split_para_at_cursor,
 };
+
+mod image_props;
+use self::image_props::{
+    ClipImageProps, build_image_post_insert_ops, extract_ooxml_drawing_props,
+    render_wml_drawing_image,
+};
+
+mod image_props_raw;
+use self::image_props_raw::extract_raw_drawing_props;
 
 mod table;
 #[cfg(test)]

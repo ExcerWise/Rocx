@@ -551,6 +551,7 @@ impl AppWorkspaceView {
         let w_crop_ratio = weak.clone();
         let w_crop_reset = weak.clone();
         let w_step_op = weak.clone();
+        let w_step_rot = weak.clone();
         let w_color_mode = weak.clone();
         let w_reset_fx = weak.clone();
         let w_rot = weak.clone();
@@ -567,8 +568,10 @@ impl AppWorkspaceView {
             width_input: inputs.image_width,
             height_input: inputs.image_height,
             opacity_input: inputs.image_opacity,
+            rotation_input: inputs.image_rotation,
             alt_text_input: inputs.image_alt_text,
             opacity_slider: &self.image_opacity_slider,
+            rotation_slider: &self.image_rotation_slider,
             brightness_slider: &self.image_brightness_slider,
             contrast_slider: &self.image_contrast_slider,
             saturation_slider: &self.image_saturation_slider,
@@ -653,6 +656,17 @@ impl AppWorkspaceView {
                         .image_pane_model
                         .as_ref()
                         .map(|m| m.opacity_command(m.opacity_pct + delta, None))
+                    {
+                        view.execute_image_sidebar_commands([cmd], cx);
+                    }
+                });
+            }),
+            on_step_rotation: Rc::new(move |delta, snap_5, _, app| {
+                let _ = w_step_rot.update(app, |view, cx| {
+                    if let Some(cmd) = view
+                        .image_pane_model
+                        .as_ref()
+                        .map(|m| m.step_rotation_command(delta, snap_5))
                     {
                         view.execute_image_sidebar_commands([cmd], cx);
                     }

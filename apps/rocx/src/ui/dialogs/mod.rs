@@ -86,6 +86,7 @@ pub(crate) struct DialogHost {
     pub(crate) pending_content_control_insert: bool,
     pub(crate) pending_return_to_master_dialog: bool,
     pub(crate) pending_preserve_dialog: Option<ActiveDialog>,
+    pub(crate) suppress_workspace_reactivation_on_close: bool,
     pub(crate) color_picker: color_picker::ColorPickerDialogState,
     pub(crate) table_pane_border_color_hex: String,
     pub(crate) table_pane_border_style: String,
@@ -185,6 +186,7 @@ impl DialogHost {
     pub(crate) fn begin_dialog_mount(&mut self, dialog: ActiveDialog) -> u64 {
         self.dialog_mount_generation = self.dialog_mount_generation.wrapping_add(1);
         self.pending_dialog_mount = Some(dialog);
+        self.suppress_workspace_reactivation_on_close = false;
         self.dialog_mount_generation
     }
 
@@ -218,6 +220,22 @@ impl DialogHost {
         self.pending_dialog_mount = None;
         self.mounted_dialog = ActiveDialog::None;
         true
+    }
+
+    /// Arms a one-shot flag suppressing parent workspace reactivation when the currently open
+    /// dialog closes (e.g., because the dialog just opened a new foreground SDI window).
+    pub(crate) fn suppress_workspace_reactivation_if_dialog_open(&mut self) -> bool {
+        if self.mounted_dialog != ActiveDialog::None || self.dialog_window_handle.is_some() {
+            self.suppress_workspace_reactivation_on_close = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Consumes and returns whether parent workspace reactivation should be skipped on dialog close.
+    pub(crate) fn take_suppress_workspace_reactivation(&mut self) -> bool {
+        std::mem::take(&mut self.suppress_workspace_reactivation_on_close)
     }
 
     pub(crate) fn set_input_text(

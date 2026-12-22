@@ -51,27 +51,67 @@ impl Render for DocumentCanvasView {
 
         let total_w = frame.geometry.total_width_px.max(1.0) as f32;
         let total_h = frame.geometry.total_height_px.max(1.0) as f32;
-        let drag_preview = match &self.pointer_drag {
+        let (drag_preview, rotation_preview) = match &self.pointer_drag {
+            Some(CanvasPointerDrag::Drawing {
+                page_index,
+                handle: DrawingHandleKind::Rotate,
+                unrotated_rect,
+                base_rotation_deg,
+                start_page_pt,
+                raw_delta_pt,
+                constrain_proportions,
+                ..
+            }) => {
+                let current_pt = (
+                    start_page_pt.0 + raw_delta_pt.0,
+                    start_page_pt.1 + raw_delta_pt.1,
+                );
+                let angle_deg = preview_drawing_rotation_deg(
+                    *unrotated_rect,
+                    *base_rotation_deg,
+                    *start_page_pt,
+                    current_pt,
+                    *constrain_proportions,
+                );
+                (
+                    None,
+                    Some(DrawingRotationPreview {
+                        page_index: *page_index,
+                        rect: *unrotated_rect,
+                        angle_deg,
+                        snapped_5_deg: *constrain_proportions,
+                    }),
+                )
+            }
             Some(CanvasPointerDrag::Drawing {
                 page_index,
                 handle,
-                initial_rect,
+                unrotated_rect,
+                base_rotation_deg,
                 current_delta_pt,
+                constrain_proportions,
                 ..
             }) => {
                 let preview = if handle.is_crop_handle() {
-                    preview_crop_drag(
-                        *initial_rect,
+                    preview_crop_drag_rotated(
+                        *unrotated_rect,
+                        *base_rotation_deg,
                         *handle,
                         *current_delta_pt,
                         frame.selected_drawing_crop,
                     )
                 } else {
-                    preview_drawing_drag(*initial_rect, *handle, *current_delta_pt)
+                    preview_drawing_drag_rotated(
+                        *unrotated_rect,
+                        *base_rotation_deg,
+                        *handle,
+                        *current_delta_pt,
+                        *constrain_proportions,
+                    )
                 };
-                Some((*page_index, preview))
+                (Some((*page_index, preview)), None)
             }
-            _ => None,
+            _ => (None, None),
         };
         let table_resize_preview = match &self.pointer_drag {
             Some(CanvasPointerDrag::TableResize {
@@ -101,6 +141,7 @@ impl Render for DocumentCanvasView {
             pane: self.pane,
             overlay_extras: CanvasOverlayExtras {
                 drawing_preview: drag_preview,
+                drawing_rotation_preview: rotation_preview,
                 table_resize_preview,
                 hovered_table_inserter,
                 hovered_hf_target: self.hovered_hf_target,
@@ -175,9 +216,18 @@ pub(super) struct TextDropCaretOverlay {
     pub(super) tooltip: SharedString,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DrawingRotationPreview {
+    pub(super) page_index: usize,
+    pub(super) rect: kurbo::Rect,
+    pub(super) angle_deg: f64,
+    pub(super) snapped_5_deg: bool,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct CanvasOverlayExtras {
     pub(super) drawing_preview: Option<(usize, kurbo::Rect)>,
+    pub(super) drawing_rotation_preview: Option<DrawingRotationPreview>,
     pub(super) table_resize_preview: Option<(usize, TableResizePreview)>,
     pub(super) hovered_table_inserter: Option<(usize, TableHandleKind)>,
     pub(super) hovered_hf_target: Option<(usize, HeaderFooterKind)>,

@@ -232,7 +232,9 @@ pub(super) fn render_page_layouts_list(
         .min_h_0()
         .w_full()
         .overflow_y_scrollbar()
-        .p_2()
+        .py_2()
+        .pl_2()
+        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(8.0)))
         .gap_1p5();
 
     for (idx, preset) in section_page_layout_presets().iter().enumerate() {
@@ -439,7 +441,9 @@ pub(crate) fn render_styles_pane_body(
             .min_h_0()
             .w_full()
             .overflow_y_scrollbar()
-            .p_2()
+            .py_2()
+            .pl_2()
+            .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(8.0)))
             .gap_1();
 
         for (idx, row) in rows.iter().enumerate() {
@@ -639,7 +643,7 @@ pub(super) fn render_styles_pane(props: &SidePaneProps<'_>, cat: &Catalog, cx: &
     let pane = v_flex()
         .id("rocx-styles-pane")
         .flex_none()
-        .w(px(280.0))
+        .w(px(crate::ui::side_panes::DEFAULT_PANE_WIDTH_PX))
         .h_full();
     let content = render_styles_pane_body(props, cat, cx);
     SidePaneLogicalDividerEdge::for_panel(ActivePanel::Styles)
@@ -754,7 +758,9 @@ pub(crate) fn render_style_inspector_pane_body(
         .min_h_0()
         .w_full()
         .overflow_y_scrollbar()
-        .p_3()
+        .py_3()
+        .pl_3()
+        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(12.0)))
         .gap_3()
         .child(
             v_flex()
@@ -847,7 +853,7 @@ pub(super) fn render_style_inspector_pane(
     let pane = v_flex()
         .id("rocx-style-inspector-pane")
         .flex_none()
-        .w(px(280.0))
+        .w(px(crate::ui::side_panes::DEFAULT_PANE_WIDTH_PX))
         .h_full();
     let content = render_style_inspector_pane_body(props, cat, cx);
     SidePaneLogicalDividerEdge::for_panel(ActivePanel::StyleInspector)

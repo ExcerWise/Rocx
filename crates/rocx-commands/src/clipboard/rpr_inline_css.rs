@@ -32,6 +32,7 @@ pub(super) fn extract_drawing_image(
         return Ok(None);
     }
     let (width_emu, height_emu, name, alt_text) = extract_drawing_geometry_and_meta(drawing);
+    let props = extract_ooxml_drawing_props(pkg, part_id, drawing);
     Ok(Some(ClipImage {
         bytes: raw.to_vec(),
         content_type: content_type.to_owned(),
@@ -39,6 +40,7 @@ pub(super) fn extract_drawing_image(
         height_emu,
         name,
         alt_text,
+        props,
     }))
 }
 
@@ -507,19 +509,7 @@ pub(super) fn render_wml_inline(
                 push_bounded_str(dst, "<w:br/></w:r>")
             })
         }
-        ClipInline::Image(img) => {
-            let rid = rels.alloc_image(img, out.len())?;
-            let name_attr = escape_html_attr(&img.name)?;
-            let descr_attr = match img.alt_text.as_deref() {
-                Some(d) => format!(" descr=\"{}\"", escape_html_attr(d)?),
-                None => String::new(),
-            };
-            let xml = format!(
-                "<w:r><w:drawing><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><wp:extent cx=\"{}\" cy=\"{}\"/><wp:docPr id=\"1\" name=\"{name_attr}\"{descr_attr}/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"1\" name=\"{name_attr}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>",
-                img.width_emu, img.height_emu, img.width_emu, img.height_emu
-            );
-            push_bounded_str(out, &xml)
-        }
+        ClipInline::Image(img) => render_wml_drawing_image(img, rels, out),
     }
 }
 

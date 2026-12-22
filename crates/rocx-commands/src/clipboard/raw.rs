@@ -5,7 +5,8 @@ use super::{
     MAX_DRAWING_EXTENT_EMU, MAX_TABLE_COLS, MAX_TABLE_ROWS, OoxmlProperty, REL_HYPERLINK_SUFFIX,
     REL_IMAGE_SUFFIX, RawXmlElement, RawXmlNode, Reader, TableCellVerticalAlignment, XmlNamespace,
     XmlVersion, decode_bounded_base64, decode_raster_image, detect_raster_mime,
-    extract_html_block_ppr, finish_html_table, finish_html_table_cell, finish_html_table_row,
+    extract_html_block_ppr, extract_raw_drawing_props, finish_html_table, finish_html_table_cell,
+    finish_html_table_row,
     handle_html_text, is_valid_xml_text, normalize_hex_color, parse_css_color, parse_html_img,
     parse_inline_css_into_rpr, resolve_html_entity, sanitize_css_font_family,
     sanitize_hyperlink_url, start_html_table_cell, start_html_table_row, tag_default_rpr,
@@ -268,7 +269,7 @@ pub(super) fn parse_raw_wml_run(
             }),
             "drawing" => {
                 if let Some(img) = extract_raw_drawing(el, rels)? {
-                    items.push(ClipInline::Image(img));
+                    items.push(ClipInline::Image(Box::new(img)));
                 }
             }
             _ => {}
@@ -356,6 +357,7 @@ pub(super) fn extract_raw_drawing(
     };
     let (mut w, mut h, mut name, mut alt) = (914_400_i64, 914_400_i64, "Picture".to_owned(), None);
     walk_raw_drawing_meta(el, 0, &mut w, &mut h, &mut name, &mut alt);
+    let props = extract_raw_drawing_props(el, rels);
     Ok(Some(ClipImage {
         bytes: bytes.clone(),
         content_type: mime.clone(),
@@ -363,6 +365,7 @@ pub(super) fn extract_raw_drawing(
         height_emu: h.clamp(9_525, MAX_DRAWING_EXTENT_EMU),
         name,
         alt_text: alt,
+        props,
     }))
 }
 
@@ -706,7 +709,7 @@ pub(super) fn handle_html_start(
         state.push_inline(ClipInline::Break { rpr, link });
     } else if tag == "img" {
         if let Some(img) = parse_html_img(e, &mut state.total_image_bytes)? {
-            state.push_inline(ClipInline::Image(img));
+            state.push_inline(ClipInline::Image(Box::new(img)));
         }
     } else if matches!(
         tag.as_str(),

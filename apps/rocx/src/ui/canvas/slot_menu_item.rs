@@ -671,7 +671,14 @@ pub(super) fn paint_canvas_overlays(
             window.paint_quad(fill(caret_bounds, frame.tokens.caret));
         }
     }
-    paint_drawing_overlay(frame, extras.drawing_preview, bounds, window);
+    paint_drawing_overlay(
+        frame,
+        extras.drawing_preview,
+        extras.drawing_rotation_preview,
+        bounds,
+        window,
+        cx,
+    );
     paint_header_footer_dividers(frame, extras.hovered_hf_target, bounds, window);
     paint_text_drop_caret_overlay(frame, extras.text_drop_caret.as_ref(), bounds, window, cx);
     paint_table_inserter_guide(frame, extras.hovered_table_inserter, bounds, window);

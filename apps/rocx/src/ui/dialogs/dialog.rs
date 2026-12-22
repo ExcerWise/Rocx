@@ -334,13 +334,17 @@ pub(super) fn focus_workspace_canvas_deferred(
     current_window: &mut Window,
     cx: &mut Context<AppWorkspaceView>,
 ) {
+    ws.keytips.reset();
+    ws.classic_menu.clear_popup();
+    if ws.dialog_host.take_suppress_workspace_reactivation() {
+        ws.alt_tracker.cancel();
+        return;
+    }
     let target_focus = if dialog_close_returns_to_workspace_root(&ws.state.chrome) {
         ws.focus_handle.clone()
     } else {
         ws.canvas_view.read(cx).focus_handle(cx)
     };
-    ws.keytips.reset();
-    ws.classic_menu.clear_popup();
     if let Some(ws_handle) = ws.dialog_host.workspace_window_handle {
         if ws_handle == current_window.window_handle() {
             ws.alt_tracker.cancel();

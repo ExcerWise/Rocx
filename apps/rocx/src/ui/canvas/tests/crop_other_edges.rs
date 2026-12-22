@@ -293,9 +293,13 @@ fn gutter_pointer_drag_projection_keeps_rotate_anchor_and_text_select_moving() {
         page_index: 0,
         handle: super::super::DrawingHandleKind::Rotate,
         initial_rect: kurbo::Rect::new(40.0, 4.0, 140.0, 84.0),
+        unrotated_rect: kurbo::Rect::new(40.0, 4.0, 140.0, 84.0),
+        base_rotation_deg: 0.0,
         start_page_pt: (90.0, -14.0),
+        raw_delta_pt: (0.0, 0.0),
         current_delta_pt: (0.0, 0.0),
         is_floating: true,
+        constrain_proportions: false,
     };
     let gutter_top_pt = (page0.screen_x_px + 95.0, page0.screen_y_px - 24.0);
     assert!(
@@ -318,9 +322,13 @@ fn gutter_pointer_drag_projection_keeps_rotate_anchor_and_text_select_moving() {
         page_index: 0,
         handle: super::super::DrawingHandleKind::Anchor,
         initial_rect: kurbo::Rect::new(6.0, 40.0, 106.0, 140.0),
+        unrotated_rect: kurbo::Rect::new(6.0, 40.0, 106.0, 140.0),
+        base_rotation_deg: 0.0,
         start_page_pt: (-8.0, 40.0),
+        raw_delta_pt: (0.0, 0.0),
         current_delta_pt: (0.0, 0.0),
         is_floating: true,
+        constrain_proportions: false,
     };
     let gutter_left_pt = (page0.screen_x_px - 20.0, page0.screen_y_px + 60.0);
     assert!(

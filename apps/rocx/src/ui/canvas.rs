@@ -75,26 +75,31 @@ use crate::tile_cache::{PlannerPageBounds, ScheduledTile};
 use crate::ui::AppWorkspaceView;
 use crate::ui::canvas_interaction::DrawingHandleCursorExt as _;
 pub use crate::ui::canvas_interaction::{
-    CanvasContextMenuSnapshot, CanvasFormClickOutcome, DrawingHandleKind, DrawingHit,
-    DrawingSnapGrid, EquationHit, HeaderFooterCanvasOverlay, HeaderFooterPill,
+    CanvasContextMenuSnapshot, CanvasFormClickOutcome, DrawingDragCommitArgs, DrawingHandleKind,
+    DrawingHandleLayoutOpts, DrawingHit, DrawingSnapGrid, EquationHit, HeaderFooterCanvasOverlay, HeaderFooterPill,
     HeaderFooterPillAction, InlineFormPickerKind, InlineFormPickerState, SafeClickLink,
     TextBoxCanvasBadge, active_sdt_for_session, apply_canvas_form_click,
     apply_inline_form_picker_choice, apply_inline_form_picker_date, build_context_menu_snapshot,
-    click_link_at_page_point, commit_drawing_drag, commit_text_move_range,
+    click_link_at_page_point, commit_drawing_drag, commit_drawing_drag_constrained,
+    commit_drawing_drag_rotated, commit_drawing_rotation_drag, commit_text_move_range,
     compute_header_footer_pill_rects, compute_wheel_zoom, drawing_handle_positions,
     drawing_handle_positions_for_drawing, drawing_handle_positions_for_mode,
-    execute_header_footer_pill_action, expanded_uncropped_drawing_rect,
-    extend_selection_during_drag, handle_header_footer_double_click,
-    hit_test_and_select_at_page_point, hit_test_drawing_at_page_point, hit_test_drawing_handle,
-    hit_test_drawing_handle_for_drawing, hit_test_drawing_handle_for_mode,
+    drawing_handle_positions_rotated, execute_header_footer_pill_action,
+    expanded_uncropped_drawing_rect, extend_selection_during_drag,
+    handle_header_footer_double_click, hit_test_and_select_at_page_point,
+    hit_test_drawing_at_page_point, hit_test_drawing_handle, hit_test_drawing_handle_for_drawing,
+    hit_test_drawing_handle_for_mode, hit_test_drawing_handle_rotated,
     hit_test_equation_at_page_point, hit_test_header_footer_pill,
     hit_test_sdt_control_at_page_point, hyperlink_at_page_point, is_canvas_read_only,
-    is_interactive_form_control_kind, is_legacy_form_control_kind,
+    is_interactive_form_control_kind, is_legacy_form_control_kind, is_non_zero_rotation,
     is_page_point_inside_active_selection, is_page_point_inside_cached_selection,
-    is_text_move_self_drop, part_id_to_story_scope, preview_crop_drag, preview_drawing_drag,
-    project_text_move_target, resolve_safe_click_link, sdt_control_center_on_page,
+    is_text_move_self_drop, normalize_rotation_deg, part_id_to_story_scope, preview_crop_drag,
+    preview_crop_drag_rotated, preview_drawing_drag, preview_drawing_drag_constrained,
+    preview_drawing_drag_rotated, preview_drawing_rotation_deg, project_text_move_target,
+    resolve_safe_click_link, rotate_point_around, sdt_control_center_on_page,
     select_drawing_at_hit, select_paragraph_at_page_point, select_word_at_page_point,
-    selected_drawing_crop_fraction, selected_drawing_rect, selection_supports_text_move,
+    selected_drawing_crop_fraction, selected_drawing_rect, selected_drawing_rotation_deg,
+    selected_drawing_unrotated_rect, selection_supports_text_move,
     snap_drawing_drag_delta_with_origin, snap_point_to_grid, snap_pt_to_grid, today_iso_date,
     try_handle_form_tab_key,
 };
@@ -239,6 +244,7 @@ use self::columns_info::{
 };
 pub use self::columns_info::{
     classify_dropped_paths, format_rejected_drops_banner, is_drag_copy_modifier,
+    is_drawing_resize_constrain_modifier, is_drawing_rotation_snap_modifier,
     patch_tile_image_in_slices, tab_alignment_wire, tab_leader_wire,
 };
 pub(crate) use self::columns_info::{
@@ -544,6 +550,8 @@ pub struct CanvasRenderFrame {
     pub selected_drawing_is_shape: bool,
     pub selected_drawing_is_embedded_object: bool,
     pub selected_drawing_crop: CropRectFraction,
+    pub selected_drawing_rotation_deg: f64,
+    pub selected_drawing_unrotated_rect: Option<kurbo::Rect>,
     pub image_crop_mode: bool,
     /// Precomputed direct-canvas table handles for visible editable tables.
     pub table_handles: Vec<TableOverlayHandles>,
@@ -568,6 +576,11 @@ impl CanvasRenderFrame {
         !self.selected_drawing_is_embedded_object
     }
 
+    pub(crate) fn selected_drawing_frame_rect(&self) -> Option<(NodeId, usize, kurbo::Rect, bool)> {
+        self.selected_drawing
+            .map(|(id, p, r, f)| (id, p, self.selected_drawing_unrotated_rect.unwrap_or(r), f))
+    }
+
     pub(crate) fn visible_drawing_handles(
         &self,
         rect: kurbo::Rect,
@@ -576,12 +589,15 @@ impl CanvasRenderFrame {
         if !self.drawing_handles_enabled() {
             return Vec::new();
         }
-        drawing_handle_positions_for_drawing(
+        drawing_handle_positions_rotated(
             rect,
-            is_floating,
-            self.geometry.zoom,
-            false,
-            self.selected_drawing_is_shape,
+            self.selected_drawing_rotation_deg,
+            DrawingHandleLayoutOpts {
+                is_floating,
+                zoom: self.geometry.zoom,
+                crop_mode: false,
+                is_shape: self.selected_drawing_is_shape,
+            },
         )
     }
 
@@ -593,17 +609,20 @@ impl CanvasRenderFrame {
         if !self.drawing_handles_enabled() {
             return None;
         }
-        let (_, d_page, rect, is_floating) = self.selected_drawing?;
+        let (_, d_page, rect, is_floating) = self.selected_drawing_frame_rect()?;
         if d_page != page_idx {
             return None;
         }
-        hit_test_drawing_handle_for_drawing(
+        hit_test_drawing_handle_rotated(
             rect,
-            is_floating,
+            self.selected_drawing_rotation_deg,
             page_pt,
-            self.geometry.zoom,
-            self.image_crop_mode,
-            self.selected_drawing_is_shape,
+            DrawingHandleLayoutOpts {
+                is_floating,
+                zoom: self.geometry.zoom,
+                crop_mode: self.image_crop_mode,
+                is_shape: self.selected_drawing_is_shape,
+            },
         )
     }
 }
@@ -679,9 +698,13 @@ enum CanvasPointerDrag {
         page_index: usize,
         handle: DrawingHandleKind,
         initial_rect: kurbo::Rect,
+        unrotated_rect: kurbo::Rect,
+        base_rotation_deg: f64,
         start_page_pt: (f64, f64),
+        raw_delta_pt: (f64, f64),
         current_delta_pt: (f64, f64),
         is_floating: bool,
+        constrain_proportions: bool,
     },
     TableResize {
         table_id: NodeId,
@@ -780,7 +803,7 @@ enum PastePrepareResult {
 mod input_handler;
 
 mod canvas_render;
-use self::canvas_render::{CanvasOverlayExtras, TextDropCaretOverlay};
+use self::canvas_render::{CanvasOverlayExtras, DrawingRotationPreview, TextDropCaretOverlay};
 
 struct HorizontalRulerArgs {
     pane: SplitPaneFocus,

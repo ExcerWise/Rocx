@@ -107,11 +107,23 @@ pub(super) fn export_selected_drawing(
     let drawing = find_element_in_part(part, drawing_id)
         .ok_or(CommandError::Rejected(StoreRejection::NodeNotFound))?;
     if let Some(img) = extract_drawing_image(pkg, part_id, drawing)? {
+        let ppr = if img.props.anchor.is_none() {
+            find_enclosing_paragraph_elem(&part.root, drawing_id, None, 0)
+                .map(|para| {
+                    extract_paragraph_d8(para)
+                        .into_iter()
+                        .filter(|p| p.local_name == "jc")
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let png_override = (img.content_type == "image/png").then(|| img.bytes.clone());
         let clip_doc = ClipDocument {
             blocks: vec![ClipBlock::Paragraph(ClipParagraph {
-                ppr: Vec::new(),
-                items: vec![ClipInline::Image(img)],
+                ppr,
+                items: vec![ClipInline::Image(Box::new(img))],
             })],
         };
         let mut payload = build_payload_from_clip_doc(&clip_doc, png_override)?;
@@ -145,6 +157,29 @@ pub(super) fn export_selected_drawing(
     Err(CommandError::BadRequest(
         "selected drawing has no valid embedded raster image".to_owned(),
     ))
+}
+
+fn find_enclosing_paragraph_elem<'a>(
+    elem: &'a OoxmlElement,
+    target_id: NodeId,
+    enclosing_para: Option<&'a OoxmlElement>,
+    depth: usize,
+) -> Option<&'a OoxmlElement> {
+    if depth > MAX_BLOCK_WALK_DEPTH {
+        return None;
+    }
+    if elem.id == target_id {
+        return enclosing_para;
+    }
+    let next_para = if elem.kind == NodeKind::Paragraph {
+        Some(elem)
+    } else {
+        enclosing_para
+    };
+    elem.children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find_map(|c| find_enclosing_paragraph_elem(c, target_id, next_para, depth + 1))
 }
 
 pub(super) fn export_table_cells_selection(
@@ -631,7 +666,7 @@ pub(super) fn walk_inline_slice(
                 && range_contains_span(ctx.sel_ranges, pos, pos + 1)
                 && let Some(img) = extract_drawing_image(ctx.pkg, ctx.part_id, elem)?
             {
-                ctx.items.push(ClipInline::Image(img));
+                ctx.items.push(ClipInline::Image(Box::new(img)));
             }
             continue;
         }

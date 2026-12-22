@@ -966,3 +966,5 @@ fn split_paragraph_applies_next_style_at_paragraph_end_in_normal_and_tracked_mod
         .and_then(|p| p.attributes.get("val").cloned());
     assert_eq!(tracked_style.as_deref(), Some("Normal"));
 }
+
+mod delete_selected_drawing;

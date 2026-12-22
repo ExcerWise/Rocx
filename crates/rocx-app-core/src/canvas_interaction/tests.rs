@@ -478,4 +478,7 @@ fn read_anchor_position_xml(
 
 mod context_menu_snapshot;
 mod crop_drag_commit;
+mod free_rotation;
 mod header_footer_canvas;
+mod resize_constrain_aspect;
+mod rotated_frame_handles;

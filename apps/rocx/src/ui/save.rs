@@ -87,6 +87,37 @@ impl AppWorkspaceView {
                 }
                 cx.notify();
             });
+        let image_rotation_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(360.0)
+                .step(1.0)
+                .default_value(0.0)
+        });
+        let image_rotation_sub =
+            cx.subscribe(&image_rotation_slider, |view, _, event: &SliderEvent, cx| {
+                if view.syncing_image_controls {
+                    return;
+                }
+                let (raw_deg, is_release) = match event {
+                    SliderEvent::Change(val) => (val.end(), false),
+                    SliderEvent::Release(val) => (val.end(), true),
+                };
+                let target_deg = f64::from(raw_deg.round().clamp(0.0, 360.0));
+                let group = *view
+                    .rotation_drag_history_group
+                    .get_or_insert_with(|| HistoryGroup::fresh().0);
+                if let Some(ref model) = view.image_pane_model {
+                    let cmd = model.rotation_command(target_deg, Some(group));
+                    if view.state.session.execute_command(cmd).is_ok() {
+                        view.invalidate_document_caches();
+                    }
+                }
+                if is_release {
+                    view.rotation_drag_history_group = None;
+                }
+                cx.notify();
+            });
         let ImageEffectSliders {
             brightness: image_brightness_slider,
             contrast: image_contrast_slider,
@@ -232,8 +263,10 @@ impl AppWorkspaceView {
             image_width_input: None,
             image_height_input: None,
             image_opacity_input: None,
+            image_rotation_input: None,
             image_alt_text_input: None,
             image_opacity_slider,
+            image_rotation_slider,
             image_brightness_slider,
             image_contrast_slider,
             image_saturation_slider,
@@ -241,6 +274,7 @@ impl AppWorkspaceView {
             image_lock_aspect: true,
             syncing_image_controls: false,
             opacity_drag_history_group: None,
+            rotation_drag_history_group: None,
             effects_drag_history_group: None,
             last_selected_drawing: None,
             panel_before_image_selection: None,
@@ -298,7 +332,7 @@ impl AppWorkspaceView {
             canvas_area_bounds: Rc::new(Cell::new(Bounds::default())),
             ribbon_tab_bar_bounds: Rc::new(Cell::new(Bounds::default())),
             _chrome_subscriptions: {
-                let mut subs = vec![zoom_sub, image_opacity_sub];
+                let mut subs = vec![zoom_sub, image_opacity_sub, image_rotation_sub];
                 subs.extend(effect_subs);
                 subs
             },

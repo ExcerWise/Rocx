@@ -125,7 +125,7 @@ pub fn render_comments_pane(props: &CommentsPaneProps<'_>, cx: &App) -> AnyEleme
     let pane = v_flex()
         .id("rocx-comments-pane")
         .flex_none()
-        .w(px(280.0))
+        .w(px(crate::ui::side_panes::DEFAULT_PANE_WIDTH_PX))
         .h_full();
     let header_title = cat.translate("review.showComments");
     let close_tip = cat.translate("common.close");
@@ -176,7 +176,7 @@ pub fn render_reviewing_pane(props: &ReviewingPaneProps<'_>, cx: &App) -> AnyEle
     let pane = v_flex()
         .id("rocx-reviewing-pane")
         .flex_none()
-        .w(px(280.0))
+        .w(px(crate::ui::side_panes::DEFAULT_PANE_WIDTH_PX))
         .h_full();
     let body = render_reviewing_pane_body(props, cx);
 
@@ -303,7 +303,9 @@ pub(super) fn render_comments_thread_list(
         .min_h_0()
         .w_full()
         .overflow_y_scrollbar()
-        .p_2()
+        .py_2()
+        .pl_2()
+        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(8.0)))
         .gap_2();
 
     if props.model.threads.is_empty() {

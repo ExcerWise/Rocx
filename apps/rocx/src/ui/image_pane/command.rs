@@ -182,6 +182,81 @@ impl ImageSidebarModel {
         build_cmd("image.opacity", params)
     }
 
+    /// Returns the normalized rotation angle in `[0.0, 360.0)` degrees.
+    #[must_use]
+    pub fn rotation_deg(&self) -> f64 {
+        rocx_app_core::canvas_interaction::normalize_rotation_deg(
+            f64::from(self.rotation_60k) / 60_000.0,
+        )
+    }
+
+    /// Formats the current rotation angle (`"0°"`, `"45°"`, `"12.5°"`).
+    #[must_use]
+    pub fn formatted_rotation(&self) -> String {
+        let deg = self.rotation_deg();
+        if (deg - deg.round()).abs() < 0.05 {
+            format!("{}°", (deg.round() as i32).rem_euclid(360))
+        } else {
+            format!("{deg:.1}°")
+        }
+    }
+
+    /// Parses user-entered rotation degrees (`"37"`, `"37.5°"`, `"-15 deg"`), normalizing to `[0, 360)`.
+    #[must_use]
+    pub fn parse_rotation_input(raw: &str) -> Option<f64> {
+        let trimmed = raw.trim();
+        let without_deg = if let Some(s) = trimmed.strip_suffix('°') {
+            s.trim()
+        } else if trimmed.len() >= 3 && trimmed[trimmed.len() - 3..].eq_ignore_ascii_case("deg") {
+            trimmed[..trimmed.len() - 3].trim()
+        } else {
+            trimmed
+        };
+        let val: f64 = without_deg.parse().ok()?;
+        if !val.is_finite() || !(-3600.0..=3600.0).contains(&val) {
+            return None;
+        }
+        Some(rocx_app_core::canvas_interaction::normalize_rotation_deg(val))
+    }
+
+    /// Builds an `image.transform` command setting an arbitrary rotation angle in degrees.
+    #[must_use]
+    pub fn rotation_command(&self, deg: f64, history_group: Option<u64>) -> CommandRequest {
+        let rotation_60k = rocx_app_core::canvas_interaction::rotation_deg_to_60k(deg);
+        let mut params = json!({
+            "drawingId": self.drawing_id.0,
+            "rotation60k": rotation_60k,
+        });
+        if let Some(group) = history_group
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("historyGroup".to_owned(), json!(group));
+        }
+        build_cmd("image.transform", params)
+    }
+
+    /// Builds an `image.transform` command stepping rotation by `delta_deg`, or snapping to the
+    /// next/previous 5° multiple when `snap_5_deg` (`Ctrl`) is held.
+    #[must_use]
+    pub fn step_rotation_command(&self, delta_deg: f64, snap_5_deg: bool) -> CommandRequest {
+        let cur = self.rotation_deg();
+        let step = rocx_app_core::canvas_interaction::ROTATION_SNAP_STEP_DEG;
+        let next = if snap_5_deg {
+            if delta_deg > 0.0 {
+                let idx = (cur / step + 1e-6).floor() + 1.0;
+                idx * step
+            } else if delta_deg < 0.0 {
+                let idx = (cur / step - 1e-6).ceil() - 1.0;
+                idx * step
+            } else {
+                cur
+            }
+        } else {
+            cur + delta_deg
+        };
+        self.rotation_command(next, None)
+    }
+
     /// Builds an `image.transform` command rotating ±90° modulo 360°.
     #[must_use]
     pub fn rotate_90_command(&self, clockwise: bool) -> CommandRequest {

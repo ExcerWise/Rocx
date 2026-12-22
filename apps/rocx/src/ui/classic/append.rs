@@ -451,7 +451,12 @@ pub(super) fn append_file_recent_submenu(
         data.recent_label.clone(),
         window,
         cx,
-        move |mut sub, _, _| {
+        move |mut sub, win, _| {
+            let (popup_max_w, text_max_w) = resolve_recent_submenu_max_widths_px(
+                f32::from(win.viewport_size().width),
+                f32::from(win.rem_size()),
+            );
+            sub = sub.max_w(px(popup_max_w));
             for path in &recents {
                 let (name_owned, path_owned) = format_recent_menu_entry(path);
                 let cb = Rc::clone(&on_recent);
@@ -461,16 +466,33 @@ pub(super) fn append_file_recent_submenu(
                         let name_line = name_owned.clone();
                         let path_line = path_owned.clone();
                         v_flex()
+                            .max_w(px(text_max_w))
+                            .overflow_hidden()
                             .gap_0p5()
                             .py_0p5()
                             .child(
                                 div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis_middle()
                                     .text_sm()
+                                    .line_height(gpui_kit::relative(1.35))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(name_line),
                             )
                             .when(!path_line.is_empty(), |col| {
-                                col.child(div().text_xs().opacity(0.72).child(path_line))
+                                col.child(
+                                    div()
+                                        .w_full()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis_middle()
+                                        .text_xs()
+                                        .line_height(gpui_kit::relative(1.35))
+                                        .opacity(0.72)
+                                        .child(path_line),
+                                )
                             })
                     })
                     .icon(lucide_15_icon(IconName::FileText))

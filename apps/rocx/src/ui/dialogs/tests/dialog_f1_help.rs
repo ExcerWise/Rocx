@@ -658,6 +658,25 @@ fn dialog_host_deferred_mount_tracks_generation_and_deduplicates_syncs() {
 }
 
 #[test]
+fn dialog_host_suppress_workspace_reactivation_only_arms_for_open_dialogs_and_clears_once() {
+    let mut host = super::super::DialogHost::default();
+    assert!(!host.suppress_workspace_reactivation_if_dialog_open());
+    assert!(!host.take_suppress_workspace_reactivation());
+
+    for dialog in [ActiveDialog::CompareDocuments, ActiveDialog::MergeDocuments] {
+        host.mounted_dialog = dialog;
+        assert!(host.suppress_workspace_reactivation_if_dialog_open());
+        assert!(host.take_suppress_workspace_reactivation());
+        assert!(!host.take_suppress_workspace_reactivation());
+    }
+
+    host.mounted_dialog = ActiveDialog::CompareDocuments;
+    assert!(host.suppress_workspace_reactivation_if_dialog_open());
+    let _ = host.begin_dialog_mount(ActiveDialog::Font);
+    assert!(!host.take_suppress_workspace_reactivation());
+}
+
+#[test]
 fn dialog_alignment_icons_match_toolbar_slot_icons() {
     use gpui_kit::assets::IconName;
 

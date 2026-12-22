@@ -576,6 +576,16 @@ pub(super) fn find_drawing_box(layout: &DocumentLayout, target: NodeId) -> Optio
                 return Some(d);
             }
         }
+        for hf in page.headers.iter().chain(page.footers.iter()) {
+            if let Some(d) = find_inline_drawing_box(&hf.blocks, target) {
+                return Some(d);
+            }
+        }
+        if let Some(d) = find_inline_drawing_box(&page.footnotes, target)
+            .or_else(|| find_inline_drawing_box(&page.endnotes, target))
+        {
+            return Some(d);
+        }
     }
     None
 }

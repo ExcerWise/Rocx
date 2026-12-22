@@ -86,6 +86,18 @@ impl AppWorkspaceView {
                 created
             }
         };
+        let rot = match self.image_rotation_input.clone() {
+            Some(existing) => existing,
+            None => {
+                let init = model
+                    .as_ref()
+                    .map_or_else(String::new, ImageSidebarModel::formatted_rotation);
+                let created =
+                    self.create_image_pane_input(ImagePaneInputRole::Rotation, init, window, cx);
+                self.image_rotation_input = Some(created.clone());
+                created
+            }
+        };
         let alt = match self.image_alt_text_input.clone() {
             Some(existing) => existing,
             None => {
@@ -105,6 +117,7 @@ impl AppWorkspaceView {
             width: w,
             height: h,
             opacity: op,
+            rotation: rot,
             alt_text: alt,
         }
     }
@@ -129,6 +142,8 @@ impl AppWorkspaceView {
             }
             ImagePaneInputRole::Opacity => ImageSidebarModel::parse_opacity_input(raw)
                 .map(|pct| model.opacity_command(pct, None)),
+            ImagePaneInputRole::Rotation => ImageSidebarModel::parse_rotation_input(raw)
+                .map(|deg| model.rotation_command(deg, None)),
             ImagePaneInputRole::AltText => {
                 if raw.trim() == model.alt_text.trim() {
                     return;
@@ -153,6 +168,7 @@ impl AppWorkspaceView {
             ImagePaneInputRole::Width => model.formatted_width(),
             ImagePaneInputRole::Height => model.formatted_height(),
             ImagePaneInputRole::Opacity => model.formatted_opacity(),
+            ImagePaneInputRole::Rotation => model.formatted_rotation(),
             ImagePaneInputRole::AltText => model.alt_text,
         };
         self.syncing_image_controls = true;
@@ -219,16 +235,28 @@ impl AppWorkspaceView {
         let w_ent = self.image_width_input.clone();
         let h_ent = self.image_height_input.clone();
         let op_ent = self.image_opacity_input.clone();
+        let rot_ent = self.image_rotation_input.clone();
         let alt_ent = self.image_alt_text_input.clone();
         self.syncing_image_controls = true;
         self.sync_image_input_if_unfocused(w_ent.as_ref(), model.formatted_width(), window, cx);
         self.sync_image_input_if_unfocused(h_ent.as_ref(), model.formatted_height(), window, cx);
         self.sync_image_input_if_unfocused(op_ent.as_ref(), model.formatted_opacity(), window, cx);
+        self.sync_image_input_if_unfocused(
+            rot_ent.as_ref(),
+            model.formatted_rotation(),
+            window,
+            cx,
+        );
         self.sync_image_input_if_unfocused(alt_ent.as_ref(), model.alt_text.clone(), window, cx);
         let slider_val = model.opacity_pct as f32;
         if (self.image_opacity_slider.read(cx).value().end() - slider_val).abs() >= 1.0 {
             self.image_opacity_slider
                 .update(cx, |s, cx| s.set_value(slider_val, window, cx));
+        }
+        let rot_slider_val = model.rotation_deg() as f32;
+        if (self.image_rotation_slider.read(cx).value().end() - rot_slider_val).abs() >= 0.5 {
+            self.image_rotation_slider
+                .update(cx, |s, cx| s.set_value(rot_slider_val, window, cx));
         }
         Self::sync_effect_slider(
             &self.image_brightness_slider,

@@ -957,3 +957,51 @@ fn issue12_format_recent_menu_entry_splits_filename_and_full_path() {
     assert_eq!(fallback_name, "Document.docx");
     assert_eq!(fallback_parent, "");
 }
+
+#[test]
+fn resolve_recent_submenu_max_widths_respects_scale_viewport_and_invalid_inputs() {
+    let eps = 1e-4;
+
+    // Standard viewport and default 16px rem size.
+    let (popup, text) = super::resolve_recent_submenu_max_widths_px(1280.0, 16.0);
+    assert!((popup - 500.0).abs() < eps);
+    assert!((text - 456.0).abs() < eps);
+
+    // UI chrome scaling: 0.75x (12px), 1.5x (24px), 2.0x (32px).
+    for rem in [12.0_f32, 24.0, 32.0] {
+        let (popup, text) = super::resolve_recent_submenu_max_widths_px(2560.0, rem);
+        let expected_popup = 31.25 * rem;
+        let expected_chrome = 2.75 * rem;
+        assert!((popup - expected_popup).abs() < eps);
+        assert!(((popup - text) - expected_chrome).abs() < eps);
+    }
+
+    // Narrow viewport at default rem.
+    let (popup, text) = super::resolve_recent_submenu_max_widths_px(400.0, 16.0);
+    assert!((popup - 368.0).abs() < eps);
+    assert!((text - 324.0).abs() < eps);
+
+    // Narrow viewport with large rem.
+    let (popup, text) = super::resolve_recent_submenu_max_widths_px(600.0, 24.0);
+    assert!((popup - 568.0).abs() < eps);
+    assert!(((popup - text) - (2.75 * 24.0)).abs() < eps);
+
+    // Extreme narrow viewport with large scale keeps minimum text column width.
+    let (popup, text) = super::resolve_recent_submenu_max_widths_px(150.0, 32.0);
+    assert!(text >= 96.0 - eps);
+    assert!(((popup - text) - (2.75 * 32.0)).abs() < eps);
+
+    // Non-finite, zero, and negative inputs fall back safely.
+    for (vw, rem) in [
+        (f32::NAN, f32::NAN),
+        (f32::INFINITY, f32::INFINITY),
+        (f32::NEG_INFINITY, f32::NEG_INFINITY),
+        (0.0, 0.0),
+        (-50.0, -16.0),
+    ] {
+        let (popup, text) = super::resolve_recent_submenu_max_widths_px(vw, rem);
+        assert!(popup.is_finite() && text.is_finite());
+        assert!((popup - 500.0).abs() < eps);
+        assert!((text - 456.0).abs() < eps);
+    }
+}

@@ -8,8 +8,8 @@ use super::{
     find_element_in_part, find_inline_drawing_at_pt_in_page, find_inline_drawing_rect_in_page,
     find_inline_spacer_in_page, first_paragraph_in_part, hit_test,
     hit_test_and_select_at_page_point, hit_test_scope_for_story, hyperlink_in_blocks,
-    is_canvas_read_only, json, part_id_to_story_scope, read_existing_drawing_crop,
-    resolve_safe_click_link, word_span_utf16_at,
+    is_canvas_read_only, json, normalize_rotation_deg, part_id_to_story_scope,
+    read_existing_drawing_crop, resolve_safe_click_link, word_span_utf16_at,
 };
 
 /// Projects `(page_index, page_pt)` to a grapheme-aligned target caret and visual caret rect
@@ -240,6 +240,15 @@ pub fn hit_test_drawing_at_page_point(
     for behind in [false, true] {
         for anchor in page.floating_anchors.iter().rev() {
             if anchor.behind_doc == behind && anchor.rect.contains(pt) {
+                if let Some(d) = &anchor.drawing
+                    && super::is_non_zero_rotation(d.rotation_deg)
+                {
+                    let (lx, ly) =
+                        super::rotate_point_around(page_pt, d.rect.center(), -d.rotation_deg);
+                    if !d.rect.contains(kurbo::Point::new(lx, ly)) {
+                        continue;
+                    }
+                }
                 let id = anchor
                     .drawing
                     .as_ref()
@@ -421,6 +430,7 @@ pub fn select_drawing_at_hit(session: &mut EditorSession, hit: &DrawingHit) -> b
         find_drawing_paragraph_id(session.package(), &hit.part_id, hit.drawing_id);
     let next = if current.story() == &story
         && current.focus().part_id == hit.part_id
+        && current.is_caret_collapsed()
         && para_in_hit_part.is_none_or(|pid| pid == current.focus().paragraph_id)
     {
         let mut sel = current.clone();
@@ -468,6 +478,22 @@ pub fn selected_drawing_rect(
         }
     }
     None
+}
+
+/// Returns the normalized rotation angle in `[0.0, 360.0)` degrees for `drawing_id`.
+#[must_use]
+pub fn selected_drawing_rotation_deg(layout: &DocumentLayout, drawing_id: NodeId) -> f64 {
+    super::find_drawing_box(layout, drawing_id)
+        .map_or(0.0, |d| normalize_rotation_deg(d.rotation_deg))
+}
+
+/// Returns the unrotated page-space rectangle for `drawing_id`.
+#[must_use]
+pub fn selected_drawing_unrotated_rect(
+    layout: &DocumentLayout,
+    drawing_id: NodeId,
+) -> Option<kurbo::Rect> {
+    super::find_drawing_box(layout, drawing_id).map(|d| d.rect)
 }
 
 /// Reads the active `<a:srcRect>` crop percentages (`0.0..1.0`) for `drawing_id`.

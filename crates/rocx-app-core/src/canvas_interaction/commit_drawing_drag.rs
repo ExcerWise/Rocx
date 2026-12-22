@@ -5,7 +5,7 @@ use super::{
     DocumentImeController, DrawingHandleKind, DrawingSnapGrid, EMU_PER_POINT, EditorSession,
     MAX_DIALOG_SUGGESTIONS, MIN_DRAWING_EXTENT_PT, NodeId, NodeKind, OoxmlElement, OoxmlNode,
     RevisionInventory, active_revision_node_at_selection, commit_crop_handle_drag,
-    drawing_is_floating, expanded_uncropped_drawing_rect, find_drawing_box,
+    commit_drawing_rotation_drag, drawing_is_floating, expanded_uncropped_drawing_rect,
     find_hyperlink_at_caret, is_comment_authored_by_current_user, json, pick_comment_at_range,
     select_comment_span_range, selection_in_table, slice_utf16_str,
 };
@@ -236,6 +236,93 @@ pub fn preview_drawing_drag_snapped(
     preview_drawing_drag(initial_rect, kind, delta)
 }
 
+/// Computes live preview bounds during a drawing handle drag, optionally locking aspect ratio.
+#[must_use]
+pub fn preview_drawing_drag_constrained(
+    initial_rect: kurbo::Rect,
+    kind: DrawingHandleKind,
+    delta_pt: (f64, f64),
+    constrain_proportions: bool,
+) -> kurbo::Rect {
+    if !constrain_proportions || !kind.is_resize_handle() {
+        return preview_drawing_drag(initial_rect, kind, delta_pt);
+    }
+    let w0 = initial_rect.width();
+    let h0 = initial_rect.height();
+    if !initial_rect.x0.is_finite()
+        || !initial_rect.y0.is_finite()
+        || !initial_rect.x1.is_finite()
+        || !initial_rect.y1.is_finite()
+        || !w0.is_finite()
+        || !h0.is_finite()
+        || w0 <= 0.0
+        || h0 <= 0.0
+    {
+        return preview_drawing_drag(initial_rect, kind, delta_pt);
+    }
+    let dx = if delta_pt.0.is_finite() {
+        delta_pt.0
+    } else {
+        0.0
+    };
+    let dy = if delta_pt.1.is_finite() {
+        delta_pt.1
+    } else {
+        0.0
+    };
+    let s_min = (MIN_DRAWING_EXTENT_PT / w0).max(MIN_DRAWING_EXTENT_PT / h0);
+    let dominant = |sx: f64, sy: f64| {
+        if (sx - 1.0).abs() >= (sy - 1.0).abs() {
+            sx
+        } else {
+            sy
+        }
+    };
+    let raw_scale = match kind {
+        DrawingHandleKind::TopLeft => dominant((w0 - dx) / w0, (h0 - dy) / h0),
+        DrawingHandleKind::TopRight => dominant((w0 + dx) / w0, (h0 - dy) / h0),
+        DrawingHandleKind::BottomLeft => dominant((w0 - dx) / w0, (h0 + dy) / h0),
+        DrawingHandleKind::BottomRight => dominant((w0 + dx) / w0, (h0 + dy) / h0),
+        DrawingHandleKind::TopCenter => (h0 - dy) / h0,
+        DrawingHandleKind::BottomCenter => (h0 + dy) / h0,
+        DrawingHandleKind::MiddleLeft => (w0 - dx) / w0,
+        DrawingHandleKind::MiddleRight => (w0 + dx) / w0,
+        _ => return preview_drawing_drag(initial_rect, kind, delta_pt),
+    };
+    let scale = raw_scale.max(s_min);
+    let w = w0 * scale;
+    let h = h0 * scale;
+    let cx = 0.5 * (initial_rect.x0 + initial_rect.x1);
+    let cy = 0.5 * (initial_rect.y0 + initial_rect.y1);
+    match kind {
+        DrawingHandleKind::TopLeft => {
+            kurbo::Rect::new(initial_rect.x1 - w, initial_rect.y1 - h, initial_rect.x1, initial_rect.y1)
+        }
+        DrawingHandleKind::TopRight => {
+            kurbo::Rect::new(initial_rect.x0, initial_rect.y1 - h, initial_rect.x0 + w, initial_rect.y1)
+        }
+        DrawingHandleKind::BottomLeft => {
+            kurbo::Rect::new(initial_rect.x1 - w, initial_rect.y0, initial_rect.x1, initial_rect.y0 + h)
+        }
+        DrawingHandleKind::BottomRight => {
+            kurbo::Rect::new(initial_rect.x0, initial_rect.y0, initial_rect.x0 + w, initial_rect.y0 + h)
+        }
+        DrawingHandleKind::TopCenter => {
+            kurbo::Rect::new(cx - 0.5 * w, initial_rect.y1 - h, cx + 0.5 * w, initial_rect.y1)
+        }
+        DrawingHandleKind::BottomCenter => {
+            kurbo::Rect::new(cx - 0.5 * w, initial_rect.y0, cx + 0.5 * w, initial_rect.y0 + h)
+        }
+        DrawingHandleKind::MiddleLeft => {
+            kurbo::Rect::new(initial_rect.x1 - w, cy - 0.5 * h, initial_rect.x1, cy + 0.5 * h)
+        }
+        DrawingHandleKind::MiddleRight => {
+            kurbo::Rect::new(initial_rect.x0, cy - 0.5 * h, initial_rect.x0 + w, cy + 0.5 * h)
+        }
+        _ => preview_drawing_drag(initial_rect, kind, delta_pt),
+    }
+}
+
 /// Commits an atomic drawing resize/crop/rotate/anchor command after drag release.
 pub fn commit_drawing_drag(
     session: &mut EditorSession,
@@ -243,6 +330,18 @@ pub fn commit_drawing_drag(
     kind: DrawingHandleKind,
     initial_rect: kurbo::Rect,
     delta_pt: (f64, f64),
+) -> Result<bool, CommandError> {
+    commit_drawing_drag_constrained(session, drawing_id, kind, initial_rect, delta_pt, false)
+}
+
+/// Commits an atomic drawing drag command, optionally locking resize proportions.
+pub fn commit_drawing_drag_constrained(
+    session: &mut EditorSession,
+    drawing_id: NodeId,
+    kind: DrawingHandleKind,
+    initial_rect: kurbo::Rect,
+    delta_pt: (f64, f64),
+    constrain_proportions: bool,
 ) -> Result<bool, CommandError> {
     match kind {
         DrawingHandleKind::TopLeft
@@ -253,7 +352,12 @@ pub fn commit_drawing_drag(
         | DrawingHandleKind::BottomLeft
         | DrawingHandleKind::BottomCenter
         | DrawingHandleKind::BottomRight => {
-            let preview = preview_drawing_drag(initial_rect, kind, delta_pt);
+            let preview = preview_drawing_drag_constrained(
+                initial_rect,
+                kind,
+                delta_pt,
+                constrain_proportions,
+            );
             let width_emu =
                 ((preview.width().max(MIN_DRAWING_EXTENT_PT)) * EMU_PER_POINT).round() as i64;
             let height_emu =
@@ -265,7 +369,11 @@ pub fn commit_drawing_drag(
                     | DrawingHandleKind::TopRight
                     | DrawingHandleKind::MiddleLeft
                     | DrawingHandleKind::BottomLeft
-            );
+            ) || (constrain_proportions
+                && matches!(
+                    kind,
+                    DrawingHandleKind::BottomCenter | DrawingHandleKind::MiddleRight
+                ));
             let params = if moves_origin && drawing_is_floating(session, drawing_id) {
                 json!({
                     "drawingId": drawing_id.0,
@@ -290,20 +398,16 @@ pub fn commit_drawing_drag(
             Ok(out.changed)
         }
         DrawingHandleKind::Rotate => {
-            let base_deg = session
-                .cached_layout()
-                .and_then(|l| find_drawing_box(l, drawing_id))
-                .map_or(0.0, |d| d.rotation_deg);
-            let target_deg = base_deg + delta_pt.0 * 1.5;
-            let rotation_60k = (target_deg * 60_000.0).round() as i32;
-            let out = session.execute_command(CommandRequest::new(
-                CommandId::new("image.transform")?,
-                json!({
-                    "drawingId": drawing_id.0,
-                    "rotation60k": rotation_60k
-                }),
-            ))?;
-            Ok(out.changed)
+            let start = (initial_rect.center().x, initial_rect.y0 - 18.0);
+            let current = (start.0 + delta_pt.0, start.1 + delta_pt.1);
+            commit_drawing_rotation_drag(
+                session,
+                drawing_id,
+                initial_rect,
+                start,
+                current,
+                constrain_proportions,
+            )
         }
         DrawingHandleKind::CropTopLeft
         | DrawingHandleKind::CropTop

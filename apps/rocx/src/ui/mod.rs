@@ -143,6 +143,7 @@ use crate::ui::canvas::{
     inject_os_clipboard_if_needed, is_canvas_read_only, is_ruler_read_only,
     layout_page_border_comment_icons, next_ruler_tab_alignment, render_document_workspace,
     resolve_pane_ruler_page_index, selected_drawing_crop_fraction, selected_drawing_rect,
+    selected_drawing_rotation_deg, selected_drawing_unrotated_rect,
     sync_os_clipboard_after_copy,
 };
 pub use crate::ui::canvas::{
@@ -580,8 +581,10 @@ pub struct AppWorkspaceView {
     image_width_input: Option<Entity<InputState>>,
     image_height_input: Option<Entity<InputState>>,
     image_opacity_input: Option<Entity<InputState>>,
+    image_rotation_input: Option<Entity<InputState>>,
     image_alt_text_input: Option<Entity<InputState>>,
     image_opacity_slider: Entity<SliderState>,
+    image_rotation_slider: Entity<SliderState>,
     image_brightness_slider: Entity<SliderState>,
     image_contrast_slider: Entity<SliderState>,
     image_saturation_slider: Entity<SliderState>,
@@ -589,6 +592,7 @@ pub struct AppWorkspaceView {
     image_lock_aspect: bool,
     syncing_image_controls: bool,
     opacity_drag_history_group: Option<u64>,
+    rotation_drag_history_group: Option<u64>,
     effects_drag_history_group: Option<u64>,
     last_selected_drawing: Option<NodeId>,
     panel_before_image_selection: Option<ActivePanel>,
@@ -668,6 +672,8 @@ struct SharedPaneFrameInputs<'a> {
     selected_drawing_is_shape: bool,
     selected_drawing_is_embedded_object: bool,
     selected_drawing_crop: rocx_layout::CropRectFraction,
+    selected_drawing_rotation_deg: f64,
+    selected_drawing_unrotated_rect: Option<kurbo::Rect>,
     image_crop_mode: bool,
     active_table_id: Option<NodeId>,
     ruler_unit: RulerUnit,
@@ -720,6 +726,7 @@ enum ImagePaneInputRole {
     Width,
     Height,
     Opacity,
+    Rotation,
     AltText,
 }
 
@@ -727,6 +734,7 @@ struct ImagePaneInputEntities {
     width: Entity<InputState>,
     height: Entity<InputState>,
     opacity: Entity<InputState>,
+    rotation: Entity<InputState>,
     alt_text: Entity<InputState>,
 }
 
@@ -839,6 +847,7 @@ struct SidePaneRenderInputs<'a> {
     image_width: &'a Entity<InputState>,
     image_height: &'a Entity<InputState>,
     image_opacity: &'a Entity<InputState>,
+    image_rotation: &'a Entity<InputState>,
     image_alt_text: &'a Entity<InputState>,
 }
 

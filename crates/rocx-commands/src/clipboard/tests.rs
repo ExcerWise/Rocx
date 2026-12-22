@@ -215,14 +215,15 @@ fn assert_mid_materialization_error_rollback() {
                         rpr: Vec::new(),
                         link: None,
                     },
-                    super::ClipInline::Image(super::ClipImage {
+                    super::ClipInline::Image(Box::new(super::ClipImage {
                         bytes: TINY_PNG_BYTES.to_vec(),
                         content_type: "image/png".to_owned(),
                         width_emu: 914_400,
                         height_emu: 914_400,
                         name: "Tmp".to_owned(),
                         alt_text: None,
-                    }),
+                        props: super::ClipImageProps::default(),
+                    })),
                 ],
             }),
             super::ClipBlock::Paragraph(super::ClipParagraph {
@@ -254,5 +255,6 @@ fn assert_mid_materialization_error_rollback() {
     );
 }
 
+mod image_props_roundtrip;
 mod ooxml_word_html;
 mod original_mode_copy;

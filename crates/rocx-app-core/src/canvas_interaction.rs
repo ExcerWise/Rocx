@@ -115,6 +115,22 @@ impl DrawingHandleKind {
         )
     }
 
+    /// Returns `true` when this handle resizes the drawing bounding box.
+    #[must_use]
+    pub const fn is_resize_handle(self) -> bool {
+        matches!(
+            self,
+            Self::TopLeft
+                | Self::TopCenter
+                | Self::TopRight
+                | Self::MiddleLeft
+                | Self::MiddleRight
+                | Self::BottomLeft
+                | Self::BottomCenter
+                | Self::BottomRight
+        )
+    }
+
     /// Returns the platform-agnostic pointer cursor role for this drawing handle.
     #[must_use]
     pub const fn cursor_kind(self) -> HandleCursorKind {
@@ -132,6 +148,31 @@ impl DrawingHandleKind {
                 HandleCursorKind::ResizeLeftRight
             }
             Self::Rotate | Self::Anchor => HandleCursorKind::PointingHand,
+        }
+    }
+
+    /// Returns the pointer cursor role rotated to match `rotation_deg` for resize/crop handles.
+    #[must_use]
+    pub fn cursor_kind_rotated(self, rotation_deg: f64) -> HandleCursorKind {
+        let base_deg = match self {
+            Self::MiddleLeft | Self::MiddleRight | Self::CropLeft | Self::CropRight => 0.0,
+            Self::TopLeft | Self::BottomRight | Self::CropTopLeft | Self::CropBottomRight => 45.0,
+            Self::TopCenter | Self::BottomCenter | Self::CropTop | Self::CropBottom => 90.0,
+            Self::TopRight | Self::BottomLeft | Self::CropTopRight | Self::CropBottomLeft => 135.0,
+            Self::Rotate | Self::Anchor => return HandleCursorKind::PointingHand,
+        };
+        if !rotation_deg.is_finite() {
+            return self.cursor_kind();
+        }
+        let norm = normalize_rotation_deg(base_deg + rotation_deg).rem_euclid(180.0);
+        if !(22.5..157.5).contains(&norm) {
+            HandleCursorKind::ResizeLeftRight
+        } else if norm < 67.5 {
+            HandleCursorKind::ResizeUpLeftDownRight
+        } else if norm < 112.5 {
+            HandleCursorKind::ResizeUpDown
+        } else {
+            HandleCursorKind::ResizeUpRightDownLeft
         }
     }
 }
@@ -169,15 +210,26 @@ pub use self::inline_textbox_badges::{
     hit_test_equation_at_page_point, hit_test_subdocument_at_page_point, hyperlink_at_page_point,
     is_text_move_self_drop, project_text_move_target, select_drawing_at_hit,
     select_paragraph_at_page_point, select_subdocument_at_hit, select_word_at_page_point,
-    selected_drawing_crop_fraction, selected_drawing_rect,
+    selected_drawing_crop_fraction, selected_drawing_rect, selected_drawing_rotation_deg,
+    selected_drawing_unrotated_rect,
 };
 
 mod commit_drawing_drag;
 use self::commit_drawing_drag::leaf_utf16_len;
 pub use self::commit_drawing_drag::{
-    build_context_menu_snapshot, commit_drawing_drag, preview_crop_drag, preview_drawing_drag,
+    build_context_menu_snapshot, commit_drawing_drag, commit_drawing_drag_constrained,
+    preview_crop_drag, preview_drawing_drag, preview_drawing_drag_constrained,
     preview_drawing_drag_snapped, snap_drawing_drag_delta, snap_drawing_drag_delta_with_origin,
     snap_point_to_grid, snap_pt_to_grid,
+};
+
+mod rotated_drawing_drag;
+pub use self::rotated_drawing_drag::{
+    DrawingDragCommitArgs, DrawingHandleLayoutOpts, ROTATION_SNAP_STEP_DEG,
+    commit_drawing_drag_rotated, commit_drawing_rotation_drag, drawing_handle_positions_rotated,
+    hit_test_drawing_handle_rotated, is_non_zero_rotation, normalize_rotation_deg,
+    preview_crop_drag_rotated, preview_drawing_drag_rotated, preview_drawing_rotation_deg,
+    rotate_point_around, rotate_vec, rotated_aabb_size, rotation_deg_to_60k, snap_rotation_deg,
 };
 
 mod rev_inline_elem;
@@ -197,9 +249,10 @@ pub use self::floating_crop_position::{
     is_interactive_form_control_kind, is_legacy_form_control_kind, sdt_control_center_on_page,
 };
 use self::floating_crop_position::{
-    commit_crop_handle_drag, drawing_is_floating, find_drawing_box, find_drawing_paragraph_id,
-    find_drawing_part_id_in_page, find_inline_drawing_rect_in_page, first_paragraph_in_part,
-    read_existing_drawing_crop,
+    commit_crop_handle_drag, compute_crop_horizontal, compute_crop_vertical, drawing_is_floating,
+    find_drawing_box, find_drawing_paragraph_id, find_drawing_part_id_in_page,
+    find_inline_drawing_rect_in_page, first_paragraph_in_part, read_existing_drawing_crop,
+    read_existing_drawing_extent_emu,
 };
 
 mod canvas_form_click;

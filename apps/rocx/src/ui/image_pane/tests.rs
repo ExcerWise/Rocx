@@ -281,3 +281,63 @@ fn sidebar_reads_and_builds_color_mode_slider_and_reset_effect_commands() {
     let after_reset = ImageSidebarModel::from_session(&session, MeasurementSystem::Metric).unwrap();
     assert!(after_reset.effects.is_identity());
 }
+
+#[test]
+fn free_rotation_parse_format_command_and_ctrl_5_deg_step() {
+    assert_eq!(ImageSidebarModel::parse_rotation_input("0"), Some(0.0));
+    assert_eq!(ImageSidebarModel::parse_rotation_input("37"), Some(37.0));
+    assert_eq!(
+        ImageSidebarModel::parse_rotation_input(" 37.5° "),
+        Some(37.5)
+    );
+    assert_eq!(
+        ImageSidebarModel::parse_rotation_input("45 deg"),
+        Some(45.0)
+    );
+    assert_eq!(
+        ImageSidebarModel::parse_rotation_input("-15"),
+        Some(345.0)
+    );
+    assert_eq!(ImageSidebarModel::parse_rotation_input("360"), Some(0.0));
+    assert_eq!(ImageSidebarModel::parse_rotation_input("4000"), None);
+    assert_eq!(ImageSidebarModel::parse_rotation_input("NaN"), None);
+    assert_eq!(ImageSidebarModel::parse_rotation_input("abc"), None);
+
+    let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+    insert_selected_image(&mut session, 100, 100);
+    let mut model = ImageSidebarModel::from_session(&session, MeasurementSystem::Metric).unwrap();
+    assert_eq!(model.formatted_rotation(), "0°");
+
+    let cmd_free = model.rotation_command(37.5, Some(99));
+    assert_eq!(cmd_free.params["rotation60k"], json!(2_250_000));
+    assert_eq!(cmd_free.params["historyGroup"], json!(99));
+    let cmd_no_grp = model.rotation_command(12.0, None);
+    assert!(cmd_no_grp.params.get("historyGroup").is_none());
+
+    model.rotation_60k = 720_000; // 12°
+    assert_eq!(model.formatted_rotation(), "12°");
+    assert_eq!(
+        model.step_rotation_command(1.0, false).params["rotation60k"],
+        json!(780_000)
+    ); // 13°
+    assert_eq!(
+        model.step_rotation_command(1.0, true).params["rotation60k"],
+        json!(900_000)
+    ); // 15°
+    assert_eq!(
+        model.step_rotation_command(-1.0, true).params["rotation60k"],
+        json!(600_000)
+    ); // 10°
+
+    model.rotation_60k = 900_000; // 15°
+    assert_eq!(
+        model.step_rotation_command(1.0, true).params["rotation60k"],
+        json!(1_200_000)
+    ); // 20°
+
+    model.rotation_60k = 0; // 0°
+    assert_eq!(
+        model.step_rotation_command(-1.0, true).params["rotation60k"],
+        json!(21_300_000)
+    ); // 355°
+}

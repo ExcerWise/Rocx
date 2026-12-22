@@ -59,6 +59,8 @@ fn embedded_object_suppresses_transform_handles_on_frame() {
         selected_drawing_is_shape: false,
         selected_drawing_is_embedded_object: false,
         selected_drawing_crop: rocx_layout::CropRectFraction::default(),
+        selected_drawing_rotation_deg: 0.0,
+        selected_drawing_unrotated_rect: None,
         image_crop_mode: false,
         table_handles: Vec::new(),
         active_table_id: None,

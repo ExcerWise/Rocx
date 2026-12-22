@@ -4,7 +4,8 @@ use super::{
     MaterializeConfig, NodeId, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlProperty,
     OrderedSelection, ParagraphOffsetMap, PartId, PasteMode, StoreRejection, StoryScope,
     TrackedAuthoringConfig, TrackedAuthoringEngine, TrackedDeleteView, TransactionOptions,
-    TreeDocOp, TreePackageStore, XmlNamespace, collect_story_paragraphs,
+    TreeDocOp, TreePackageStore, XmlNamespace, build_image_post_insert_ops,
+    collect_story_paragraphs,
     delete_non_collapsed_in_store, extract_run_d8_props_at_offset, find_element_in_part,
     insert_clip_table, is_skipped_visible_elem, parse_plain_text, project_final_paragraph_text,
     render_plain_text, story_part, story_part_id, upsert_prop,
@@ -122,8 +123,13 @@ pub(super) fn delete_selection_for_paste(
             [TreeDocOp::DeleteDrawing { drawing_id }],
             TransactionOptions::with_history(false),
         )?;
-        let off = usize::try_from(ordered.start.utf16_offset).unwrap_or(0);
-        return Ok((ordered.start.paragraph_id, off));
+        let raw_off = usize::try_from(ordered.start.utf16_offset).unwrap_or(0);
+        let max_off = story_part(store.package(), story)
+            .and_then(|part| find_element_in_part(part, ordered.start.paragraph_id))
+            .map_or(0, |para| {
+                project_final_paragraph_text(para).encode_utf16().count()
+            });
+        return Ok((ordered.start.paragraph_id, raw_off.min(max_off)));
     }
 
     if !sel.table_cells().is_empty() {
@@ -378,6 +384,13 @@ pub(super) fn insert_clip_paragraph(
     }
     let paste_start = cursor.1;
     let can_wrap_links = !offset_inside_hyperlink(store.package(), story, cursor.0, paste_start);
+    let dest_para_was_empty = story_part(store.package(), story)
+        .and_then(|part| find_element_in_part(part, cursor.0))
+        .is_some_and(|para| project_final_paragraph_text(para).is_empty());
+    let is_standalone_inline_img = matches!(
+        p.items.as_slice(),
+        [ClipInline::Image(img)] if img.props.anchor.is_none()
+    );
     let mut ops = Vec::new();
     let mut link_spans: Vec<(usize, usize, ClipLink)> = Vec::new();
     let mut active_link: Option<(usize, usize, ClipLink)> = None;
@@ -454,7 +467,7 @@ pub(super) fn insert_clip_paragraph(
                     )?;
                 }
                 let start = cursor.1;
-                store.transact_story(
+                let change = store.transact_story(
                     story.clone(),
                     [TreeDocOp::InsertDrawing {
                         paragraph_id: cursor.0,
@@ -465,10 +478,25 @@ pub(super) fn insert_clip_paragraph(
                         bytes: img.bytes.clone(),
                         name: img.name.clone(),
                         alt_text: img.alt_text.clone(),
-                        anchor: None,
+                        anchor: img.props.anchor.clone(),
                     }],
                     TransactionOptions::with_history(false),
                 )?;
+                let drawing_id = story_part(store.package(), story).and_then(|part| {
+                    change.created_nodes.iter().copied().find(|&id| {
+                        find_element_in_part(part, id).is_some_and(|e| e.kind == NodeKind::Drawing)
+                    })
+                });
+                if let Some(did) = drawing_id {
+                    let post_ops = build_image_post_insert_ops(did, &img.props);
+                    if !post_ops.is_empty() {
+                        store.transact_story(
+                            story.clone(),
+                            post_ops,
+                            TransactionOptions::with_history(false),
+                        )?;
+                    }
+                }
                 cursor.1 = start + 1;
                 changed = true;
             }
@@ -478,7 +506,10 @@ pub(super) fn insert_clip_paragraph(
         link_spans.push(prev);
     }
 
-    if mode == PasteMode::KeepSourceFormatting && is_new_para && !p.ppr.is_empty() {
+    if mode == PasteMode::KeepSourceFormatting
+        && (is_new_para || (dest_para_was_empty && is_standalone_inline_img))
+        && !p.ppr.is_empty()
+    {
         ops.push(TreeDocOp::SetParagraphProperties {
             paragraph_id: cursor.0,
             properties: p.ppr.clone(),

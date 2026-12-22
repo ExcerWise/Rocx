@@ -779,7 +779,12 @@ pub(super) fn exec_image_transform(
     let rotation_60k = opt_i32(map, "rotation60k")?;
     let flip_h = opt_bool(map, "flipH")?;
     let flip_v = opt_bool(map, "flipV")?;
+    let history_group = opt_u64(map, "historyGroup")?;
     let story = session.selection().story().clone();
+    let mut opts = TransactionOptions::interactive();
+    if let Some(group) = history_group {
+        opts.history_group = Some(HistoryGroup::new(group));
+    }
     session.transact_story(
         story,
         [TreeDocOp::TransformDrawing {
@@ -788,7 +793,7 @@ pub(super) fn exec_image_transform(
             flip_h,
             flip_v,
         }],
-        TransactionOptions::interactive(),
+        opts,
     )?;
     Ok((true, json!({})))
 }

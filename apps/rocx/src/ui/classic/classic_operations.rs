@@ -450,6 +450,31 @@ pub(super) fn resolve_classic_leaf_row_layout(
     (sc, gutter)
 }
 
+/// Computes `(popup_max_width_px, text_max_width_px)` for the Classic `File -> Recent` submenu,
+/// bounded by `PopupMenu`'s default rem cap and the current viewport width.
+#[must_use]
+pub(super) fn resolve_recent_submenu_max_widths_px(
+    viewport_width_px: f32,
+    rem_size_px: f32,
+) -> (f32, f32) {
+    let rem = if rem_size_px.is_finite() && rem_size_px > 0.0 {
+        rem_size_px.clamp(8.0, 48.0)
+    } else {
+        16.0
+    };
+    let default_popup = RECENT_SUBMENU_DEFAULT_MAX_WIDTH_REMS * rem;
+    let chrome_px = RECENT_SUBMENU_ITEM_CHROME_REMS * rem;
+    let min_popup =
+        (RECENT_SUBMENU_MIN_TEXT_WIDTH_PX + chrome_px).max(RECENT_SUBMENU_MIN_POPUP_WIDTH_PX);
+    let popup_max = if viewport_width_px.is_finite() && viewport_width_px > 0.0 {
+        default_popup.min((viewport_width_px - RECENT_SUBMENU_VIEWPORT_MARGIN_PX).max(min_popup))
+    } else {
+        default_popup
+    };
+    let text_max = popup_max - chrome_px;
+    (popup_max, text_max)
+}
+
 pub(super) fn classic_leaf_popup_menu_item(
     label: String,
     shortcut: Option<String>,

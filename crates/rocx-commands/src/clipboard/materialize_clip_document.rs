@@ -121,6 +121,7 @@ pub(super) fn parse_html_img(
         height_emu,
         name: "Pasted Image".to_owned(),
         alt_text: alt,
+        props: ClipImageProps::default(),
     }))
 }
 
@@ -350,14 +351,15 @@ pub(super) fn parse_png_bytes(bytes: &[u8]) -> Result<ClipDocument, CommandError
     Ok(ClipDocument {
         blocks: vec![ClipBlock::Paragraph(ClipParagraph {
             ppr: Vec::new(),
-            items: vec![ClipInline::Image(ClipImage {
+            items: vec![ClipInline::Image(Box::new(ClipImage {
                 bytes: bytes.to_vec(),
                 content_type: mime.to_owned(),
                 width_emu,
                 height_emu,
                 name: "Pasted Image".to_owned(),
                 alt_text: None,
-            })],
+                props: ClipImageProps::default(),
+            }))],
         })],
     })
 }

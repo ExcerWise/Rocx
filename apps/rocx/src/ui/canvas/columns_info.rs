@@ -564,6 +564,18 @@ pub const fn is_drag_copy_modifier(modifiers: &Modifiers) -> bool {
     }
 }
 
+/// Returns `true` when `Ctrl` is held to constrain image proportions while resizing.
+#[must_use]
+pub const fn is_drawing_resize_constrain_modifier(modifiers: &Modifiers) -> bool {
+    modifiers.control
+}
+
+/// Returns `true` when `Ctrl` is held to snap drawing rotation to 5° steps.
+#[must_use]
+pub const fn is_drawing_rotation_snap_modifier(modifiers: &Modifiers) -> bool {
+    modifiers.control
+}
+
 /// Arms a [`TextMoveDragState`] if `(page_index, page_pt)` falls inside an editable non-collapsed
 /// selection.
 pub(crate) fn try_arm_text_move_drag(

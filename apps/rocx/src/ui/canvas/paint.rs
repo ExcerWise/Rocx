@@ -532,15 +532,161 @@ pub(super) fn paint_crop_bracket_handle(
     }
 }
 
+struct RotatedViewport<'a> {
+    page: &'a PageViewportRect,
+    bounds: Bounds<Pixels>,
+    zoom: f64,
+}
+
+impl RotatedViewport<'_> {
+    fn to_win(&self, pt: (f64, f64)) -> Point<Pixels> {
+        point(
+            self.bounds.origin.x + px((self.page.screen_x_px + pt.0 * self.zoom) as f32),
+            self.bounds.origin.y
+                + px((self.page.screen_y_px + (pt.1 - self.page.visible_y_min_pt) * self.zoom) as f32),
+        )
+    }
+
+    fn stroke_rect_outline(
+        &self,
+        rect: kurbo::Rect,
+        pivot: kurbo::Point,
+        angle_deg: f64,
+        stroke_px: f32,
+        color: Hsla,
+        window: &mut Window,
+    ) {
+        let mut outline = PathBuilder::stroke(px(stroke_px));
+        let c0 = self.to_win(rotate_point_around((rect.x0, rect.y0), pivot, angle_deg));
+        let c1 = self.to_win(rotate_point_around((rect.x1, rect.y0), pivot, angle_deg));
+        let c2 = self.to_win(rotate_point_around((rect.x1, rect.y1), pivot, angle_deg));
+        let c3 = self.to_win(rotate_point_around((rect.x0, rect.y1), pivot, angle_deg));
+        outline.move_to(c0);
+        outline.line_to(c1);
+        outline.line_to(c2);
+        outline.line_to(c3);
+        outline.close();
+        if let Ok(path) = outline.build() {
+            window.paint_path(path, color);
+        }
+    }
+
+    fn paint_handle_quad(
+        &self,
+        kind: DrawingHandleKind,
+        pt_page: (f64, f64),
+        tokens: DocumentSurfaceTokens,
+        window: &mut Window,
+    ) {
+        let p = self.to_win(pt_page);
+        let size_px = if matches!(kind, DrawingHandleKind::Anchor) {
+            px(9.0)
+        } else {
+            px(7.0)
+        };
+        let half = size_px * 0.5;
+        let is_rotate = matches!(kind, DrawingHandleKind::Rotate);
+        let bg = if matches!(kind, DrawingHandleKind::Rotate | DrawingHandleKind::Anchor) {
+            tokens.drawing_outline
+        } else {
+            tokens.drawing_handle_fill
+        };
+        window.paint_quad(PaintQuad {
+            bounds: Bounds {
+                origin: point(p.x - half, p.y - half),
+                size: size(size_px, size_px),
+            },
+            corner_radii: if is_rotate {
+                Corners::all(half)
+            } else {
+                Corners::default()
+            },
+            background: bg.into(),
+            border_widths: Edges::all(px(1.0)),
+            border_color: tokens.drawing_outline,
+            border_style: BorderStyle::Solid,
+        });
+    }
+
+    fn paint_rotate_stem(
+        &self,
+        rect: kurbo::Rect,
+        angle_deg: f64,
+        color: Hsla,
+        window: &mut Window,
+    ) -> Point<Pixels> {
+        let mid_x = (rect.x0 + rect.x1) * 0.5;
+        let pivot = rect.center();
+        let stem_base = self.to_win(rotate_point_around((mid_x, rect.y0), pivot, angle_deg));
+        let knob = self.to_win(rotate_point_around(
+            (mid_x, rect.y0 - 18.0 / self.zoom),
+            pivot,
+            angle_deg,
+        ));
+        let mut stem = PathBuilder::stroke(px(1.25));
+        stem.move_to(stem_base);
+        stem.line_to(knob);
+        if let Ok(path) = stem.build() {
+            window.paint_path(path, color);
+        }
+        knob
+    }
+}
+
 pub(super) fn paint_crop_mode_overlay(
     frame: &CanvasRenderFrame,
     drawing: (usize, kurbo::Rect, kurbo::Rect, bool),
-    box_bounds: Bounds<Pixels>,
+    box_bounds: Option<Bounds<Pixels>>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
     let (page_idx, initial_rect, active_rect, is_floating) = drawing;
+    let angle_deg = frame.selected_drawing_rotation_deg;
     let uncropped_rect = expanded_uncropped_drawing_rect(initial_rect, frame.selected_drawing_crop);
+    let Some(page) = frame.geometry.page_screen_rect(page_idx) else {
+        return;
+    };
+    if is_non_zero_rotation(angle_deg) {
+        let vp = RotatedViewport {
+            page,
+            bounds,
+            zoom: frame.geometry.zoom.max(0.1),
+        };
+        let mut uncropped_color: Hsla = rgb(0x6B7280).into();
+        uncropped_color.a = 0.7;
+        vp.stroke_rect_outline(
+            uncropped_rect,
+            initial_rect.center(),
+            angle_deg,
+            1.0,
+            uncropped_color,
+            window,
+        );
+        vp.stroke_rect_outline(
+            active_rect,
+            active_rect.center(),
+            angle_deg,
+            1.25,
+            frame.tokens.drawing_outline,
+            window,
+        );
+        for (kind, pt) in drawing_handle_positions_rotated(
+            active_rect,
+            angle_deg,
+            DrawingHandleLayoutOpts {
+                is_floating,
+                zoom: frame.geometry.zoom,
+                crop_mode: true,
+                is_shape: false,
+            },
+        ) {
+            vp.paint_handle_quad(kind, pt, frame.tokens, window);
+        }
+        return;
+    }
+    let Some(box_bounds) = box_bounds else {
+        return;
+    };
     if let Some(uncropped_bounds) =
         page_rect_to_window_bounds(&frame.geometry, bounds, page_idx, uncropped_rect)
     {
@@ -554,9 +700,6 @@ pub(super) fn paint_crop_mode_overlay(
         border_color: frame.tokens.drawing_outline,
         border_style: BorderStyle::Solid,
     });
-    let Some(page) = frame.geometry.page_screen_rect(page_idx) else {
-        return;
-    };
     for (kind, (hx_pt, hy_pt)) in
         drawing_handle_positions_for_mode(active_rect, is_floating, frame.geometry.zoom, true)
     {
@@ -570,73 +713,152 @@ pub(super) fn paint_crop_mode_overlay(
 pub(super) fn paint_drawing_overlay_quads(
     frame: &CanvasRenderFrame,
     drawing: (usize, kurbo::Rect, bool),
-    box_bounds: Bounds<Pixels>,
+    box_bounds: Option<Bounds<Pixels>>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
     let (page_idx, active_rect, is_floating) = drawing;
+    let angle_deg = frame.selected_drawing_rotation_deg;
+    let Some(page) = frame.geometry.page_screen_rect(page_idx) else {
+        return;
+    };
+    let vp = RotatedViewport {
+        page,
+        bounds,
+        zoom: frame.geometry.zoom.max(0.1),
+    };
+    if is_non_zero_rotation(angle_deg) {
+        vp.stroke_rect_outline(
+            active_rect,
+            active_rect.center(),
+            angle_deg,
+            1.5,
+            frame.tokens.drawing_outline,
+            window,
+        );
+        let _ = vp.paint_rotate_stem(active_rect, angle_deg, frame.tokens.drawing_outline, window);
+    } else if let Some(box_bounds) = box_bounds {
+        window.paint_quad(PaintQuad {
+            bounds: box_bounds,
+            corner_radii: Corners::default(),
+            background: gpui_kit::transparent_black().into(),
+            border_widths: Edges::all(px(1.5)),
+            border_color: frame.tokens.drawing_outline,
+            border_style: BorderStyle::Solid,
+        });
+        let top_x = box_bounds.origin.x + box_bounds.size.width * 0.5;
+        let top_y = box_bounds.origin.y;
+        let knob_y = bounds.origin.y
+            + px(
+                (page.screen_y_px
+                    + (active_rect.y0 - 18.0 / vp.zoom - page.visible_y_min_pt)
+                        * frame.geometry.zoom) as f32,
+            );
+        if knob_y < top_y {
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(top_x - px(0.5), knob_y),
+                    size: size(px(1.0), top_y - knob_y),
+                },
+                frame.tokens.drawing_outline,
+            ));
+        }
+    }
+    for (kind, pt) in frame.visible_drawing_handles(active_rect, is_floating) {
+        vp.paint_handle_quad(kind, pt, frame.tokens, window);
+    }
+}
+
+/// Formats a rotation angle readout pill (`"35°"` for snapped/whole angles, `"37.4°"` otherwise).
+#[must_use]
+pub(super) fn format_rotation_readout(angle_deg: f64, snapped_5_deg: bool) -> String {
+    let norm = normalize_rotation_deg(angle_deg);
+    if snapped_5_deg || (norm - norm.round()).abs() < 0.05 {
+        format!("{}°", (norm.round() as i32).rem_euclid(360))
+    } else {
+        format!("{norm:.1}°")
+    }
+}
+
+pub(super) fn paint_drawing_rotation_overlay(
+    frame: &CanvasRenderFrame,
+    rot_preview: DrawingRotationPreview,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(page) = frame.geometry.page_screen_rect(rot_preview.page_index) else {
+        return;
+    };
+    let vp = RotatedViewport {
+        page,
+        bounds,
+        zoom: frame.geometry.zoom.max(0.1),
+    };
+    vp.stroke_rect_outline(
+        rot_preview.rect,
+        rot_preview.rect.center(),
+        rot_preview.angle_deg,
+        1.5,
+        frame.tokens.drawing_outline,
+        window,
+    );
+    let knob = vp.paint_rotate_stem(
+        rot_preview.rect,
+        rot_preview.angle_deg,
+        frame.tokens.drawing_outline,
+        window,
+    );
+    let knob_size = px(7.0);
+    let half = knob_size * 0.5;
     window.paint_quad(PaintQuad {
-        bounds: box_bounds,
-        corner_radii: Corners::default(),
-        background: gpui_kit::transparent_black().into(),
-        border_widths: Edges::all(px(1.5)),
+        bounds: Bounds {
+            origin: point(knob.x - half, knob.y - half),
+            size: size(knob_size, knob_size),
+        },
+        corner_radii: Corners::all(half),
+        background: frame.tokens.drawing_outline.into(),
+        border_widths: Edges::all(px(1.0)),
         border_color: frame.tokens.drawing_outline,
         border_style: BorderStyle::Solid,
     });
-    for (kind, (hx_pt, hy_pt)) in frame.visible_drawing_handles(active_rect, is_floating) {
-        if let Some(page) = frame.geometry.page_screen_rect(page_idx) {
-            let cx_px =
-                bounds.origin.x + px((page.screen_x_px + hx_pt * frame.geometry.zoom) as f32);
-            let cy_px = bounds.origin.y
-                + px(
-                    (page.screen_y_px + (hy_pt - page.visible_y_min_pt) * frame.geometry.zoom)
-                        as f32,
-                );
-            let size_px = if matches!(kind, DrawingHandleKind::Anchor) {
-                px(9.0)
-            } else {
-                px(7.0)
-            };
-            let half = size_px * 0.5;
-            let handle_bounds = Bounds {
-                origin: point(cx_px - half, cy_px - half),
-                size: size(size_px, size_px),
-            };
-            let bg = if matches!(kind, DrawingHandleKind::Rotate | DrawingHandleKind::Anchor) {
-                frame.tokens.drawing_outline
-            } else {
-                frame.tokens.drawing_handle_fill
-            };
-            window.paint_quad(PaintQuad {
-                bounds: handle_bounds,
-                corner_radii: Corners::default(),
-                background: bg.into(),
-                border_widths: Edges::all(px(1.0)),
-                border_color: frame.tokens.drawing_outline,
-                border_style: BorderStyle::Solid,
-            });
-        }
-    }
+    let readout = SharedString::from(format_rotation_readout(
+        rot_preview.angle_deg,
+        rot_preview.snapped_5_deg,
+    ));
+    let clip = window.content_mask().bounds;
+    paint_ruler_drag_readout_pill(
+        window,
+        cx,
+        clip,
+        (
+            f64::from(f32::from(knob.x)) + 12.0,
+            f64::from(f32::from(knob.y)) - 18.0,
+        ),
+        &readout,
+        frame.tokens,
+    );
 }
 
 pub(super) fn paint_drawing_overlay(
     frame: &CanvasRenderFrame,
     drag_preview: Option<(usize, kurbo::Rect)>,
+    rotation_preview: Option<DrawingRotationPreview>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
+    cx: &mut App,
 ) {
-    let Some((_, page_idx, rect, is_floating)) = frame.selected_drawing else {
+    let Some((_, page_idx, rect, is_floating)) = frame.selected_drawing_frame_rect() else {
         return;
     };
+    if frame.geometry.page_screen_rect(page_idx).is_none() {
+        return;
+    }
     let active_rect = match drag_preview {
         Some((p_idx, preview_r)) if p_idx == page_idx => preview_r,
         _ => rect,
     };
-    let Some(box_bounds) =
-        page_rect_to_window_bounds(&frame.geometry, bounds, page_idx, active_rect)
-    else {
-        return;
-    };
+    let box_bounds = page_rect_to_window_bounds(&frame.geometry, bounds, page_idx, active_rect);
     let viewport_clip = window.content_mask().bounds;
     let hide_ws_mask = if frame.geometry.is_hide_whitespace_active() {
         let Some(clipped) =
@@ -652,7 +874,11 @@ pub(super) fn paint_drawing_overlay(
         None
     };
     window.with_content_mask(hide_ws_mask, |window| {
-        if frame.image_crop_mode && !frame.selected_drawing_is_shape {
+        if let Some(rot_prev) = rotation_preview
+            && rot_prev.page_index == page_idx
+        {
+            paint_drawing_rotation_overlay(frame, rot_prev, bounds, window, cx);
+        } else if frame.image_crop_mode && !frame.selected_drawing_is_shape {
             paint_crop_mode_overlay(
                 frame,
                 (page_idx, rect, active_rect, is_floating),

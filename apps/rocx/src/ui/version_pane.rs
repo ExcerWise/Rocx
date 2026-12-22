@@ -254,7 +254,7 @@ pub fn render_version_history_pane(props: &VersionHistoryPaneProps<'_>, cx: &App
     let pane = v_flex()
         .id("rocx-version-history-pane")
         .flex_none()
-        .w(px(280.0))
+        .w(px(crate::ui::side_panes::DEFAULT_PANE_WIDTH_PX))
         .h_full();
     let header_title = cat.translate("versionHistory.title");
     let close_tip = cat.translate("common.close");
@@ -339,7 +339,9 @@ fn render_snapshot_list(props: &VersionHistoryPaneProps<'_>, cx: &App) -> AnyEle
         .flex_1()
         .min_h_0()
         .w_full()
-        .p(px(8.0))
+        .py_2()
+        .pl_2()
+        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(8.0)))
         .gap_2()
         .overflow_y_scrollbar();
 

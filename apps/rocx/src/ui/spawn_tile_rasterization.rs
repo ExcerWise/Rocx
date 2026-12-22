@@ -139,6 +139,8 @@ impl AppWorkspaceView {
             selected_drawing_is_shape: shared.selected_drawing_is_shape,
             selected_drawing_is_embedded_object: shared.selected_drawing_is_embedded_object,
             selected_drawing_crop: shared.selected_drawing_crop,
+            selected_drawing_rotation_deg: shared.selected_drawing_rotation_deg,
+            selected_drawing_unrotated_rect: shared.selected_drawing_unrotated_rect,
             image_crop_mode: shared.image_crop_mode,
             table_handles,
             active_table_id: shared.active_table_id,

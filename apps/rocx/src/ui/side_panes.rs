@@ -36,18 +36,29 @@ use crate::ui::slot_widgets::{CustomUiDispatcher, lucide_15_icon};
 use crate::ui::table_pane::render_table_settings_pane_body;
 use crate::ui::version_pane::render_version_history_pane_body;
 
-/// Minimum allowed width in logical pixels for a docked or detached side pane.
-pub const MIN_PANE_WIDTH_PX: f32 = 200.0;
-/// Maximum allowed width in logical pixels for a docked or detached side pane.
-pub const MAX_PANE_WIDTH_PX: f32 = 520.0;
-/// Default width in logical pixels for newly opened side panes.
-pub const DEFAULT_PANE_WIDTH_PX: f32 = 280.0;
+/// Vertical scrollbar track thickness in logical pixels (matches `Scrollbar::width()`).
+pub const SIDE_PANE_SCROLLBAR_GUTTER_PX: f32 = 16.0;
+/// Minimum allowed width in logical pixels for a docked or detached side pane (includes scrollbar gutter).
+pub const MIN_PANE_WIDTH_PX: f32 = 200.0 + SIDE_PANE_SCROLLBAR_GUTTER_PX;
+/// Maximum allowed width in logical pixels for a docked or detached side pane (includes scrollbar gutter).
+pub const MAX_PANE_WIDTH_PX: f32 = 520.0 + SIDE_PANE_SCROLLBAR_GUTTER_PX;
+/// Default width in logical pixels for newly opened side panes (includes scrollbar gutter).
+pub const DEFAULT_PANE_WIDTH_PX: f32 = 280.0 + SIDE_PANE_SCROLLBAR_GUTTER_PX;
 /// Minimum canvas width in logical pixels preserved between open docks.
 pub const MIN_CANVAS_WIDTH_PX: f32 = 240.0;
 /// Interactive drag-resize splitter thickness in logical pixels.
 pub const DOCK_SPLITTER_WIDTH_PX: f32 = 4.0;
-/// Default floating detached window width in logical pixels.
-pub const DEFAULT_DETACHED_WIDTH_PX: f32 = 300.0;
+/// Default floating detached window width in logical pixels (includes scrollbar gutter).
+pub const DEFAULT_DETACHED_WIDTH_PX: f32 = 300.0 + SIDE_PANE_SCROLLBAR_GUTTER_PX;
+
+/// Returns total physical right padding in logical pixels keeping scrollable side-pane controls clear of the overlay scrollbar.
+#[must_use]
+pub fn side_pane_scroll_padding_right_px(base_pad_px: f32) -> f32 {
+    if !base_pad_px.is_finite() {
+        return SIDE_PANE_SCROLLBAR_GUTTER_PX;
+    }
+    base_pad_px.max(0.0) + SIDE_PANE_SCROLLBAR_GUTTER_PX
+}
 /// Default floating detached window height in logical pixels.
 pub const DEFAULT_DETACHED_HEIGHT_PX: f32 = 460.0;
 /// Minimum floating detached window height in logical pixels.
@@ -337,7 +348,7 @@ impl PaneDockLayout {
         }
     }
 
-    /// Updates `dock` width from a splitter drag candidate while respecting `[200, 520]` and
+    /// Updates `dock` width from a splitter drag candidate while respecting `[MIN_PANE_WIDTH_PX, MAX_PANE_WIDTH_PX]` and
     /// preserving `>= 240 px` canvas width (shrinking opposite dock slack if needed).
     pub fn resize_dock(&mut self, dock: PaneDockSide, candidate_width_px: f32, viewport_w_px: f32) {
         let candidate = clamp_stored_pane_width(candidate_width_px);

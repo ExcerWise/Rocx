@@ -645,7 +645,19 @@ pub(super) fn find_inline_drawing_at_pt_in_page(
             return None;
         }
         match &sp.kind {
-            InlineSpacerKind::InlineDrawing(Some(d)) => Some((d.node_id, d.part_id.clone(), rect)),
+            InlineSpacerKind::InlineDrawing(Some(d)) => {
+                if super::is_non_zero_rotation(d.rotation_deg) {
+                    let (lx, ly) = super::rotate_point_around(
+                        (pt.x, pt.y),
+                        d.rect.center(),
+                        -d.rotation_deg,
+                    );
+                    if !d.rect.contains(kurbo::Point::new(lx, ly)) {
+                        return None;
+                    }
+                }
+                Some((d.node_id, d.part_id.clone(), rect))
+            }
             InlineSpacerKind::AttachmentCard(card) => {
                 Some((card.node_id, card.part_id.clone(), rect))
             }

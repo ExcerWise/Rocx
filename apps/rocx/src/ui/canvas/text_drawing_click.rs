@@ -23,9 +23,14 @@ impl DocumentCanvasView {
                     let _ = DocumentImeController::unmark_text(&mut ws.state.session);
                     ws.invalidate_document_caches();
                 }
-                if let Ok(layout) = ws.state.session.ensure_layout()
-                    && let Some(hit) = hit_test_drawing_at_page_point(layout, page_idx, page_pt)
-                {
+                let drawing_hit = ws.state.session.ensure_layout().ok().and_then(|layout| {
+                    let hit = hit_test_drawing_at_page_point(layout, page_idx, page_pt)?;
+                    let unrotated_rect =
+                        selected_drawing_unrotated_rect(layout, hit.drawing_id).unwrap_or(hit.rect);
+                    let base_rotation_deg = selected_drawing_rotation_deg(layout, hit.drawing_id);
+                    Some((hit, unrotated_rect, base_rotation_deg))
+                });
+                if let Some((hit, unrotated_rect, base_rotation_deg)) = drawing_hit {
                     if is_canvas_read_only(&ws.state.session) {
                         ws.state.chrome.image_crop_mode = false;
                         return None;
@@ -42,10 +47,14 @@ impl DocumentCanvasView {
                             drawing_id: hit.drawing_id,
                             page_index: page_idx,
                             handle: DrawingHandleKind::Anchor,
-                            initial_rect: hit.rect,
+                            initial_rect: unrotated_rect,
+                            unrotated_rect,
+                            base_rotation_deg,
                             start_page_pt: page_pt,
+                            raw_delta_pt: (0.0, 0.0),
                             current_delta_pt: (0.0, 0.0),
                             is_floating: hit.is_floating,
+                            constrain_proportions: false,
                         });
                     }
                     return None;
@@ -264,17 +273,76 @@ impl DocumentCanvasView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(CanvasPointerDrag::TextMove(drag)) = &mut self.pointer_drag else {
-            return;
-        };
-        let next_copy = is_drag_copy_modifier(&event.modifiers);
-        if drag.copy_mode == next_copy {
-            return;
+        match &mut self.pointer_drag {
+            Some(CanvasPointerDrag::TextMove(drag)) => {
+                let next_copy = is_drag_copy_modifier(&event.modifiers);
+                if drag.copy_mode == next_copy {
+                    return;
+                }
+                drag.copy_mode = next_copy;
+                let drag_snapshot = drag.clone();
+                self.hover_cursor = self.text_move_cursor_style(&drag_snapshot, cx);
+                cx.notify();
+            }
+            Some(CanvasPointerDrag::Drawing {
+                page_index,
+                handle,
+                initial_rect,
+                base_rotation_deg,
+                raw_delta_pt,
+                current_delta_pt,
+                is_floating,
+                constrain_proportions,
+                ..
+            }) => {
+                let next_constrain = if *handle == DrawingHandleKind::Rotate {
+                    is_drawing_rotation_snap_modifier(&event.modifiers)
+                } else {
+                    is_drawing_resize_constrain_modifier(&event.modifiers)
+                };
+                let p_idx = *page_index;
+                let h = *handle;
+                let init_r = *initial_rect;
+                let base_rot = *base_rotation_deg;
+                let raw_d = *raw_delta_pt;
+                let floating = *is_floating;
+                let prev_delta = *current_delta_pt;
+                let prev_constrain = *constrain_proportions;
+                let next_delta = if !is_non_zero_rotation(base_rot) || h == DrawingHandleKind::Anchor
+                {
+                    let (snap_enabled, grid_spacing_pt) = self.snap_settings(cx);
+                    let origin_pt = self.page_content_origin(p_idx, cx);
+                    snap_drawing_drag_delta_with_origin(
+                        init_r,
+                        h,
+                        raw_d,
+                        floating,
+                        DrawingSnapGrid {
+                            origin_pt,
+                            spacing_pt: grid_spacing_pt,
+                            enabled: snap_enabled,
+                            alt_bypass: event.modifiers.alt,
+                        },
+                    )
+                } else {
+                    raw_d
+                };
+                if prev_constrain == next_constrain && prev_delta == next_delta {
+                    return;
+                }
+                if let Some(CanvasPointerDrag::Drawing {
+                    current_delta_pt,
+                    constrain_proportions,
+                    ..
+                }) = &mut self.pointer_drag
+                {
+                    *current_delta_pt = next_delta;
+                    *constrain_proportions = next_constrain;
+                }
+                cx.notify();
+            }
+            _ => {}
         }
-        drag.copy_mode = next_copy;
-        let drag_snapshot = drag.clone();
-        self.hover_cursor = self.text_move_cursor_style(&drag_snapshot, cx);
-        cx.notify();
     }
 
     pub(super) fn update_table_hover_state(
@@ -387,7 +455,7 @@ impl DocumentCanvasView {
             return;
         };
         if let Some(handle) = frame.hit_test_selected_drawing_handle(d_page, page_pt) {
-            let next = handle.cursor_style();
+            let next = handle.cursor_style_rotated(frame.selected_drawing_rotation_deg);
             if next != self.hover_cursor {
                 self.hover_cursor = next;
                 cx.notify();
@@ -458,33 +526,50 @@ impl DocumentCanvasView {
                 page_index,
                 handle,
                 initial_rect,
+                unrotated_rect,
+                base_rotation_deg,
                 start_page_pt,
                 is_floating,
                 ..
             } => {
                 let raw_delta = compute_drawing_drag_delta(start_page_pt, page_pt);
-                let (snap_enabled, grid_spacing_pt) = self.snap_settings(cx);
-                let origin_pt = self.page_content_origin(page_index, cx);
-                let delta = snap_drawing_drag_delta_with_origin(
-                    initial_rect,
-                    handle,
-                    raw_delta,
-                    is_floating,
-                    DrawingSnapGrid {
-                        origin_pt,
-                        spacing_pt: grid_spacing_pt,
-                        enabled: snap_enabled,
-                        alt_bypass,
-                    },
-                );
+                let delta =
+                    if !is_non_zero_rotation(base_rotation_deg) || handle == DrawingHandleKind::Anchor
+                    {
+                        let (snap_enabled, grid_spacing_pt) = self.snap_settings(cx);
+                        let origin_pt = self.page_content_origin(page_index, cx);
+                        snap_drawing_drag_delta_with_origin(
+                            initial_rect,
+                            handle,
+                            raw_delta,
+                            is_floating,
+                            DrawingSnapGrid {
+                                origin_pt,
+                                spacing_pt: grid_spacing_pt,
+                                enabled: snap_enabled,
+                                alt_bypass,
+                            },
+                        )
+                    } else {
+                        raw_delta
+                    };
+                let constrain = if handle == DrawingHandleKind::Rotate {
+                    is_drawing_rotation_snap_modifier(modifiers)
+                } else {
+                    is_drawing_resize_constrain_modifier(modifiers)
+                };
                 self.pointer_drag = Some(CanvasPointerDrag::Drawing {
                     drawing_id,
                     page_index,
                     handle,
                     initial_rect,
+                    unrotated_rect,
+                    base_rotation_deg,
                     start_page_pt,
+                    raw_delta_pt: raw_delta,
                     current_delta_pt: delta,
                     is_floating,
+                    constrain_proportions: constrain,
                 });
                 cx.notify();
             }
@@ -573,7 +658,7 @@ impl DocumentCanvasView {
         if let Some(frame) = self.frame.as_ref()
             && let Some(handle) = frame.hit_test_selected_drawing_handle(page_idx, page_pt)
         {
-            return handle.cursor_style();
+            return handle.cursor_style_rotated(frame.selected_drawing_rotation_deg);
         }
         if let Some(frame) = self.frame.as_ref()
             && let Some(handle) = hit_test_table_handle(
@@ -759,27 +844,83 @@ impl DocumentCanvasView {
             }
             CanvasPointerDrag::Drawing {
                 drawing_id,
+                page_index,
                 handle,
                 initial_rect,
-                current_delta_pt,
+                unrotated_rect,
+                base_rotation_deg,
+                start_page_pt,
+                raw_delta_pt,
+                is_floating,
                 ..
-            } if current_delta_pt.0.hypot(current_delta_pt.1) > 1.5 => {
-                let _ = self.workspace.update(cx, |ws, ws_cx| {
-                    if !is_canvas_read_only(&ws.state.session)
-                        && commit_drawing_drag(
-                            &mut ws.state.session,
-                            drawing_id,
-                            handle,
-                            initial_rect,
-                            current_delta_pt,
-                        )
-                        .unwrap_or(false)
+            } => {
+                let delta =
+                    if !is_non_zero_rotation(base_rotation_deg) || handle == DrawingHandleKind::Anchor
                     {
-                        ws.invalidate_document_caches();
-                    }
-                    ws_cx.notify();
-                });
-                self.notify_ime_and_selection(window, cx);
+                        let (snap_enabled, grid_spacing_pt) = self.snap_settings(cx);
+                        let origin_pt = self.page_content_origin(page_index, cx);
+                        snap_drawing_drag_delta_with_origin(
+                            initial_rect,
+                            handle,
+                            raw_delta_pt,
+                            is_floating,
+                            DrawingSnapGrid {
+                                origin_pt,
+                                spacing_pt: grid_spacing_pt,
+                                enabled: snap_enabled,
+                                alt_bypass: event.modifiers.alt,
+                            },
+                        )
+                    } else {
+                        raw_delta_pt
+                    };
+                let constrain = if handle == DrawingHandleKind::Rotate {
+                    is_drawing_rotation_snap_modifier(&event.modifiers)
+                } else {
+                    is_drawing_resize_constrain_modifier(&event.modifiers)
+                };
+                let moved = if handle == DrawingHandleKind::Rotate {
+                    let current_pt = (
+                        start_page_pt.0 + raw_delta_pt.0,
+                        start_page_pt.1 + raw_delta_pt.1,
+                    );
+                    let target_deg = preview_drawing_rotation_deg(
+                        unrotated_rect,
+                        base_rotation_deg,
+                        start_page_pt,
+                        current_pt,
+                        constrain,
+                    );
+                    raw_delta_pt.0.hypot(raw_delta_pt.1) > 1.5
+                        || (target_deg - normalize_rotation_deg(base_rotation_deg)).abs() > 0.05
+                } else {
+                    delta.0.hypot(delta.1) > 1.5
+                };
+                if moved {
+                    let args = DrawingDragCommitArgs {
+                        drawing_id,
+                        kind: handle,
+                        unrotated_rect,
+                        rotation_deg: base_rotation_deg,
+                        start_page_pt,
+                        page_delta_pt: if handle == DrawingHandleKind::Rotate {
+                            raw_delta_pt
+                        } else {
+                            delta
+                        },
+                        constrain,
+                    };
+                    let _ = self.workspace.update(cx, |ws, ws_cx| {
+                        if !is_canvas_read_only(&ws.state.session)
+                            && commit_drawing_drag_rotated(&mut ws.state.session, args)
+                                .unwrap_or(false)
+                        {
+                            ws.invalidate_document_caches();
+                        }
+                        ws_cx.notify();
+                    });
+                    self.notify_ime_and_selection(window, cx);
+                }
             }
             CanvasPointerDrag::TableResize {
                 handle,
@@ -812,7 +953,6 @@ impl DocumentCanvasView {
                     self.notify_ime_and_selection(window, cx);
                 }
             }
-            _ => {}
         }
         cx.notify();
     }

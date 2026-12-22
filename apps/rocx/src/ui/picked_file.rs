@@ -763,7 +763,13 @@ impl AppWorkspaceView {
                     target
                 } else {
                     self.invalidate_document_caches();
-                    None
+                    if matches!(kind, FileDialogKind::InsertImage | FileDialogKind::ReplaceImage)
+                        && self.state.chrome.active_dialog == ActiveDialog::None
+                    {
+                        Some(BackstageFocusTarget::Canvas)
+                    } else {
+                        None
+                    }
                 };
                 self.canvas_view
                     .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));

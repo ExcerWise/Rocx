@@ -251,6 +251,23 @@ fn url_validation_rejects_untrusted_hosts_and_schemes() {
 }
 
 #[test]
+fn windows_prerelease_follows_published_windows_prereleases() {
+    let mut client = MockHttpClient::new();
+    let body = serde_json::json!([
+        {"tag_name": "v0.3.1-windows", "prerelease": true},
+        {"tag_name": "v0.3.0-windows", "prerelease": true},
+        {"tag_name": "v0.3.2-windows", "prerelease": true, "draft": true},
+        {"tag_name": "v0.3.3-linux", "prerelease": true}
+    ]);
+    client.insert(GITHUB_RELEASES_API_URL, body.to_string().as_bytes());
+    let outcome = check_for_updates(&client, "0.3.0", TargetOs::Windows, "x86_64").unwrap();
+    let UpdateCheckOutcome::Available(update) = outcome else {
+        panic!("expected Windows update");
+    };
+    assert_eq!(update.version, "0.3.1");
+}
+
+#[test]
 fn release_selection_skips_drafts_prereleases_and_picks_newest_matching_os() {
     let releases = vec![
             GitHubRelease {

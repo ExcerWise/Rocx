@@ -826,4 +826,5 @@ mod crop_other_edges;
 mod drawing_context_menu;
 mod page_navigation_key;
 mod point_window_coordinate;
+mod resize_constrain_modifier;
 mod split_view_document;

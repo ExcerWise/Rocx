@@ -1220,7 +1220,7 @@ pub(super) fn render_navigation_pane(
     let pane = v_flex()
         .id("rocx-navigation-pane")
         .flex_none()
-        .w(px(280.0))
+        .w(px(crate::ui::side_panes::DEFAULT_PANE_WIDTH_PX))
         .h_full();
     let content = render_navigation_pane_body(props, cat, cx);
     SidePaneLogicalDividerEdge::for_panel(ActivePanel::Navigation)

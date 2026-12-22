@@ -780,3 +780,38 @@ fn image_crop_supports_atomic_resize_and_position_with_single_undo() {
     assert!(!xml_undone.contains(r#"l="25000""#));
     assert!(xml_undone.contains("<wp:posOffset>1270000</wp:posOffset>"));
 }
+
+#[test]
+fn image_transform_history_group_coalesces_undo() {
+    let mut s = blank_session();
+    let ins = exec(
+        &mut s,
+        "image.insert",
+        json!({
+            "bytesBase64": TINY_PNG_B64,
+            "contentType": "image/png",
+            "widthEmu": 914_400,
+            "heightEmu": 914_400,
+        }),
+    )
+    .unwrap();
+    let did = ins.data["drawingId"].as_u64().unwrap();
+
+    exec(
+        &mut s,
+        "image.transform",
+        json!({ "drawingId": did, "rotation60k": 900_000, "historyGroup": 42 }),
+    )
+    .unwrap();
+    exec(
+        &mut s,
+        "image.transform",
+        json!({ "drawingId": did, "rotation60k": 2_250_000, "historyGroup": 42 }),
+    )
+    .unwrap();
+    assert!(drawing_part_xml(&s).contains(r#"rot="2250000""#));
+
+    exec(&mut s, "edit.undo", json!({})).unwrap();
+    assert!(!drawing_part_xml(&s).contains(r#"rot="2250000""#));
+    assert!(!drawing_part_xml(&s).contains(r#"rot="900000""#));
+}

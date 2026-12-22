@@ -498,6 +498,7 @@ fn settings_roundtrips_and_sanitizes_dual_dock_and_detached_bounds() {
     use crate::state::ActivePanel;
     use crate::ui::side_panes::{
         DEFAULT_PANE_WIDTH_PX, DetachedWindowBounds, MAX_PANE_WIDTH_PX, MIN_PANE_WIDTH_PX,
+        SIDE_PANE_SCROLLBAR_GUTTER_PX,
     };
 
     let temp = TempDirGuard::new("dual_dock_settings");
@@ -549,7 +550,7 @@ fn settings_roundtrips_and_sanitizes_dual_dock_and_detached_bounds() {
     let bounds = sanitized.detached_bounds.expect("bounds sanitized");
     assert!(bounds.x_px >= 0.0);
     assert!((bounds.width_px - MAX_PANE_WIDTH_PX).abs() < 1e-4);
-    assert!((DEFAULT_PANE_WIDTH_PX - 280.0).abs() < 1e-4);
+    assert!((DEFAULT_PANE_WIDTH_PX - (280.0 + SIDE_PANE_SCROLLBAR_GUTTER_PX)).abs() < 1e-4);
 
     // Unknown/edition-specific panel variants (e.g. Rocx Pro `EditionSidePanel`) degrade
     // gracefully to `ActivePanel::None` instead of failing profile startup.

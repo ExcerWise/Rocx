@@ -1,12 +1,12 @@
 use super::{
     CaretPosition, CommandError, DocumentSelection, EditorSession, MarkupFilter, MarkupViewMode,
-    NodeId, OoxmlProperty, OrderedSelection, ParagraphOffsetMap, SelectionMark, StoryScope,
-    TrackedAuthoringEngine, TrackedDeleteView, TransactionOptions, TreeDocOp, TreePackageStore,
-    Value, adjacent_sibling_paragraph, check_selection_editable, delete_non_collapsed_in_store,
-    enabled_state, ensure_selection_editable, find_created_in_store, find_element_in_part,
-    find_paragraph_after_in_store, get_style, json, localized_disabled, next_boundary_utf16,
-    obj_or_empty, opt_bool, opt_str, parse_delete_unit_word, prev_boundary_utf16,
-    project_final_paragraph_text, req_str, story_part, u32_to_usize,
+    NodeId, OoxmlProperty, OrderedSelection, ParagraphOffsetMap, SelectionMark, StoreRejection,
+    StoryScope, TrackedAuthoringEngine, TrackedDeleteView, TransactionOptions, TreeDocOp,
+    TreePackageStore, Value, adjacent_sibling_paragraph, check_selection_editable,
+    delete_non_collapsed_in_store, enabled_state, ensure_selection_editable, find_created_in_store,
+    find_element_in_part, find_paragraph_after_in_store, get_style, json, localized_disabled,
+    next_boundary_utf16, obj_or_empty, opt_bool, opt_str, parse_delete_unit_word,
+    prev_boundary_utf16, project_final_paragraph_text, req_str, story_part, u32_to_usize,
 };
 
 pub(super) fn can_edit_selection(session: &EditorSession) -> super::super::CanExecuteState {
@@ -468,6 +468,26 @@ pub(super) fn delete_non_collapsed_selection(
     session: &mut EditorSession,
     story: &StoryScope,
 ) -> Result<(bool, Value), CommandError> {
+    if let Some(drawing_id) = session.selection().selected_drawing()
+        && session.selection().is_caret_collapsed()
+    {
+        ensure_selection_editable(session)?;
+        if session.is_tracked_authoring() {
+            return Err(CommandError::Rejected(
+                StoreRejection::TrackedChangesUnsupported,
+            ));
+        }
+        let op = super::super::structure::delete_selected_drawing_or_embedded_op(session, drawing_id);
+        session.transact_story(story.clone(), [op], TransactionOptions::interactive())?;
+        session.set_pending_run_props(None);
+        let mut next_sel = session.selection().clone();
+        next_sel.set_selected_drawing(None);
+        session.set_selection(next_sel)?;
+        return Ok((
+            true,
+            json!({ "utf16Offset": session.selection().focus().utf16_offset }),
+        ));
+    }
     let ordered = session.ordered_selection();
     let part_id = ordered.start.part_id.clone();
     let rev_before = session.store().revision();

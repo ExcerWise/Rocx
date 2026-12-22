@@ -45,6 +45,7 @@ impl AppWorkspaceView {
             image_width: &img_inputs.width,
             image_height: &img_inputs.height,
             image_opacity: &img_inputs.opacity,
+            image_rotation: &img_inputs.rotation,
             image_alt_text: &img_inputs.alt_text,
         };
         self.build_workspace_side_panes(&side_pane_inputs, weak, window, cx)

@@ -221,9 +221,16 @@ pub fn select_latest_update(
     let current = SemVer::parse_strict(current_version).ok_or_else(|| {
         UpdateError::Parse(format!("invalid current version `{current_version}`"))
     })?;
+    // Platform tags carry no channel suffix. Follow prereleases only when
+    // GitHub identifies the running platform build as a published prerelease.
+    let include_prereleases = releases.iter().any(|release| {
+        !release.draft
+            && release.prerelease
+            && parse_release_tag_for_os(&release.tag_name, os) == Some(current)
+    });
     let mut best: Option<(SemVer, &GitHubRelease)> = None;
     for release in releases {
-        if release.draft || release.prerelease {
+        if release.draft || (release.prerelease && !include_prereleases) {
             continue;
         }
         let Some(ver) = parse_release_tag_for_os(&release.tag_name, os) else {
