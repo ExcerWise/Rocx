@@ -1,6 +1,7 @@
 use super::{ExtractedGlyphSpan, Rect, Rgba8};
 
 pub(super) struct MarkedContentFrame {
+    pub(super) mark: Option<(u32, usize)>,
     pub(super) actual_text: Option<String>,
     pub(super) glyph_bounds: Option<(f64, f64, f64, f64)>,
     pub(super) baseline_y: f64,
@@ -16,6 +17,7 @@ pub(super) struct MarkedContentFrame {
 impl MarkedContentFrame {
     pub(super) fn new(actual_text: Option<String>) -> Self {
         Self {
+            mark: None,
             actual_text,
             glyph_bounds: None,
             baseline_y: 0.0,

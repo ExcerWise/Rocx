@@ -126,7 +126,13 @@ pub(super) fn paint_table(
     let tbl_start = list.commands.len();
     if let Some(sem) = ctx.semantics.as_mut() {
         let alt = format_table_alt_text(table.caption.as_deref(), table.description.as_deref());
-        sem.begin_scope(PdfBlockRole::Table, tbl_start, alt);
+        sem.begin_block(
+            PdfBlockRole::Table,
+            tbl_start,
+            alt,
+            &table.part_id,
+            table.node_id,
+        );
     }
     let dark_canvas = ctx.options.dark_canvas;
     for sh in table.shadings.iter() {
@@ -147,12 +153,28 @@ pub(super) fn paint_table(
                 .as_ref()
                 .is_some_and(|sem| sem.is_table_header_row(&table.part_id, row.node_id));
         if let Some(sem) = ctx.semantics.as_mut() {
-            sem.begin_scope(PdfBlockRole::TableRow, row_start, None);
+            sem.begin_block(
+                PdfBlockRole::TableRow,
+                row_start,
+                None,
+                &table.part_id,
+                row.node_id,
+            );
         }
         for cell in row.cells.iter() {
             let cell_start = list.commands.len();
             if let Some(sem) = ctx.semantics.as_mut() {
-                sem.begin_scope(PdfBlockRole::TableCell { is_header }, cell_start, None);
+                if row.is_repeated_header {
+                    sem.begin_scope(PdfBlockRole::TableCell { is_header }, cell_start, None);
+                } else {
+                    sem.begin_block(
+                        PdfBlockRole::TableCell { is_header },
+                        cell_start,
+                        None,
+                        &table.part_id,
+                        sem.cell_origin(cell),
+                    );
+                }
             }
             paint_table_cell_revision_overlay(cell, dark_canvas, list);
             paint_blocks(ctx, &cell.blocks, depth + 1, list)?;
@@ -223,7 +245,7 @@ pub(super) fn paint_paragraph(
         if has_block_form {
             sem.begin_scope(PdfBlockRole::Form, para_start, None);
         }
-        sem.begin_scope(role, para_start, None);
+        sem.begin_block(role, para_start, None, &para.part_id, para.paragraph_id);
     }
     for sh in para.shadings.iter() {
         if skip_para_shading && sh.kind == ShadingKind::Paragraph {

@@ -6,7 +6,7 @@ use super::{
     MAX_PDF_BYTES, MAX_PDF_IMAGES, MAX_PDF_PAGES, MAX_XREF_CHAIN_HOPS, Name, PAGES,
     PDF_HEADER_SEARCH_LIMIT, PREV, Pdf, ROOT, SIZE, TYPE, WRONG_PASSWORD_PROBE_A,
     WRONG_PASSWORD_PROBE_B, XREF_STM, XrefEncryptCheck, build_docx_from_structure,
-    extract_pdf_pages_with_dropped_images, reconstruct_document,
+    extract_pdf_pages_with_dropped_images, reconstruct_with_marks,
 };
 
 /// Decodes PDF `bytes` structurally into a canonical OOXML package without OCR.
@@ -65,10 +65,14 @@ pub fn import_pdf_to_docx(bytes: &[u8], opts: &ImportOptions) -> Result<ImportRe
         )));
     }
 
-    let (extracted_pages, dropped_images) = extract_pdf_pages_with_dropped_images(&pdf, opts)?;
+    let (extracted_pages, dropped_images, mut marks) =
+        extract_pdf_pages_with_dropped_images(&pdf, opts)?;
     opts.cancel.check()?;
 
-    let structured = reconstruct_document(&extracted_pages, &opts.cancel)?;
+    let mut structured = reconstruct_with_marks(&extracted_pages, &opts.cancel, &mut marks)?;
+    if let Some(blocks) = super::tagged::read_blocks(&pdf, extracted_pages, marks, &opts.cancel) {
+        super::tagged::apply_reading_order(&mut structured, blocks);
+    }
     let mut result = build_docx_from_structure(&structured, opts)?;
     if dropped_images > 0 && result.warnings.len() < opts.limits.max_warnings {
         result.warnings.push(ImportWarning {

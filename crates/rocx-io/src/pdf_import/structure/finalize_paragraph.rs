@@ -334,7 +334,7 @@ pub(super) fn build_text_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<TextLin
     })
 }
 
-pub(super) fn append_span_to_runs(
+pub(crate) fn append_span_to_runs(
     runs: &mut Vec<DocRun>,
     span: &ExtractedGlyphSpan,
     underlined: bool,

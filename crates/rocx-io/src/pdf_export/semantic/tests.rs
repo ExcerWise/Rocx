@@ -487,6 +487,7 @@ fn sample_semantics_tree() -> PagePdfSemantics {
     PagePdfSemantics {
         blocks: vec![
             PdfSemanticNode {
+                source: None,
                 role: PdfBlockRole::Artifact,
                 start_cmd: 1,
                 end_cmd: 2,
@@ -494,6 +495,7 @@ fn sample_semantics_tree() -> PagePdfSemantics {
                 children: Vec::new(),
             },
             PdfSemanticNode {
+                source: None,
                 role: PdfBlockRole::Heading(0),
                 start_cmd: 2,
                 end_cmd: 3,
@@ -501,22 +503,26 @@ fn sample_semantics_tree() -> PagePdfSemantics {
                 children: Vec::new(),
             },
             PdfSemanticNode {
+                source: None,
                 role: PdfBlockRole::Table,
                 start_cmd: 3,
                 end_cmd: 9,
                 alt_text: None,
                 children: vec![PdfSemanticNode {
+                    source: None,
                     role: PdfBlockRole::TableRow,
                     start_cmd: 3,
                     end_cmd: 9,
                     alt_text: None,
                     children: vec![
                         PdfSemanticNode {
+                            source: None,
                             role: PdfBlockRole::TableCell { is_header: true },
                             start_cmd: 4,
                             end_cmd: 6,
                             alt_text: None,
                             children: vec![PdfSemanticNode {
+                                source: None,
                                 role: PdfBlockRole::Figure,
                                 start_cmd: 4,
                                 end_cmd: 5,
@@ -525,11 +531,13 @@ fn sample_semantics_tree() -> PagePdfSemantics {
                             }],
                         },
                         PdfSemanticNode {
+                            source: None,
                             role: PdfBlockRole::TableCell { is_header: false },
                             start_cmd: 6,
                             end_cmd: 9,
                             alt_text: None,
                             children: vec![PdfSemanticNode {
+                                source: None,
                                 role: PdfBlockRole::Paragraph,
                                 start_cmd: 6,
                                 end_cmd: 9,
@@ -541,6 +549,7 @@ fn sample_semantics_tree() -> PagePdfSemantics {
                 }],
             },
             PdfSemanticNode {
+                source: None,
                 role: PdfBlockRole::Heading(9),
                 start_cmd: 9,
                 end_cmd: 10,

@@ -222,6 +222,7 @@ fn pdfa2b_clamps_repeat_spread_bounds_q_nesting_and_cleans_up_tags_on_error() {
     );
     let page_sem = PagePdfSemantics {
         blocks: vec![PdfSemanticNode {
+            source: None,
             role: PdfBlockRole::Paragraph,
             start_cmd: stroke_cmd_idx,
             end_cmd: double_glyph_idx + 1,
@@ -302,6 +303,7 @@ fn pdfa2b_clamps_repeat_spread_bounds_q_nesting_and_cleans_up_tags_on_error() {
     );
     let err_sem = PagePdfSemantics {
         blocks: vec![PdfSemanticNode {
+            source: None,
             role: PdfBlockRole::Figure,
             start_cmd: 1,
             end_cmd: 2,

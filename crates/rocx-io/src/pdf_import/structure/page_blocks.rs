@@ -22,15 +22,27 @@ pub fn reconstruct_document(
     pages: &[ExtractedPage],
     cancel: &CancellationToken,
 ) -> Result<StructuredDocument, IoError> {
+    reconstruct_with_marks(pages, cancel, &mut [])
+}
+
+pub(crate) fn reconstruct_with_marks(
+    pages: &[ExtractedPage],
+    cancel: &CancellationToken,
+    marks: &mut [crate::pdf_import::tagged::PageMarks],
+) -> Result<StructuredDocument, IoError> {
     let page_width_pt = pages.first().map_or(612.0, |p| p.width_pt);
     let page_height_pt = pages.first().map_or(792.0, |p| p.height_pt);
     let body_font_size = compute_body_font_size(pages);
     let mut warnings = Vec::new();
     let mut positioned = Vec::new();
 
-    for page in pages {
+    for (i, page) in pages.iter().enumerate() {
         cancel.check()?;
-        collect_page_blocks(page, body_font_size, cancel, &mut warnings, &mut positioned)?;
+        let underlined =
+            collect_page_blocks(page, body_font_size, cancel, &mut warnings, &mut positioned)?;
+        if let Some(mark) = marks.get_mut(i) {
+            mark.underlined = underlined;
+        }
     }
 
     positioned.sort_by(|a, b| {
@@ -414,7 +426,7 @@ pub(super) fn collect_page_blocks(
     cancel: &CancellationToken,
     warnings: &mut Vec<ImportWarning>,
     out: &mut Vec<PositionedBlock>,
-) -> Result<(), IoError> {
+) -> Result<Vec<bool>, IoError> {
     let has_text = page
         .spans
         .iter()
@@ -538,7 +550,7 @@ pub(super) fn collect_page_blocks(
         });
     }
 
-    Ok(())
+    Ok(underlined_spans)
 }
 
 fn compute_page_text_x_bounds(page: &ExtractedPage) -> (f64, f64) {

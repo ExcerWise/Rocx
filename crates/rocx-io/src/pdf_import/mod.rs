@@ -4,6 +4,7 @@ pub mod collector;
 pub mod docx_builder;
 pub mod structure;
 pub mod tables;
+mod tagged;
 pub mod text_decode;
 
 use std::collections::{BTreeSet, VecDeque};
@@ -17,7 +18,7 @@ use rocx_contracts::{EngineError, ImportWarning, ImportWarningKind};
 use crate::limits::{MAX_PDF_BYTES, MAX_PDF_IMAGES, MAX_PDF_PAGES};
 use crate::pdf_import::collector::extract_pdf_pages_with_dropped_images;
 use crate::pdf_import::docx_builder::build_docx_from_structure;
-use crate::pdf_import::structure::reconstruct_document;
+use crate::pdf_import::structure::reconstruct_with_marks;
 use crate::{CancellationToken, DocumentImporter, FormatId, ImportOptions, ImportResult, IoError};
 
 const PDF_HEADER_SEARCH_LIMIT: usize = 1024;

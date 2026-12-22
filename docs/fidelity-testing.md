@@ -2,6 +2,21 @@
 
 Rocx uses a four-layer external-oracle roundtrip harness (`cargo run --release -p xtask -- fidelity`) to measure real document fidelity against **LibreOffice**, **Euro-Office**, and **Microsoft Word** (when installed locally on Windows).
 
+## Checking PDF text round trips
+
+The PDF corpus test imports each PDF, exports it back to PDF and imports the result again. It compares the text of all document stories in order, collapsing whitespace and paragraph breaks. This catches changes such as a split word or reordered table cells. It cannot verify the first import against the original page or detect purely visual changes.
+
+Run the test from the workspace root in PowerShell. Set `ROCX_CORPUS_DIR` if the corpus is outside the default sibling directory.
+
+```powershell
+$env:ROCX_CORPUS_DIR = "P:\source\rocx-data\test-corpus"
+cargo test -p rocx-io --release --test corpus_roundtrip corpus_pdf_files_survive_round_trip -- --ignored --nocapture
+```
+
+Inspect `target/corpus-roundtrip/pdf.tsv` for the outcome of each file. A `changed` row includes the first text difference. Encrypted files are reported separately as `encrypted-skipped`. Set `ROCX_CORPUS_FILTER` to a filename to reproduce a single failure and clear it before the next full run.
+
+Rocx uses the PDF structure tree to recover reading order when its marked content maps completely to the extracted text and images. For missing, incomplete or unsupported tags, it infers reading order from page geometry.
+
 ## Why External Oracles Are Required
 
 Closed-loop self-roundtrip testing (`Rocx load -> Rocx save -> Rocx reload`) verifies internal consistency, but cannot detect features that Rocx silently drops or misinterprets identically on both load and reload. Running an external reference engine before and after Rocx measures preservation through the engines users actually open documents in:

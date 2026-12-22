@@ -300,8 +300,10 @@ mod page_blocks;
 #[cfg(test)]
 use self::page_blocks::assign_box_region;
 pub use self::page_blocks::reconstruct_document;
+pub(super) use self::page_blocks::reconstruct_with_marks;
 
 mod finalize_paragraph;
+pub(super) use self::finalize_paragraph::append_span_to_runs;
 use self::finalize_paragraph::{
     classify_heading, cluster_spans_into_lines, collect_heading_tiers, is_heading_candidate,
     merge_region_lines_into_paragraphs,

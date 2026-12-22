@@ -421,3 +421,4 @@ fn assert_decoy_triggers_hayro_empty_pw_fallback(pdf: &[u8]) {
 
 mod encrypted_pdf_encrypted;
 mod fallback_dos_bombs;
+mod tagged;

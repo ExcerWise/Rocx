@@ -30,6 +30,7 @@ use crate::limits::{
     MAX_PDF_FORM_DEPTH, MAX_PDF_GLYPHS_PER_PAGE, MAX_PDF_IMAGES, MAX_PDF_PATHS_PER_PAGE,
     MAX_PDF_STATE_DEPTH, MAX_PDF_TEXT_BYTES,
 };
+use crate::pdf_import::tagged::PageMarks;
 use crate::pdf_import::text_decode::{
     PdfFontDecoder, decode_pdf_text_string, infer_style_from_font_name, normalize_font_family,
 };
@@ -229,6 +230,7 @@ impl StreamPrewalk {
 }
 
 struct CollectorBudgets {
+    remaining_mark_items: usize,
     max_media_bytes: usize,
     total_text_bytes: usize,
     global_image_count: usize,
@@ -266,6 +268,7 @@ struct PdfExtractDevice<'p> {
     pending_space: Option<(f64, f64, f64)>,
     marked_content_stack: Vec<MarkedContentFrame>,
     marked_content_overflow: usize,
+    marks: PageMarks,
     alpha_stack: Vec<f32>,
     last_fill_sig: Option<FillRunSignature>,
     spans: Vec<ExtractedGlyphSpan>,
@@ -297,6 +300,7 @@ impl<'p> PdfExtractDevice<'p> {
             pending_space: None,
             marked_content_stack: Vec::new(),
             marked_content_overflow: 0,
+            marks: PageMarks::default(),
             alpha_stack: Vec::new(),
             last_fill_sig: None,
             spans: Vec::new(),
@@ -313,6 +317,9 @@ impl<'p> PdfExtractDevice<'p> {
     }
 
     fn set_pending_space(&mut self, baseline_y: f64, x0: f64, font_size_pt: f64) {
+        // A space at a soft wrap belongs to the logical text even if the
+        // next glyph is on a different baseline.
+        self.marks.space();
         // Keep an explicit space after a hyphen when the next word wraps.
         // Otherwise reconstruction treats the hyphen as part of a compound.
         if let Some(last) = self.spans.last_mut()
@@ -394,6 +401,7 @@ impl<'p> PdfExtractDevice<'p> {
             )));
             return;
         }
+        self.marks.span(self.spans.len());
         self.spans.push(span);
     }
 
@@ -582,6 +590,7 @@ impl<'p> PdfExtractDevice<'p> {
         }
         self.global_image_count = self.global_image_count.saturating_add(1);
         self.total_media_bytes = self.total_media_bytes.saturating_add(png_bytes.len());
+        self.marks.image(self.images.len());
         self.images.push(ExtractedImage {
             x0: rect.x0,
             y0: rect.y0,
@@ -640,8 +649,11 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
             .and_then(|dict| dict.get::<PdfString<'_>>(ACTUAL_TEXT))
             .and_then(|s| decode_pdf_text_string(s.as_bytes()))
             .map(|s| s.replace('\0', ""));
-        self.marked_content_stack
-            .push(MarkedContentFrame::new(actual_text));
+        let mut frame = MarkedContentFrame::new(actual_text);
+        frame.mark = properties
+            .and_then(|dict| dict.get::<u32>(b"MCID"))
+            .map(|id| (id, self.marks.start()));
+        self.marked_content_stack.push(frame);
     }
 
     fn end_marked_content(&mut self) {
@@ -652,30 +664,10 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
         let Some(frame) = self.marked_content_stack.pop() else {
             return;
         };
-        if self.active_actual_text_index().is_some() || frame.actual_text.is_none() {
-            return;
-        }
-        let is_ws = frame
-            .actual_text
-            .as_deref()
-            .is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
-        if is_ws {
-            if let Some((gx0, _, _, _)) = frame.glyph_bounds {
-                self.set_pending_space(frame.baseline_y, gx0, frame.font_size_pt.max(1.0));
-            } else if let Some((px0, py0, _, py1)) = frame.path_bounds {
-                let fs = (py1 - py0).clamp(6.0, 144.0);
-                let base_y = py1 - 0.15 * fs;
-                self.set_pending_space(base_y, px0, fs);
-            }
-            return;
-        }
-        let Some(mut span) = frame.into_span(false) else {
-            return;
-        };
-        if !span.text.is_empty() {
-            span.preceded_by_space =
-                self.take_pending_space(span.baseline_y, span.x0, span.font_size_pt);
-            self.push_span(span);
+        let mark = frame.mark;
+        self.finish_actual_text(frame);
+        if let Some((id, start)) = mark {
+            self.marks.finish(id, start);
         }
     }
 
@@ -814,6 +806,36 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
                     self.record_encoded_image(page_rect, w, h, png);
                 }
             }
+        }
+    }
+}
+
+impl PdfExtractDevice<'_> {
+    fn finish_actual_text(&mut self, frame: MarkedContentFrame) {
+        if self.active_actual_text_index().is_some() || frame.actual_text.is_none() {
+            return;
+        }
+        let is_ws = frame
+            .actual_text
+            .as_deref()
+            .is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
+        if is_ws {
+            if let Some((gx0, _, _, _)) = frame.glyph_bounds {
+                self.set_pending_space(frame.baseline_y, gx0, frame.font_size_pt.max(1.0));
+            } else if let Some((px0, py0, _, py1)) = frame.path_bounds {
+                let fs = (py1 - py0).clamp(6.0, 144.0);
+                let base_y = py1 - 0.15 * fs;
+                self.set_pending_space(base_y, px0, fs);
+            }
+            return;
+        }
+        let Some(mut span) = frame.into_span(false) else {
+            return;
+        };
+        if !span.text.is_empty() {
+            span.preceded_by_space =
+                self.take_pending_space(span.baseline_y, span.x0, span.font_size_pt);
+            self.push_span(span);
         }
     }
 }

@@ -60,6 +60,9 @@ pub enum PdfBlockRole {
 /// Tree node bracketing `[start_cmd, end_cmd)` in `PageDisplayList::commands`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PdfSemanticNode {
+    /// Canonical origin of a paragraph, table, row or cell split by pagination.
+    #[serde(default)]
+    pub source: Option<(PartId, NodeId)>,
     /// Structure tag role for PDF tagging.
     pub role: PdfBlockRole,
     /// Inclusive starting index in `PageDisplayList::commands`.
@@ -91,6 +94,9 @@ pub struct PdfLinkTarget {
 pub struct PagePdfSemantics {
     /// Map from `DrawGlyphRun` / `DrawGlyphRunStyled` / `DrawGlyphRunVariable` / `StrokeGlyphRun` command index to Unicode text metadata.
     pub run_texts: BTreeMap<usize, GlyphRunSemantics>,
+    /// Source UTF-16 offsets of text commands, used to tag visual bidi runs in reading order.
+    #[serde(default)]
+    pub run_offsets: BTreeMap<usize, u32>,
     /// Top-level logical structure tree nodes in page paint order.
     pub blocks: Vec<PdfSemanticNode>,
     /// Clickable external URI and internal `#bookmark` link targets on this page.
@@ -152,6 +158,7 @@ impl CachedParagraphText {
 }
 
 struct OpenScope {
+    source: Option<(PartId, NodeId)>,
     role: PdfBlockRole,
     start_cmd: usize,
     alt_text: Option<Arc<str>>,
@@ -161,6 +168,7 @@ struct OpenScope {
 /// Lazily caches `(PartId, NodeId)` lookups and accumulates [`PagePdfSemantics`].
 pub(crate) struct SemanticCollector<'a> {
     part_elements: BTreeMap<PartId, BTreeMap<u64, &'a OoxmlElement>>,
+    paragraph_cells: BTreeMap<(PartId, NodeId), NodeId>,
     text_cache: BTreeMap<(PartId, u64), CachedParagraphText>,
     toc_headings: BTreeMap<u64, u8>,
     style_headings: BTreeMap<String, Option<u8>>,
@@ -175,8 +183,26 @@ pub(crate) struct SemanticCollector<'a> {
 impl<'a> SemanticCollector<'a> {
     pub(crate) fn new(layout: &DocumentLayout, pkg: &'a OoxmlPackage) -> Self {
         let mut part_elements = BTreeMap::new();
+        let mut paragraph_cells = BTreeMap::new();
         for (part_id, part) in pkg.parts() {
             let index = index_part_elements(&part.root);
+            for row in index.values().filter(|e| e.is_wml("tr")) {
+                for cell in row
+                    .children
+                    .iter()
+                    .filter_map(OoxmlNode::as_element)
+                    .filter(|e| e.is_wml("tc"))
+                {
+                    for p in cell
+                        .children
+                        .iter()
+                        .filter_map(OoxmlNode::as_element)
+                        .filter(|e| e.is_wml("p"))
+                    {
+                        paragraph_cells.insert((part_id.clone(), p.id), cell.id);
+                    }
+                }
+            }
             part_elements.insert(part_id.clone(), index);
         }
 
@@ -196,6 +222,7 @@ impl<'a> SemanticCollector<'a> {
 
         Self {
             part_elements,
+            paragraph_cells,
             text_cache: BTreeMap::new(),
             toc_headings,
             style_headings: BTreeMap::new(),
@@ -238,11 +265,44 @@ impl<'a> SemanticCollector<'a> {
             return;
         }
         self.scope_stack.push(OpenScope {
+            source: None,
             role,
             start_cmd,
             alt_text,
             children: Vec::new(),
         });
+    }
+
+    /// Content carried down a vertical merge still belongs to the original
+    /// cell, even when its visible fragment starts in a different row.
+    pub(crate) fn cell_origin(&self, cell: &rocx_layout::TableCellBox) -> NodeId {
+        cell.blocks
+            .iter()
+            .find_map(|block| match block {
+                rocx_layout::BlockBox::Paragraph(p) => self
+                    .paragraph_cells
+                    .get(&(p.part_id.clone(), p.paragraph_id))
+                    .copied(),
+                _ => None,
+            })
+            .unwrap_or(cell.node_id)
+    }
+
+    pub(crate) fn begin_block(
+        &mut self,
+        role: PdfBlockRole,
+        start_cmd: usize,
+        alt_text: Option<Arc<str>>,
+        part: &PartId,
+        id: NodeId,
+    ) {
+        self.begin_scope(role, start_cmd, alt_text);
+        if self.artifact_depth == 0
+            && id.0 != 0
+            && let Some(scope) = self.scope_stack.last_mut()
+        {
+            scope.source = Some((part.clone(), id));
+        }
     }
 
     pub(crate) fn end_scope(&mut self, role: PdfBlockRole, end_cmd: usize) {
@@ -268,6 +328,7 @@ impl<'a> SemanticCollector<'a> {
 
     fn push_finished_scope(&mut self, open: OpenScope, end_cmd: usize) {
         let node = PdfSemanticNode {
+            source: open.source,
             role: open.role,
             start_cmd: open.start_cmd,
             end_cmd,
@@ -357,6 +418,9 @@ impl<'a> SemanticCollector<'a> {
 
     pub(crate) fn record_glyph_run(&mut self, run: &PositionedRun, command_index: usize) {
         let sem = if run.kind == PositionedRunKind::Text && run.synthetic_text().is_none() {
+            self.current
+                .run_offsets
+                .insert(command_index, run.utf16_start);
             self.extract_text_run_semantics(run, command_index)
         } else if let Some(text) = run.synthetic_text().filter(|s| !s.is_empty()) {
             build_synthetic_run_semantics(command_index, text, run.glyphs.len(), run.paragraph_id)
@@ -373,6 +437,11 @@ impl<'a> SemanticCollector<'a> {
         command_index: usize,
     ) {
         let sem = if run.kind == PositionedRunKind::Text && run.synthetic_text().is_none() {
+            if let Some(glyph) = run.glyphs.get(glyph_idx) {
+                self.current
+                    .run_offsets
+                    .insert(command_index, glyph.cluster_utf16);
+            }
             self.extract_single_glyph_semantics(run, glyph_idx, command_index)
         } else if let Some(text) = run.synthetic_text().filter(|s| !s.is_empty()) {
             let char_ranges: Vec<(usize, usize)> = text
@@ -523,6 +592,11 @@ impl<'a> SemanticCollector<'a> {
             return empty_run_semantics(command_index, run.glyphs.len(), Some(run.paragraph_id));
         }
 
+        // A tab advances layout without emitting a glyph. Include the separator
+        // in the following run's ActualText without assigning it to a glyph.
+        if cached.text[..min_b].ends_with('\t') {
+            min_b -= 1;
+        }
         let sliced: Arc<str> = Arc::from(&cached.text[min_b..max_b]);
         let glyph_byte_ranges: Vec<Range<usize>> = raw_ranges
             .into_iter()

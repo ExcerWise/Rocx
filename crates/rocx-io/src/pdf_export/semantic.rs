@@ -13,7 +13,7 @@ use krilla::outline::{Outline, OutlineNode};
 use krilla::page::Page;
 use krilla::surface::Surface;
 use krilla::tagging::{
-    Artifact, ArtifactType, ContentTag, Identifier, SpanTag, TableHeaderScope, Tag, TagGroup,
+    Artifact, ArtifactType, ContentTag, Identifier, Node, SpanTag, TableHeaderScope, Tag, TagGroup,
     TagKind, TagTree,
 };
 use rocx_contracts::{PartId, ResourceLimits, sanitize_hyperlink_url};
@@ -451,12 +451,14 @@ struct ActiveTagScope<'a> {
     group: TagGroup,
     next_child_idx: usize,
     active_link_idx: Option<usize>,
+    text_order: Vec<(usize, u32)>,
 }
 
 /// Manages strict leaf `start_tagged`/`end_tagged` pairing and single-parent `Identifier` ownership.
 pub(crate) struct PageTagSession<'a> {
     blocks: &'a [PdfSemanticNode],
     run_texts: &'a BTreeMap<usize, GlyphRunSemantics>,
+    run_offsets: &'a BTreeMap<usize, u32>,
     outlined_fonts: Option<&'a BTreeSet<FontKey>>,
     require_heading_title: bool,
     top_idx: usize,
@@ -472,6 +474,7 @@ impl<'a> PageTagSession<'a> {
         Self {
             blocks: &semantics.blocks,
             run_texts: &semantics.run_texts,
+            run_offsets: &semantics.run_offsets,
             outlined_fonts: None,
             require_heading_title: false,
             top_idx: 0,
@@ -490,6 +493,7 @@ impl<'a> PageTagSession<'a> {
         Self {
             blocks: &semantics.blocks,
             run_texts: &semantics.run_texts,
+            run_offsets: &semantics.run_offsets,
             outlined_fonts: Some(outlined_fonts),
             require_heading_title: false,
             top_idx: 0,
@@ -616,11 +620,17 @@ impl<'a> PageTagSession<'a> {
             let heading_title = (self.require_heading_title
                 && matches!(node.role, PdfBlockRole::Heading(_)))
             .then(|| extract_heading_title(node, self.run_texts));
+            let mut tag = tag_kind_for_node_with_title(node, heading_title);
+            if let Some((part, id)) = &node.source {
+                // Temporary join key, removed before serializing the tag tree.
+                tag.set_id(Some(part.as_str().bytes().chain(id.0.to_be_bytes()).into()));
+            }
             self.stack.push(ActiveTagScope {
                 node,
-                group: TagGroup::new(tag_kind_for_node_with_title(node, heading_title)),
+                group: TagGroup::new(tag),
                 next_child_idx: 0,
                 active_link_idx: None,
+                text_order: Vec::new(),
             });
         }
     }
@@ -668,6 +678,9 @@ impl<'a> PageTagSession<'a> {
             return;
         }
 
+        if let Some(&offset) = self.run_offsets.get(&cmd_idx) {
+            top.text_order.push((top.group.children.len(), offset));
+        }
         top.group.push(id);
     }
 
@@ -690,12 +703,81 @@ impl<'a> PageTagSession<'a> {
         if scope.node.role == PdfBlockRole::Artifact || scope.group.children.is_empty() {
             return;
         }
+        // The content stream paints bidi runs in visual order. Reorder only
+        // text references in /K, keeping decorations and nested groups in place.
+        if !scope.text_order.is_sorted_by_key(|&(_, offset)| offset) {
+            let children = &mut scope.group.children;
+            let mut ordered: Vec<_> = scope
+                .text_order
+                .iter()
+                .map(|&(i, offset)| (offset, children[i].clone()))
+                .collect();
+            ordered.sort_by_key(|&(offset, _)| offset);
+            for ((i, _), (_, child)) in scope.text_order.into_iter().zip(ordered) {
+                children[i] = child;
+            }
+        }
         if let Some(parent) = self.stack.last_mut() {
             parent.group.push(scope.group);
         } else {
             self.root_groups.push(scope.group);
         }
     }
+}
+
+/// Layout is paginated, but the structure tree is document-wide. Join adjacent
+/// fragments of the same block, including each column of a split row. Krilla
+/// writes /MCR references for the children on subsequent pages.
+pub(super) fn join_fragments(nodes: &mut Vec<Node>) {
+    nodes.dedup_by(|next, prev| {
+        if let (Node::Group(next), Node::Group(prev)) = (next, prev)
+            && next.tag.id().is_some()
+            && next.tag.id() == prev.tag.id()
+        {
+            prev.children.append(&mut next.children);
+            return true;
+        }
+        false
+    });
+    for node in nodes {
+        if let Node::Group(group) = node {
+            group.tag.set_id(None);
+            if matches!(group.tag, TagKind::Table(_)) {
+                join_cells(&mut group.children);
+            }
+            join_fragments(&mut group.children);
+        }
+    }
+}
+
+/// A split row may continue multiple cells, and a vertically merged cell
+/// can even resume in a different row. Append its children to the first
+/// occurrence, before joining paragraph fragments within that cell.
+fn join_cells(rows: &mut Vec<Node>) {
+    let mut origins = BTreeMap::new();
+    for index in 0..rows.len() {
+        let (before, current) = rows.split_at_mut(index);
+        let Node::Group(row) = &mut current[0] else {
+            continue;
+        };
+        let mut column = 0;
+        row.children.retain_mut(|cell| {
+            if let Node::Group(group) = cell
+                && let Some(id) = group.tag.id()
+            {
+                let (r, c) = *origins.entry(id.clone()).or_insert((index, column));
+                if let Some(Node::Group(prior)) = before.get_mut(r)
+                    && let Some(Node::Group(anchor)) = prior.children.get_mut(c)
+                {
+                    anchor.children.append(&mut group.children);
+                    return false;
+                }
+            }
+            column += 1;
+            true
+        });
+    }
+    rows.retain(|row| !matches!(row, Node::Group(g) if g.children.is_empty()));
 }
 
 fn extract_heading_title(
@@ -739,6 +821,9 @@ fn tag_kind_for_node_with_title(node: &PdfSemanticNode, heading_title: Option<St
 }
 
 fn has_special_actual_text_chars(text: &str) -> bool {
+    if text.starts_with('\t') {
+        return true;
+    }
     if !text.trim().is_empty()
         && text.chars().all(|c| {
             c.is_whitespace()

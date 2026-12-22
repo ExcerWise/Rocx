@@ -411,7 +411,7 @@ fn truncates_excess_images_gracefully_with_dropped_count() {
         img_obj,
     ]);
     let pdf = Pdf::new(pdf_bytes.clone()).expect("valid many-image pdf");
-    let (pages, dropped) =
+    let (pages, dropped, _) =
         super::extract_pdf_pages_with_dropped_images(&pdf, &ImportOptions::default())
             .expect("excess images must degrade gracefully");
     assert_eq!(dropped, 3);

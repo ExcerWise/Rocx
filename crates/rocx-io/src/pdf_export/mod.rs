@@ -566,6 +566,7 @@ fn render_semantic_attempt(
     }
 
     if enable_tagging {
+        semantic::join_fragments(&mut tag_tree.children);
         doc.set_tag_tree(tag_tree);
     }
 

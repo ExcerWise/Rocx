@@ -14,7 +14,7 @@ use crate::pdf_import::structure::{
 };
 use crate::{CancellationToken, IoError};
 
-const MAX_PDF_TABLE_COLS: usize = 63;
+pub(super) const MAX_PDF_TABLE_COLS: usize = 63;
 const SNAP_TOL_PT: f64 = 1.5;
 const MERGE_GAP_PT: f64 = 1.5;
 const INTERSECT_TOL_PT: f64 = 2.0;

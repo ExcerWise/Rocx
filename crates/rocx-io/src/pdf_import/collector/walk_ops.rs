@@ -1,3 +1,4 @@
+use super::PageMarks;
 use super::{
     ANNOTATION_HIDDEN, ANNOTATION_NO_VIEW, ANNOTS, AP, AS, AXIS_TOLERANCE_PT, ActiveForms, Affine,
     Array, BACKWARD_SPAN_RATIO, BASELINE_SPAN_RATIO, BBOX, BTreeMap, BTreeSet, BezPath, BfString,
@@ -50,11 +51,12 @@ pub fn extract_pdf_pages(pdf: &Pdf, opts: &ImportOptions) -> Result<Vec<Extracte
 pub(crate) fn extract_pdf_pages_with_dropped_images(
     pdf: &Pdf,
     opts: &ImportOptions,
-) -> Result<(Vec<ExtractedPage>, usize), IoError> {
+) -> Result<(Vec<ExtractedPage>, usize, Vec<PageMarks>), IoError> {
     let pages = pdf.pages();
     let cache = InterpreterCache::new();
     let settings = InterpreterSettings::default();
     let mut budgets = CollectorBudgets {
+        remaining_mark_items: crate::pdf_import::tagged::MAX_STRUCTURE_NODES,
         max_media_bytes: opts
             .limits
             .max_memory_bytes
@@ -65,15 +67,17 @@ pub(crate) fn extract_pdf_pages_with_dropped_images(
         dropped_images: 0,
     };
 
+    let mut marks = Vec::with_capacity(pages.len());
     let mut extracted = Vec::with_capacity(pages.len());
     for (page_index, page) in pages.iter().enumerate() {
         opts.cancel.check()?;
-        let page_out =
+        let (page_out, page_marks) =
             extract_single_page(page_index, page, pdf, &cache, &settings, opts, &mut budgets)?;
         extracted.push(page_out);
+        marks.push(page_marks);
     }
 
-    Ok((extracted, budgets.dropped_images))
+    Ok((extracted, budgets.dropped_images, marks))
 }
 
 pub(super) fn extract_single_page<'a>(
@@ -84,7 +88,7 @@ pub(super) fn extract_single_page<'a>(
     settings: &InterpreterSettings,
     opts: &ImportOptions,
     budgets: &mut CollectorBudgets,
-) -> Result<ExtractedPage, IoError> {
+) -> Result<(ExtractedPage, PageMarks), IoError> {
     let prewalk = prewalk_page_streams(page, opts)?;
     opts.cancel.check()?;
 
@@ -104,7 +108,9 @@ pub(super) fn extract_single_page<'a>(
         budgets.total_media_bytes,
     );
 
+    device.marks.remaining_items = budgets.remaining_mark_items;
     interpret_page(page, &mut context, &mut device);
+    budgets.remaining_mark_items = device.marks.remaining_items;
     if let Some(err) = device.error.take() {
         return Err(err);
     }
@@ -114,14 +120,17 @@ pub(super) fn extract_single_page<'a>(
     budgets.total_media_bytes = device.total_media_bytes;
     budgets.dropped_images = budgets.dropped_images.saturating_add(device.dropped_images);
 
-    Ok(ExtractedPage {
-        page_index,
-        width_pt,
-        height_pt,
-        spans: device.spans,
-        rules: device.rules,
-        images: device.images,
-    })
+    Ok((
+        ExtractedPage {
+            page_index,
+            width_pt,
+            height_pt,
+            spans: device.spans,
+            rules: device.rules,
+            images: device.images,
+        },
+        device.marks,
+    ))
 }
 
 pub(super) fn prewalk_page_streams(
