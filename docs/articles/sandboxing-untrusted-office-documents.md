@@ -35,6 +35,8 @@ Before `rocx-sandbox-worker` reads a byte of untrusted document input, [`spawn_c
 
 On every platform, `ConfinedChild::Drop` invokes `terminate_hard()` so neither timeouts nor host early returns can leak worker processes.
 
+When creating a document from a DOTX or DOTM file, the worker converts the template without its source path. After validating the result, the host adds the original template link without reopening the file. Global Normal templates remain unlinked.
+
 ---
 
 ## Binary IPC &amp; Built-In Escape Probes
