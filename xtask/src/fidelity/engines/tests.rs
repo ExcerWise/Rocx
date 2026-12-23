@@ -54,9 +54,8 @@ fn detects_poisoned_word_com_errors_and_ignores_document_errors() {
 
 #[test]
 fn format_word_request_json_with_recycle_serializes_allow_recycle_only_when_false() {
-    let default_json =
-        format_word_request_json(Path::new("C:\\in.docx"), Path::new("C:\\out.pdf"))
-            .expect("default json");
+    let default_json = format_word_request_json(Path::new("C:\\in.docx"), Path::new("C:\\out.pdf"))
+        .expect("default json");
     assert!(!default_json.contains("allow_recycle"));
 
     let no_recycle_json = format_word_request_json_with_recycle(
