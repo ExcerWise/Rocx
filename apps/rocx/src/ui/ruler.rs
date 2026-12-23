@@ -431,6 +431,16 @@ impl AppWorkspaceView {
         (rects, caret)
     }
 
+    fn clear_stale_inspector_highlights(&mut self, revision: RevisionId) {
+        let current_doc_id = self.state.session.document_id();
+        if !self.inspector_highlights.is_empty()
+            && (self.inspector_highlights_revision != Some(revision)
+                || self.inspector_highlights_doc_id.as_ref() != Some(current_doc_id))
+        {
+            self.clear_inspector_highlights();
+        }
+    }
+
     pub(super) fn sync_document_pipeline(
         &mut self,
         window: &mut Window,
@@ -459,13 +469,7 @@ impl AppWorkspaceView {
             self.invalidate_document_caches();
         }
         let revision = self.state.session.store().revision();
-        let current_doc_id = self.state.session.document_id().clone();
-        if !self.inspector_highlights.is_empty()
-            && (self.inspector_highlights_revision != Some(revision)
-                || self.inspector_highlights_doc_id.as_ref() != Some(&current_doc_id))
-        {
-            self.clear_inspector_highlights();
-        }
+        self.clear_stale_inspector_highlights(revision);
         let preview_gen = self.active_preview_generation();
         let split_view_active = split_mode.is_active();
         let scroll_off = self.scroll_handle.offset();

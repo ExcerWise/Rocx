@@ -17,7 +17,11 @@ use rocx::{
 #[cfg(target_pointer_width = "64")]
 fn desktop_types_fit_compact_budgets() {
     assert!(size_of::<ActivePanel>() <= 4);
-    assert!(size_of::<CliArgs>() <= 256);
+    assert!(
+        size_of::<CliArgs>() <= 256,
+        "CliArgs uses {} bytes",
+        size_of::<CliArgs>()
+    );
     assert!(size_of::<ChromeActivationResult>() <= 128);
     assert!(size_of::<TileKey>() <= 48);
     assert!(size_of::<ThumbnailKey>() <= 48);

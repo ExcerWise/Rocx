@@ -688,17 +688,8 @@ fn reorder_visible_toolbar_slot_maps_visible_indices_past_hidden_slots_and_persi
 }
 
 #[test]
-fn toolbar_color_feedback_lifecycle_and_contrast_helpers() {
-    use super::{
-        CaretColorSignature, ToolbarColorFeedback, contrast_foreground_for_rgb,
-        highlight_color_to_rgb, highlight_name_to_rgb, parse_color_param_to_rgb,
-        rgb_hex_str_to_u24,
-    };
-    use rocx_contracts::NodeId;
-    use rocx_layout::HighlightColor;
-    use rocx_recovery::DocumentId;
-    use rocx_store::StoryScope;
-    use serde_json::json;
+fn toolbar_color_feedback_recognizes_color_slots() {
+    use super::ToolbarColorFeedback;
 
     assert!(ToolbarColorFeedback::is_color_slot("text.color"));
     assert!(ToolbarColorFeedback::is_color_slot("text.highlight"));
@@ -708,6 +699,16 @@ fn toolbar_color_feedback_lifecycle_and_contrast_helpers() {
     assert!(ToolbarColorFeedback::is_color_slot("shape.outlineColor"));
     assert!(ToolbarColorFeedback::is_color_slot("design.pageColor"));
     assert!(!ToolbarColorFeedback::is_color_slot("text.bold"));
+}
+
+#[test]
+fn toolbar_color_parsing_and_contrast() {
+    use super::{
+        contrast_foreground_for_rgb, highlight_color_to_rgb, highlight_name_to_rgb,
+        parse_color_param_to_rgb, rgb_hex_str_to_u24,
+    };
+    use rocx_layout::HighlightColor;
+    use serde_json::json;
 
     assert_eq!(rgb_hex_str_to_u24("#FF00AA"), Some(0xFF00AA));
     assert_eq!(rgb_hex_str_to_u24("1f4e79"), Some(0x1F4E79));
@@ -745,6 +746,15 @@ fn toolbar_color_feedback_lifecycle_and_contrast_helpers() {
     assert_eq!(contrast_foreground_for_rgb(0x1F4E79), dark_bg_fg);
     assert_eq!(contrast_foreground_for_rgb(0xFFFFFF), light_bg_fg);
     assert_eq!(contrast_foreground_for_rgb(0xFFFF00), light_bg_fg);
+}
+
+#[test]
+fn toolbar_color_feedback_lifecycle() {
+    use super::{CaretColorSignature, ToolbarColorFeedback};
+    use rocx_contracts::NodeId;
+    use rocx_recovery::DocumentId;
+    use rocx_store::StoryScope;
+    use serde_json::json;
 
     let mut fb = ToolbarColorFeedback::default();
     let doc_id = DocumentId::new("doc-color-fb").unwrap();

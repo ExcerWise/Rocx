@@ -874,7 +874,7 @@ fn master_subdoc_menu_entry_formats_resolved_path() {
 fn borders_menu_targets_and_payloads_match_context_and_styles() {
     use super::{
         BORDER_STYLE_OPTIONS, BorderTargetIcon, border_target_payload, border_targets_for_context,
-        format_font_size_value, normalize_border_style,
+        normalize_border_style,
     };
 
     let para_targets = border_targets_for_context(false);
@@ -926,6 +926,11 @@ fn borders_menu_targets_and_payloads_match_context_and_styles() {
     assert_eq!(t_top["borders"][0]["edge"], "top");
     assert_eq!(t_top["borders"][0]["val"], "thick");
     assert_eq!(t_top["borders"][0]["sizeEighthsPt"], 12);
+}
+
+#[test]
+fn font_sizes_round_and_clamp_to_supported_range() {
+    use super::format_font_size_value;
 
     assert_eq!(format_font_size_value(11.0), "11");
     assert_eq!(format_font_size_value(283.4646), "283.5");

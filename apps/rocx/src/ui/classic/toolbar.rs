@@ -94,14 +94,13 @@ pub(super) fn render_classic_toolbar_segment(
     row_idx: usize,
     col_idx: usize,
     is_solo_in_row: bool,
-    slot_ctx: &SlotRenderContext<'_>,
-    tokens: ChromeUiTokens,
-    vis: &FeatureVisibility,
-    toolbar_custom: Option<&ToolbarCustomizeCallbacks>,
-    toolbar_rows: Option<&ClassicToolbarRowCallbacks>,
+    props: &ClassicChromeProps<'_>,
     cx: &App,
 ) -> AnyElement {
-    let mut tb_ctx = slot_ctx.clone();
+    let toolbar_custom = props.toolbar_custom;
+    let toolbar_rows = props.toolbar_rows;
+    let vis = &props.state.chrome.feature_visibility;
+    let mut tb_ctx = props.slot_ctx.clone();
     tb_ctx.id_prefix = match tb.id {
         "standard" => "classic-tb-std",
         "formatting" => "classic-tb-fmt",
@@ -133,7 +132,7 @@ pub(super) fn render_classic_toolbar_segment(
         .py_1()
         .gap_1p5()
         .items_center()
-        .bg(tokens.ribbon_strip_bg)
+        .bg(props.tokens.ribbon_strip_bg)
         .when(is_dragging_this, |d| d.opacity(0.55))
         .when(!alt_held && toolbar_rows.is_some(), |d| {
             let on_start = Rc::clone(&toolbar_rows.unwrap().on_start_drag);

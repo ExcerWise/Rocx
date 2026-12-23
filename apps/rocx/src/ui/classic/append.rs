@@ -734,16 +734,7 @@ pub fn render_classic_chrome(
                 );
             }
             let seg = super::toolbar::render_classic_toolbar_segment(
-                tb,
-                *row_idx,
-                col_idx,
-                is_solo,
-                props.slot_ctx,
-                props.tokens,
-                &vis,
-                props.toolbar_custom,
-                props.toolbar_rows,
-                cx,
+                tb, *row_idx, col_idx, is_solo, props, cx,
             );
             dock_row = dock_row.child(wrap_help_target(
                 seg,

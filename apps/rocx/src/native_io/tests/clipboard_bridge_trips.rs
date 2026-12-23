@@ -309,7 +309,10 @@ fn native_io_respects_path_sandbox_and_builds_safe_sdi_args() {
     let mut argv = vec!["rocx".to_owned()];
     argv.extend(args);
     let parsed = crate::cli::parse_cli_args(argv).expect("parse SDI args with -- path guard");
-    assert_eq!(parsed.workspace, Some(PathBuf::from("C:\\tmp\\acme.workspace")));
+    assert_eq!(
+        parsed.workspace,
+        Some(PathBuf::from("C:\\tmp\\acme.workspace").into_boxed_path())
+    );
     assert_eq!(parsed.open_path, Some(PathBuf::from("--a & b.docx")));
 
     // Verify confined state propagates sandbox confinement and roots through CLI round-trip.
