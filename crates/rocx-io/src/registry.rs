@@ -838,10 +838,15 @@ fn is_valid_html_bytes(bytes: &[u8]) -> bool {
 }
 
 fn sniff_html_doc_magic(bytes: &[u8]) -> bool {
-    let trimmed = bytes
-        .strip_prefix(UTF8_BOM)
-        .unwrap_or(bytes)
-        .trim_ascii_start();
+    let mut ascii_buf = [0u8; 64];
+    let candidate = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        decode_utf16_ascii_prefix(rest, true, &mut ascii_buf)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        decode_utf16_ascii_prefix(rest, false, &mut ascii_buf)
+    } else {
+        bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes)
+    };
+    let trimmed = candidate.trim_ascii_start();
     let starts_ci = |prefix: &[u8]| {
         trimmed.len() >= prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
     };
@@ -856,6 +861,26 @@ fn sniff_html_doc_magic(bytes: &[u8]) -> bool {
             .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>');
     }
     false
+}
+
+fn decode_utf16_ascii_prefix<'a>(bytes: &[u8], le: bool, out: &'a mut [u8; 64]) -> &'a [u8] {
+    let mut len = 0usize;
+    for pair in bytes.chunks_exact(2) {
+        if len >= out.len() {
+            break;
+        }
+        let unit = if le {
+            u16::from_le_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_be_bytes([pair[0], pair[1]])
+        };
+        if unit > 0x7F {
+            break;
+        }
+        out[len] = unit as u8;
+        len += 1;
+    }
+    &out[..len]
 }
 
 #[cfg(test)]

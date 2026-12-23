@@ -239,6 +239,22 @@ fn detect_format_sniffs_rtf_and_validates_txt_html_hints() {
         ),
         Some(FormatId::Html)
     );
+    let mut utf16le_html = vec![0xFFu8, 0xFE];
+    for ch in "  <html xmlns:v=\"urn:schemas-microsoft-com:vml\">".encode_utf16() {
+        utf16le_html.extend_from_slice(&ch.to_le_bytes());
+    }
+    assert_eq!(
+        registry.detect_format(&utf16le_html, Some("doc"), None),
+        Some(FormatId::Html)
+    );
+    let mut utf16be_html = vec![0xFEu8, 0xFF];
+    for ch in "<!DOCTYPE html>".encode_utf16() {
+        utf16be_html.extend_from_slice(&ch.to_be_bytes());
+    }
+    assert_eq!(
+        registry.detect_format(&utf16be_html, Some("doc"), None),
+        Some(FormatId::Html)
+    );
     assert_eq!(
         registry.detect_format(b"plain text disguised as doc", Some("doc"), None),
         None
