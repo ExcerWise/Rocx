@@ -35,13 +35,13 @@ pub use rocx_app_core::edition::{
     CommunityHooks, EditionActionCategory, EditionActionChrome, EditionActionCommand,
     EditionActionContext, EditionActionDescriptor, EditionActionField, EditionActionMenu,
     EditionActionOutcome, EditionActionResult, EditionActionResultItem,
-    EditionDocumentPropertyField, EditionFieldDragPayload, EditionFieldKind,
-    EditionHighlightRange, EditionHooks, EditionHostDialog, EditionHostPanel, EditionHostTarget,
-    EditionLicensePrompt, EditionRadioOption, EditionResultAction, EditionSelectOption,
-    EditionSidePanelDescriptor, EditionSidePanelDragItem, EditionSidePanelEffect,
-    EditionSidePanelItemAction, EditionSidePanelListItem, EditionSidePanelOutcome,
-    EditionSidePanelSection, EditionSidePanelSectionKind, EditionSidePanelToolbarItem,
-    EditionStatusBadge, EditionWorkspaceContext,
+    EditionDocumentPropertyField, EditionFieldDragPayload, EditionFieldKind, EditionFieldRegexHelp,
+    EditionFieldVisibilityRule, EditionHighlightRange, EditionHooks, EditionHostDialog,
+    EditionHostPanel, EditionHostTarget, EditionLicensePrompt, EditionRadioOption,
+    EditionResultAction, EditionSelectOption, EditionSidePanelDescriptor, EditionSidePanelDragItem,
+    EditionSidePanelEffect, EditionSidePanelItemAction, EditionSidePanelListItem,
+    EditionSidePanelOutcome, EditionSidePanelSection, EditionSidePanelSectionKind,
+    EditionSidePanelToolbarItem, EditionStatusBadge, EditionWorkspaceContext,
 };
 
 actions!(rocx_app, [Quit]);

@@ -90,6 +90,11 @@ pub enum EditionFieldKind {
     },
     /// Directory path input paired with an OS folder picker.
     DirectoryPath,
+    /// File or directory path input paired with both OS file and folder pickers.
+    FileOrDirectoryPath {
+        /// `(label, extensions)` filter tuples passed to the native OS file dialog.
+        filters: Vec<(String, Vec<String>)>,
+    },
     /// Single-line text entry field paired with an inline action button.
     TextWithAction {
         /// Label shown on the inline action button.
@@ -170,6 +175,28 @@ pub struct EditionActionMenu {
     pub items: Vec<EditionActionCommand>,
 }
 
+/// Conditional visibility rule for an [`EditionActionField`] based on another field's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionFieldVisibilityRule {
+    /// Identifier of the controlled [`EditionActionField`].
+    pub field_id: String,
+    /// Identifier of the controlling [`EditionActionField`].
+    pub depends_on_field: String,
+    /// Values of [`Self::depends_on_field`] for which [`Self::field_id`] is visible.
+    pub allowed_values: Vec<String>,
+}
+
+/// Trigger that displays the host Regex Quick Reference button beside an [`EditionFieldKind::Text`] field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionFieldRegexHelp {
+    /// Identifier of the text [`EditionActionField`] that receives the inline help button.
+    pub field_id: String,
+    /// Identifier of the controlling [`EditionActionField`].
+    pub depends_on_field: String,
+    /// Value of [`Self::depends_on_field`] that activates the regex help button.
+    pub equals_value: String,
+}
+
 /// Optional in-dialog menu bar, toolbar, and per-mode field visibility configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditionActionChrome {
@@ -179,9 +206,28 @@ pub struct EditionActionChrome {
     pub menus: Vec<EditionActionMenu>,
     /// Field IDs backed by a calendar date picker (`YYYY-MM-DD`) in addition to raw text.
     pub date_fields: Vec<String>,
+    /// Conditional visibility rules evaluated against current field values.
+    pub field_visibility_rules: Vec<EditionFieldVisibilityRule>,
+    /// Inline Regex Quick Reference button triggers attached to text fields.
+    pub regex_help_triggers: Vec<EditionFieldRegexHelp>,
 }
 
 impl EditionActionChrome {
+    fn resolved_field_value<'a>(
+        action: &'a EditionActionDescriptor,
+        values: &'a BTreeMap<String, String>,
+        field_id: &str,
+    ) -> &'a str {
+        if let Some(val) = values.get(field_id) {
+            return val.as_str();
+        }
+        action
+            .fields
+            .iter()
+            .find(|f| f.id == field_id)
+            .map_or("", |f| f.default_value.as_str())
+    }
+
     /// Finds the command matching `value`, if present in any menu.
     #[must_use]
     pub fn find_command(&self, value: &str) -> Option<&EditionActionCommand> {
@@ -205,6 +251,40 @@ impl EditionActionChrome {
     #[must_use]
     pub fn is_date_field(&self, field_id: &str) -> bool {
         self.date_fields.iter().any(|id| id == field_id)
+    }
+
+    /// Returns `true` when every [`EditionFieldVisibilityRule`] targeting `field_id` is satisfied.
+    #[must_use]
+    pub fn is_field_visible_for_rules(
+        &self,
+        action: &EditionActionDescriptor,
+        values: &BTreeMap<String, String>,
+        field_id: &str,
+    ) -> bool {
+        self.field_visibility_rules
+            .iter()
+            .filter(|rule| rule.field_id == field_id)
+            .all(|rule| {
+                let current = Self::resolved_field_value(action, values, &rule.depends_on_field);
+                rule.allowed_values.iter().any(|allowed| allowed == current)
+            })
+    }
+
+    /// Returns `true` when any [`EditionFieldRegexHelp`] trigger targeting `field_id` is active.
+    #[must_use]
+    pub fn shows_regex_help(
+        &self,
+        action: &EditionActionDescriptor,
+        values: &BTreeMap<String, String>,
+        field_id: &str,
+    ) -> bool {
+        self.regex_help_triggers
+            .iter()
+            .filter(|trigger| trigger.field_id == field_id)
+            .any(|trigger| {
+                let current = Self::resolved_field_value(action, values, &trigger.depends_on_field);
+                current == trigger.equals_value
+            })
     }
 }
 

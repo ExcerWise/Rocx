@@ -229,6 +229,7 @@ impl EditionActionDialogState {
                 | EditionFieldKind::Secret
                 | EditionFieldKind::FilePath { .. }
                 | EditionFieldKind::DirectoryPath
+                | EditionFieldKind::FileOrDirectoryPath { .. }
                 | EditionFieldKind::TextWithAction { .. }
         )
     }
@@ -272,6 +273,13 @@ impl EditionActionDialogState {
 
     /// Validates required fields and returns the active [`EditionActionDescriptor::id`].
     pub fn validate(&self) -> Result<&str, String> {
+        self.validate_with_chrome(None)
+    }
+
+    pub(crate) fn validate_with_chrome(
+        &self,
+        chrome: Option<&EditionActionChrome>,
+    ) -> Result<&str, String> {
         let action = self
             .action
             .as_ref()
@@ -279,6 +287,7 @@ impl EditionActionDialogState {
         for field in &action.fields {
             if field.required
                 && is_field_visible_for_radios(action, &self.values, &field.id)
+                && chrome.is_none_or(|c| c.is_field_visible_for_rules(action, &self.values, &field.id))
                 && self
                     .values
                     .get(&field.id)
@@ -298,7 +307,11 @@ impl EditionActionDialogState {
         profile: &ProfilePaths,
         library: Option<&mut crate::document_library::DocumentLibraryState>,
     ) -> Result<EditionActionOutcome, String> {
-        let action_id = match self.validate() {
+        let chrome = self
+            .action
+            .as_ref()
+            .and_then(|a| hooks.action_chrome(session, &a.id));
+        let action_id = match self.validate_with_chrome(chrome.as_ref()) {
             Ok(id) => id.to_owned(),
             Err(err) => {
                 self.clear_results_on_error(err.clone());
@@ -503,6 +516,18 @@ fn should_render_field(
         return false;
     }
     active_cmd.is_none_or(|cmd| cmd.visible_fields.iter().any(|id| id == field_id))
+}
+
+pub(crate) fn is_field_visible_in_dialog(
+    action: &EditionActionDescriptor,
+    values: &BTreeMap<String, String>,
+    field_id: &str,
+    chrome: Option<&EditionActionChrome>,
+    active_cmd: Option<&EditionActionCommand>,
+) -> bool {
+    should_render_field(field_id, chrome, active_cmd)
+        && is_field_visible_for_radios(action, values, field_id)
+        && chrome.is_none_or(|c| c.is_field_visible_for_rules(action, values, field_id))
 }
 
 fn apply_chrome_command(
@@ -1078,6 +1103,124 @@ fn render_text_or_date_control(
     input_control_full_width(&ws.dialog_host, input_key)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_text_field_row(
+    ws: &AppWorkspaceView,
+    action: &EditionActionDescriptor,
+    st: &EditionActionDialogState,
+    field: &crate::launcher::EditionActionField,
+    input_key: &'static str,
+    chrome: Option<&EditionActionChrome>,
+    weak: &WeakEntity<AppWorkspaceView>,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
+    let label = if field.required {
+        format!("{} *", field.label)
+    } else {
+        field.label.clone()
+    };
+    let is_date = chrome.is_some_and(|c| c.is_date_field(&field.id));
+    let input_ctrl = render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, is_date);
+    let show_regex_help = matches!(field.kind, EditionFieldKind::Text)
+        && chrome.is_some_and(|c| c.shows_regex_help(action, &st.values, &field.id));
+    let control = if show_regex_help {
+        let w_help = weak.clone();
+        let help_tip = cat.translate("regexHelp.buttonTooltip");
+        let help_btn = Button::new(SharedString::from(format!("ed-regex-help-{}", field.id)))
+            .outline()
+            .xsmall()
+            .compact()
+            .icon(lucide_15_icon(IconName::CircleQuestionMark))
+            .tooltip(help_tip.clone())
+            .accessibility_label(help_tip)
+            .on_click(move |_, window, app| {
+                let _ = w_help.update(app, |view, view_cx| {
+                    view.open_regex_help_window(
+                        crate::ui::regex_help::RegexHelpContext::FindReplace,
+                        window,
+                        view_cx,
+                    );
+                });
+            });
+        h_flex()
+            .w_full()
+            .gap_1()
+            .items_center()
+            .child(input_ctrl)
+            .child(help_btn)
+            .into_any_element()
+    } else {
+        input_ctrl
+    };
+    form_row(label, control, cx)
+}
+
+fn render_file_or_directory_field(
+    ws: &AppWorkspaceView,
+    field: &crate::launcher::EditionActionField,
+    input_key: &'static str,
+    filters: &[(String, Vec<String>)],
+    weak: &WeakEntity<AppWorkspaceView>,
+    cx: &App,
+) -> AnyElement {
+    let label = if field.required {
+        format!("{} *", field.label)
+    } else {
+        field.label.clone()
+    };
+    let input_ctrl = render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, false);
+    let w_file = weak.clone();
+    let fid_f = field.id.clone();
+    let filters_f = filters.to_vec();
+    let file_btn = Button::new(SharedString::from(format!("ed-file-{}", field.id)))
+        .label("File...")
+        .small()
+        .outline()
+        .on_click(move |_, win, app| {
+            let _ = w_file.update(app, |view, view_cx| {
+                view.open_native_edition_field_path_dialog(
+                    fid_f.clone(),
+                    input_key,
+                    filters_f.clone(),
+                    false,
+                    false,
+                    None,
+                    win,
+                    view_cx,
+                );
+            });
+        });
+    let w_dir = weak.clone();
+    let fid_d = field.id.clone();
+    let dir_btn = Button::new(SharedString::from(format!("ed-dir-{}", field.id)))
+        .label("Folder...")
+        .small()
+        .outline()
+        .on_click(move |_, win, app| {
+            let _ = w_dir.update(app, |view, view_cx| {
+                view.open_native_edition_field_path_dialog(
+                    fid_d.clone(),
+                    input_key,
+                    Vec::new(),
+                    false,
+                    true,
+                    None,
+                    win,
+                    view_cx,
+                );
+            });
+        });
+    let row = h_flex()
+        .w_full()
+        .gap_1()
+        .items_center()
+        .child(input_ctrl)
+        .child(file_btn)
+        .child(dir_btn);
+    form_row(label, row.into_any_element(), cx)
+}
+
 fn render_select_control(
     field_id: &str,
     options: &[EditionSelectOption],
@@ -1310,9 +1453,13 @@ pub(super) fn build_edition_action_dialog_for_slot(
         } else {
             None
         };
-        if !should_render_field(&field.id, chrome.as_ref(), active_cmd)
-            || !is_field_visible_for_radios(action, &st.values, &field.id)
-        {
+        if !is_field_visible_in_dialog(
+            action,
+            &st.values,
+            &field.id,
+            chrome.as_ref(),
+            active_cmd,
+        ) {
             continue;
         }
         let field_id = field.id.clone();
@@ -1320,17 +1467,17 @@ pub(super) fn build_edition_action_dialog_for_slot(
             EditionFieldKind::Text | EditionFieldKind::Secret => {
                 if let Some(input_key) = slot_key {
                     visible_count += 1;
-                    let label = if field.required {
-                        format!("{} *", field.label)
-                    } else {
-                        field.label.clone()
-                    };
-                    let is_date = chrome
-                        .as_ref()
-                        .is_some_and(|c| c.is_date_field(&field.id));
-                    let control =
-                        render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, is_date);
-                    fields_col = fields_col.child(form_row(label, control, cx));
+                    fields_col = fields_col.child(render_text_field_row(
+                        ws,
+                        action,
+                        st,
+                        field,
+                        input_key,
+                        chrome.as_ref(),
+                        &weak,
+                        cat,
+                        cx,
+                    ));
                 }
             }
             EditionFieldKind::FilePath {
@@ -1449,6 +1596,19 @@ pub(super) fn build_edition_action_dialog_for_slot(
                     });
                     let row = h_flex().w_full().gap_1().items_center().child(input_ctrl).child(dir_btn);
                     fields_col = fields_col.child(form_row(label, row.into_any_element(), cx));
+                }
+            }
+            EditionFieldKind::FileOrDirectoryPath { filters } => {
+                if let Some(input_key) = slot_key {
+                    visible_count += 1;
+                    fields_col = fields_col.child(render_file_or_directory_field(
+                        ws,
+                        field,
+                        input_key,
+                        filters,
+                        &weak,
+                        cx,
+                    ));
                 }
             }
             EditionFieldKind::TextWithAction {

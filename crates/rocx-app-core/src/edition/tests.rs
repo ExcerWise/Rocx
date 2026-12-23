@@ -169,6 +169,8 @@ fn action_chrome_lookup_and_toolbar_filtering() {
     let chrome = EditionActionChrome {
         operation_field_id: "operation".to_owned(),
         date_fields: vec!["due".to_owned()],
+        field_visibility_rules: Vec::new(),
+        regex_help_triggers: Vec::new(),
         menus: vec![EditionActionMenu {
             id: "main".to_owned(),
             label: "Organize".to_owned(),
@@ -225,4 +227,90 @@ fn execute_ui_action_result_defaults_to_empty_items_and_no_auto_run() {
         )
         .unwrap_err();
     assert!(err.contains("not supported"));
+}
+
+#[test]
+fn chrome_field_visibility_rules_and_regex_help_triggers() {
+    use super::{
+        EditionActionChrome, EditionActionDescriptor, EditionActionField, EditionFieldRegexHelp,
+        EditionFieldVisibilityRule,
+    };
+
+    let descriptor = EditionActionDescriptor {
+        id: "test.rules".to_owned(),
+        label: "Rules".to_owned(),
+        description: String::new(),
+        category: EditionActionCategory::Governance,
+        submit_label: "Run".to_owned(),
+        fields: vec![
+            EditionActionField {
+                id: "mode".to_owned(),
+                label: "Mode".to_owned(),
+                placeholder: String::new(),
+                kind: EditionFieldKind::Select {
+                    options: Vec::new(),
+                },
+                default_value: "plain".to_owned(),
+                required: false,
+            },
+            EditionActionField {
+                id: "scope".to_owned(),
+                label: "Scope".to_owned(),
+                placeholder: String::new(),
+                kind: EditionFieldKind::Text,
+                default_value: "all".to_owned(),
+                required: false,
+            },
+            EditionActionField {
+                id: "query".to_owned(),
+                label: "Query".to_owned(),
+                placeholder: String::new(),
+                kind: EditionFieldKind::Text,
+                default_value: String::new(),
+                required: true,
+            },
+        ],
+    };
+    let chrome = EditionActionChrome {
+        operation_field_id: "op".to_owned(),
+        date_fields: Vec::new(),
+        menus: Vec::new(),
+        field_visibility_rules: vec![
+            EditionFieldVisibilityRule {
+                field_id: "query".to_owned(),
+                depends_on_field: "mode".to_owned(),
+                allowed_values: vec!["plain".to_owned(), "regex".to_owned()],
+            },
+            EditionFieldVisibilityRule {
+                field_id: "query".to_owned(),
+                depends_on_field: "scope".to_owned(),
+                allowed_values: vec!["all".to_owned()],
+            },
+        ],
+        regex_help_triggers: vec![EditionFieldRegexHelp {
+            field_id: "query".to_owned(),
+            depends_on_field: "mode".to_owned(),
+            equals_value: "regex".to_owned(),
+        }],
+    };
+
+    // Uses field default_value fallback when values map is empty.
+    let empty = BTreeMap::new();
+    assert!(chrome.is_field_visible_for_rules(&descriptor, &empty, "query"));
+    assert!(chrome.is_field_visible_for_rules(&descriptor, &empty, "uncontrolled"));
+    assert!(!chrome.shows_regex_help(&descriptor, &empty, "query"));
+
+    // Multi-rule AND semantics: failing one rule hides the field.
+    let mut vals = BTreeMap::from([("mode".to_owned(), "regex".to_owned())]);
+    assert!(chrome.is_field_visible_for_rules(&descriptor, &vals, "query"));
+    assert!(chrome.shows_regex_help(&descriptor, &vals, "query"));
+    assert!(!chrome.shows_regex_help(&descriptor, &vals, "scope"));
+
+    vals.insert("scope".to_owned(), "none".to_owned());
+    assert!(!chrome.is_field_visible_for_rules(&descriptor, &vals, "query"));
+
+    vals.insert("scope".to_owned(), "all".to_owned());
+    vals.insert("mode".to_owned(), "preset".to_owned());
+    assert!(!chrome.is_field_visible_for_rules(&descriptor, &vals, "query"));
+    assert!(!chrome.shows_regex_help(&descriptor, &vals, "query"));
 }

@@ -283,6 +283,8 @@ fn chrome_field_visibility_and_icon_mapping() {
     let chrome = EditionActionChrome {
         operation_field_id: "mode".to_owned(),
         date_fields: vec!["due".to_owned()],
+        field_visibility_rules: Vec::new(),
+        regex_help_triggers: Vec::new(),
         menus: vec![EditionActionMenu {
             id: "org".to_owned(),
             label: "Organize".to_owned(),
@@ -721,4 +723,120 @@ fn highlight_range_roundtrips_millipoints_and_propagates_through_result_action()
     assert_eq!(resolved_para.len(), 1);
     assert!(resolved_para[0].rects_pt[0].width() >= 28.0);
     assert!(resolved_para[0].rects_pt[0].height() >= 14.0);
+}
+
+#[test]
+fn visibility_rules_validation_regex_help_and_file_or_dir_slot() {
+    use super::is_field_visible_in_dialog;
+    use crate::launcher::{
+        EditionActionChrome, EditionActionField, EditionFieldRegexHelp,
+        EditionFieldVisibilityRule,
+    };
+
+    let descriptor = EditionActionDescriptor {
+        id: "test.dynamic".to_owned(),
+        label: "Dynamic".to_owned(),
+        description: String::new(),
+        category: EditionActionCategory::Governance,
+        submit_label: "Run".to_owned(),
+        fields: vec![
+            EditionActionField {
+                id: "target".to_owned(),
+                label: "Target".to_owned(),
+                placeholder: String::new(),
+                kind: EditionFieldKind::FileOrDirectoryPath {
+                    filters: vec![("Docs".to_owned(), vec!["docx".to_owned()])],
+                },
+                default_value: String::new(),
+                required: false,
+            },
+            EditionActionField {
+                id: "mode".to_owned(),
+                label: "Mode".to_owned(),
+                placeholder: String::new(),
+                kind: EditionFieldKind::Select {
+                    options: vec![
+                        EditionSelectOption {
+                            value: "plain".to_owned(),
+                            label: "Plain".to_owned(),
+                        },
+                        EditionSelectOption {
+                            value: "preset".to_owned(),
+                            label: "Preset".to_owned(),
+                        },
+                        EditionSelectOption {
+                            value: "regex".to_owned(),
+                            label: "Regex".to_owned(),
+                        },
+                    ],
+                },
+                default_value: "plain".to_owned(),
+                required: false,
+            },
+            EditionActionField {
+                id: "query".to_owned(),
+                label: "Query".to_owned(),
+                placeholder: String::new(),
+                kind: EditionFieldKind::Text,
+                default_value: String::new(),
+                required: true,
+            },
+        ],
+    };
+    let chrome = EditionActionChrome {
+        operation_field_id: "op".to_owned(),
+        date_fields: Vec::new(),
+        menus: Vec::new(),
+        field_visibility_rules: vec![EditionFieldVisibilityRule {
+            field_id: "query".to_owned(),
+            depends_on_field: "mode".to_owned(),
+            allowed_values: vec!["plain".to_owned(), "regex".to_owned()],
+        }],
+        regex_help_triggers: vec![EditionFieldRegexHelp {
+            field_id: "query".to_owned(),
+            depends_on_field: "mode".to_owned(),
+            equals_value: "regex".to_owned(),
+        }],
+    };
+
+    let mut dialog = EditionActionDialogState::default();
+    dialog.open(descriptor.clone());
+    // FileOrDirectoryPath participates in text slots before Text field.
+    let slots = dialog.text_slot_bindings();
+    assert_eq!(slots[0].1, "target");
+    assert_eq!(slots[1].1, "query");
+
+    // In plain mode, required query is visible -> validate_with_chrome rejects empty value.
+    assert!(is_field_visible_in_dialog(
+        &descriptor,
+        &dialog.values,
+        "query",
+        Some(&chrome),
+        None
+    ));
+    assert!(!chrome.shows_regex_help(&descriptor, &dialog.values, "query"));
+    assert!(dialog.validate_with_chrome(Some(&chrome)).is_err());
+
+    // In preset mode, query is hidden -> validate_with_chrome passes.
+    dialog.set_value("mode", "preset".to_owned());
+    assert!(!is_field_visible_in_dialog(
+        &descriptor,
+        &dialog.values,
+        "query",
+        Some(&chrome),
+        None
+    ));
+    assert!(dialog.validate_with_chrome(Some(&chrome)).is_ok());
+
+    // In regex mode, query is visible and regex help trigger activates.
+    dialog.set_value("mode", "regex".to_owned());
+    assert!(is_field_visible_in_dialog(
+        &descriptor,
+        &dialog.values,
+        "query",
+        Some(&chrome),
+        None
+    ));
+    assert!(chrome.shows_regex_help(&descriptor, &dialog.values, "query"));
+    assert!(dialog.validate_with_chrome(Some(&chrome)).is_err());
 }

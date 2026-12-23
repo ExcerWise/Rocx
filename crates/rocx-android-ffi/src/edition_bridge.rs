@@ -124,6 +124,7 @@ fn convert_action_field(field: EditionActionField) -> AndroidEditionActionField 
         EditionFieldKind::Text
         | EditionFieldKind::FilePath { .. }
         | EditionFieldKind::DirectoryPath
+        | EditionFieldKind::FileOrDirectoryPath { .. }
         | EditionFieldKind::TextWithAction { .. } => ("text", Vec::new()),
         EditionFieldKind::Secret => ("secret", Vec::new()),
         EditionFieldKind::Checkbox => ("checkbox", Vec::new()),
