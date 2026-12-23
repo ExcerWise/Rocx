@@ -1103,6 +1103,38 @@ fn render_detail_line(line: &str, cx: &App) -> AnyElement {
 
 const ISO_DATE_FORMAT: &str = "%Y-%m-%d";
 
+pub(crate) fn new_date_picker(
+    window: &mut Window,
+    cx: &mut Context<AppWorkspaceView>,
+    on_change: impl Fn(&mut AppWorkspaceView, String, &mut Context<AppWorkspaceView>) + 'static,
+) -> (gpui_kit::Entity<DatePickerState>, gpui_kit::Subscription) {
+    let picker = cx.new(|cx| DatePickerState::new(window, cx).date_format(ISO_DATE_FORMAT));
+    let sub = cx.subscribe_in(
+        &picker,
+        window,
+        move |view, _, ev: &DatePickerEvent, _, cx| {
+            let DatePickerEvent::Change(dt) = ev;
+            let value = dt
+                .format(ISO_DATE_FORMAT)
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            on_change(view, value, cx);
+        },
+    );
+    (picker, sub)
+}
+
+pub(crate) fn date_control(
+    picker: &gpui_kit::Entity<DatePickerState>,
+    placeholder: &str,
+) -> AnyElement {
+    DatePicker::new(picker)
+        .small()
+        .cleanable(true)
+        .placeholder(placeholder.to_owned())
+        .into_any_element()
+}
+
 fn ensure_date_picker(
     ws: &mut AppWorkspaceView,
     field_id: &str,
@@ -1111,18 +1143,10 @@ fn ensure_date_picker(
     cx: &mut Context<AppWorkspaceView>,
 ) {
     if !ws.dialog_host.date_pickers.contains_key(field_id) {
-        let picker = cx.new(|p_cx| DatePickerState::new(window, p_cx).date_format(ISO_DATE_FORMAT));
         let fid = field_id.to_owned();
-        let sub = cx.subscribe_in(&picker, window, move |view, _, ev: &DatePickerEvent, _, view_cx| {
-            let DatePickerEvent::Change(dt) = ev;
-            let formatted = dt
-                .format(ISO_DATE_FORMAT)
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            view.dialog_host
-                .edition_action
-                .set_value(&fid, formatted);
-            view_cx.notify();
+        let (picker, sub) = new_date_picker(window, cx, move |view, value, cx| {
+            view.dialog_host.edition_action.set_value(&fid, value);
+            cx.notify();
         });
         ws.dialog_host._subs.push(sub);
         ws.dialog_host
@@ -1144,11 +1168,7 @@ fn render_text_or_date_control(
     is_date: bool,
 ) -> AnyElement {
     if is_date && let Some(picker) = ws.dialog_host.date_pickers.get(field_id) {
-        return DatePicker::new(picker)
-            .small()
-            .cleanable(true)
-            .placeholder(placeholder.to_owned())
-            .into_any_element();
+        return date_control(picker, placeholder);
     }
     input_control_full_width(&ws.dialog_host, input_key)
 }

@@ -3,15 +3,18 @@ use gpui_kit::WeakEntity;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use rocx_app_core::edition::WorkspaceMenu;
 
+type WorkspaceHistory = Result<Vec<(String, PathBuf)>, String>;
+
 #[derive(Clone)]
 pub(super) struct WorkspaceSubmenu {
     pub labels: WorkspaceMenu,
     pub view: WeakEntity<AppWorkspaceView>,
-    pub active: bool,
+    active: Option<PathBuf>,
+    entries: std::rc::Rc<WorkspaceHistory>,
 }
 
 impl WorkspaceSubmenu {
-    pub fn populate(&self, menu: PopupMenu, cx: &mut App) -> PopupMenu {
+    pub fn populate(&self, menu: PopupMenu) -> PopupMenu {
         let new = self.view.clone();
         let open = self.view.clone();
         let close = self.view.clone();
@@ -28,7 +31,7 @@ impl WorkspaceSubmenu {
             )
             .item(
                 PopupMenuItem::new(labels.close)
-                    .disabled(!self.active)
+                    .disabled(self.active.is_none())
                     .on_click(move |_, win, app| {
                         let _ = close.update(app, |view, cx| {
                             view.close_backstage(win, cx);
@@ -39,6 +42,7 @@ impl WorkspaceSubmenu {
                                     view.library_search_paths = None;
                                     view.library_content_matches = None;
                                     view.document_library_search_input = None;
+                                    view.library_due_picker = None;
                                     view.trigger_library_folder_scan(cx);
                                 }
                                 Err(err) => view.state.chrome.last_status_banner = Some(err),
@@ -47,23 +51,18 @@ impl WorkspaceSubmenu {
                         });
                     }),
             );
-        let Some(entity) = self.view.upgrade() else {
-            return menu;
-        };
-        let state = &entity.read(cx).state;
-        match state
-            .edition_hooks
-            .known_workspaces(&state.session, &state.profile)
-        {
+        // Classic builds its child menus synchronously inside an update of the view.
+        // Use the captured data here and access the view only in click handlers.
+        match self.entries.as_ref() {
             Ok(entries) => {
                 if !entries.is_empty() {
                     menu = menu.separator();
                 }
-                for (name, path) in entries {
+                for (name, path) in entries.iter().cloned() {
                     let weak = self.view.clone();
                     menu = menu.item(
                         PopupMenuItem::new(name)
-                            .checked(state.active_workspace_path() == Some(path.as_path()))
+                            .checked(self.active.as_deref() == Some(path.as_path()))
                             .on_click(move |_, win, app| {
                                 let _ = weak.update(app, |view, cx| {
                                     view.launch_workspace(Some(&path), win, cx)
@@ -75,7 +74,7 @@ impl WorkspaceSubmenu {
             Err(err) => {
                 menu = menu
                     .separator()
-                    .item(PopupMenuItem::new(err).disabled(true))
+                    .item(PopupMenuItem::new(err.clone()).disabled(true))
             }
         }
         menu
@@ -90,7 +89,12 @@ impl AppWorkspaceView {
                 .edition_hooks
                 .workspace_menu(&self.state.session)?,
             view,
-            active: self.state.active_workspace.is_some(),
+            active: self.state.active_workspace_path().map(PathBuf::from),
+            entries: std::rc::Rc::new(
+                self.state
+                    .edition_hooks
+                    .known_workspaces(&self.state.session, &self.state.profile),
+            ),
         })
     }
 

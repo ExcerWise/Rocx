@@ -523,6 +523,11 @@ pub struct AppWorkspaceView {
     find_input: Option<Entity<InputState>>,
     start_screen_search_input: Option<Entity<InputState>>,
     language_search_input: Option<Entity<InputState>>,
+    backstage_workspace_menu: Option<workspace_menu::WorkspaceSubmenu>,
+    library_due_picker: Option<(
+        Entity<gpui_kit::component::date_picker::DatePickerState>,
+        gpui_kit::Subscription,
+    )>,
     document_library_search_input: Option<Entity<InputState>>,
     nav_tab: NavigationTabKind,
     find_query: String,

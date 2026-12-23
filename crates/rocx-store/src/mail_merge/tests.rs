@@ -149,26 +149,18 @@ fn csv_rfc4180_and_json_parsing_respects_bounds() {
     assert_eq!(single_obj.headers, vec!["First Name", "active", "score"]);
     assert_eq!(single_obj.rows[0], vec!["Ada", "true", "42"]);
 
-    assert!(matches!(
-        MailMergeDataset::parse_json(br#"{"a":{"nested":1}}"#, &ResourceLimits::DEFAULT),
-        Err(MailMergeError::InvalidData(_))
-    ));
-    assert!(matches!(
-        MailMergeDataset::parse_json(br#"{"a":[1,2]}"#, &ResourceLimits::DEFAULT),
-        Err(MailMergeError::InvalidData(_))
-    ));
-    assert!(matches!(
-        MailMergeDataset::parse_json(br#"{}"#, &ResourceLimits::DEFAULT),
-        Err(MailMergeError::InvalidData(_))
-    ));
-    assert!(matches!(
-        MailMergeDataset::parse_json(br#"42"#, &ResourceLimits::DEFAULT),
-        Err(MailMergeError::InvalidData(_))
-    ));
-    assert!(matches!(
-        MailMergeDataset::parse_json(br#"[{"a":{"nested":1}}]"#, &ResourceLimits::DEFAULT),
-        Err(MailMergeError::InvalidData(_))
-    ));
+    for invalid in [
+        br#"{"a":{"nested":1}}"#.as_slice(),
+        br#"{"a":[1,2]}"#.as_slice(),
+        br#"{}"#.as_slice(),
+        br#"42"#.as_slice(),
+        br#"[{"a":{"nested":1}}]"#.as_slice(),
+    ] {
+        assert!(matches!(
+            MailMergeDataset::parse_json(invalid, &ResourceLimits::DEFAULT),
+            Err(MailMergeError::InvalidData(_))
+        ));
+    }
 }
 
 fn build_test_xlsx(entries: &[(&str, &str)]) -> Vec<u8> {

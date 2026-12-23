@@ -548,7 +548,7 @@ pub(super) fn render_backstage_rail(
                     .w_full()
                     .label(ws.labels.title)
                     .icon(lucide_15_icon(IconName::ChevronRight))
-                    .dropdown_menu(move |menu, _, cx| ws.populate(menu, cx)),
+                    .dropdown_menu(move |menu, _, _| ws.populate(menu)),
             )
         })
         .when(!edition_file_actions.is_empty(), |mut rail| {

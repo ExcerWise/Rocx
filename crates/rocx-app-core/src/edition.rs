@@ -972,6 +972,8 @@ mod library_meta_tests {
             EditionLibraryDocumentMeta {
                 status: None,
                 tags: Vec::new(),
+                owner: String::new(),
+                due: String::new(),
             }
         );
     }

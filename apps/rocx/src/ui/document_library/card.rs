@@ -41,6 +41,7 @@ pub(super) fn render_virtual_grid(props: &DocumentLibraryProps<'_>) -> AnyElemen
                 layout: &layout,
                 scroll: &list_handle,
                 search_input: &input,
+                due_picker: view.library_due_picker.as_ref().map(|(picker, _)| picker),
                 workspace_weak: &weak,
                 tokens,
                 callbacks: callbacks.clone(),

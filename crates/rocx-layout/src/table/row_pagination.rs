@@ -313,6 +313,12 @@ struct MaterializeCellCtx<'a> {
 
 type VMergeCarryMap = BTreeMap<(usize, usize), (usize, CellBlockCursor)>;
 
+struct MaterializeOutputs<'a> {
+    vmerge_carries: Option<&'a mut VMergeCarryMap>,
+    floating_anchors: &'a mut Vec<AnchorPlacement>,
+    settlement: &'a mut FieldSettlementState,
+}
+
 struct MaterializeMutState<'a> {
     resumed_anchors: BTreeSet<(usize, usize)>,
     vmerge_carries: Option<&'a mut VMergeCarryMap>,

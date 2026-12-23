@@ -307,7 +307,9 @@ pub(super) fn render_library_search_bar(
         .position(|(scope, _)| *scope == lib_state.search_scope)
         .unwrap_or_default();
     let scope_labels: Vec<_> = scopes.iter().map(|(_, label)| label.clone()).collect();
-    let input = if lib_state.search_scope == Scope::Status
+    let input = if let Some(picker) = props.due_picker {
+        crate::ui::dialogs::edition_action_dialog::date_control(picker, &scope_labels[scope_index])
+    } else if lib_state.search_scope == Scope::Status
         && let Some(opts) = options
     {
         let labels: Vec<_> = opts
@@ -347,7 +349,7 @@ pub(super) fn render_library_search_bar(
             .flex_1()
             .into_any_element()
     };
-    let has_query = !lib_state.search_input_text().trim().is_empty();
+    let has_query = props.due_picker.is_none() && !lib_state.search_input_text().trim().is_empty();
 
     v_flex()
         .gap_2()

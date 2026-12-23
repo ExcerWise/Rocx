@@ -530,6 +530,8 @@ pub(super) fn open_deferred_dialog_window(
         ws_for_window.update(cx, |ws, ws_cx| {
             ws.dialog_host.inputs.clear();
             ws.dialog_host._subs.clear();
+            // The picker subscriptions belonged to the previous dialog window.
+            ws.dialog_host.date_pickers.clear();
             first_key = prepare_dialog_state_and_inputs(ws, dialog, dialog_window, ws_cx);
             ws.dialog_host.mounted_dialog = dialog;
             if dialog == ActiveDialog::Print {

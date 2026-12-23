@@ -2,7 +2,8 @@ use super::{
     ActiveColumnPage, Arc, BTreeMap, BlockBox, BuiltParagraphLines, CellBlockCursor,
     CellBuiltBlock, CellSpacingOpts, CompatibilityProfile, CompatibilityRule, DrawingWrapKind,
     DrawingWrapPaddingPt, DrawingWrapText, FieldSettlementState, FloatHorzAnchor, FloatVertAnchor,
-    FloatXSpec, FloatYSpec, LayoutError, MAX_PARAGRAPH_SPACING_PT, MaterializePos,
+    FloatXSpec, FloatYSpec, LayoutError, MAX_PARAGRAPH_SPACING_PT, MaterializeOutputs,
+    MaterializePos,
     PaginationCursor, ParsedRow, ParsedTable, PreparedTable, Rect, RowFragBuild, RowHeightSpec,
     RowSliceResult, RowSplitCursor, TableAlign, TableFloatSpec, VMergeCarryMap, WrapObstacle,
     advance_column_or_page_cursor, at_column_top, border_group_matches, can_row_split_across_pages,
@@ -267,10 +268,13 @@ pub(crate) fn paginate_table_across_pages(
             emit_whole_table_on_page(
                 ap,
                 table,
-                x0,
-                y0,
-                cursor.fixed_spacing,
-                cursor.collect_tc,
+                MaterializePos {
+                    x0,
+                    y0,
+                    fixed_spacing: cursor.fixed_spacing,
+                    allow_same_style_space: table.allow_space_of_same_style_in_table,
+                    collect_tc: cursor.collect_tc,
+                },
                 compat,
                 settlement,
             );
@@ -411,10 +415,7 @@ pub(super) fn register_float_table_obstacle_and_cursor(
 pub(super) fn emit_whole_table_on_page(
     ap: &mut ActiveColumnPage,
     table: &PreparedTable,
-    x0: f64,
-    y0: f64,
-    fixed_spacing: bool,
-    collect_tc: bool,
+    pos: MaterializePos,
     compat: &CompatibilityProfile,
     settlement: &mut FieldSettlementState,
 ) {
@@ -432,17 +433,13 @@ pub(super) fn emit_whole_table_on_page(
         ap,
         table,
         &slices,
-        MaterializePos {
-            x0,
-            y0,
-            fixed_spacing,
-            allow_same_style_space: table.allow_space_of_same_style_in_table,
-            collect_tc,
-        },
+        pos,
         compat,
-        None,
-        &mut cell_anchors,
-        settlement,
+        MaterializeOutputs {
+            vmerge_carries: None,
+            floating_anchors: &mut cell_anchors,
+            settlement,
+        },
     );
     ap.floating_anchors.extend(cell_anchors);
     ap.col_blocks[ap.cur_col_idx].push(BlockBox::Table(Arc::new(table_box)));
@@ -796,9 +793,11 @@ pub(super) fn paginate_table_fragments(
                     collect_tc: cursor.collect_tc,
                 },
                 compat,
-                Some(&mut vmerge_carries),
-                &mut cell_anchors,
-                settlement,
+                MaterializeOutputs {
+                    vmerge_carries: Some(&mut vmerge_carries),
+                    floating_anchors: &mut cell_anchors,
+                    settlement,
+                },
             );
             ap.floating_anchors.extend(cell_anchors);
             let rect = table_box.rect;
