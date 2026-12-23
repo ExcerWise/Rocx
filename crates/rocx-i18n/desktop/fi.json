@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Synonyymi…",
   "dialogs.settings.proofingUser": "Käyttäjä",
   "dialogs.settings.proofingWordCount": "{count} Sanoja",
+  "dialogs.settings.filterFonts": "Piilota asiakirjassa käyttämättömien kielten fontit",
   "dialogs.settings.showStartScreen": "Näytä Start Screen käynnistyksessä",
   "dialogs.shapeProperties.bodyText": "Kehon teksti",
   "dialogs.shapeProperties.chainBodyHint": "Muokkaa jaettua tekstiä linkitetyssä ketjussa #{id}",

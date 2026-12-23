@@ -335,6 +335,7 @@ pub(in super::super) fn apply_settings_changes_to_state(
     changes: &SettingsHostChanges,
 ) {
     state.settings.show_start_screen = changes.show_start_screen;
+    state.settings.filter_fonts_by_language = changes.filter_fonts_by_language;
     state.settings.suppress_master_doc_conversion_prompt = !changes.offer_master_doc_conversion;
     state.settings.auto_save_interval = changes.auto_save_interval;
     state.measurement_system = changes.measurement_system;

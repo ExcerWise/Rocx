@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Тезаур",
   "dialogs.settings.proofingUser": "Потребител",
   "dialogs.settings.proofingWordCount": "{count} думи",
+  "dialogs.settings.filterFonts": "Скриване на шрифтовете за неизползвани в документа езици",
   "dialogs.settings.showStartScreen": "Показване на екрана за стартиране",
   "dialogs.shapeProperties.bodyText": "Текстовете на тялото",
   "dialogs.shapeProperties.chainBodyHint": "Редактиране на споделен текст в свързана верига #{id}",

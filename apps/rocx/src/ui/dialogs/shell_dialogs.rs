@@ -332,6 +332,7 @@ const IMPORT_NOTICES_LIST_MAX_HEIGHT_PX: f32 = 280.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsHostChanges {
     pub show_start_screen: bool,
+    pub filter_fonts_by_language: bool,
     pub offer_master_doc_conversion: bool,
     pub auto_save_interval: AutoSaveInterval,
     pub measurement_system: MeasurementSystem,
@@ -360,6 +361,7 @@ pub enum PackCatalogFilter {
 pub struct SettingsDialogState {
     pub tab: SettingsTab,
     pub show_start_screen: bool,
+    pub filter_fonts_by_language: bool,
     pub offer_master_doc_conversion: bool,
     pub auto_save_interval: AutoSaveInterval,
     pub chrome_mode: ChromeMode,
@@ -419,6 +421,7 @@ impl Default for SettingsDialogState {
         Self {
             tab: SettingsTab::General,
             show_start_screen: true,
+            filter_fonts_by_language: false,
             offer_master_doc_conversion: true,
             auto_save_interval: AutoSaveInterval::default(),
             chrome_mode: ChromeMode::ModernRibbon,

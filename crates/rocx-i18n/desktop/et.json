@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Sinonüümi",
   "dialogs.settings.proofingUser": "Kasutaja",
   "dialogs.settings.proofingWordCount": "{count} Sõnad",
+  "dialogs.settings.filterFonts": "Peida dokumendis kasutamata keelte fondid",
   "dialogs.settings.showStartScreen": "Näita Start Screen käivitamisel",
   "dialogs.shapeProperties.bodyText": "Keha tekst",
   "dialogs.shapeProperties.chainBodyHint": "Kirjeldage jagatud teksti linkitud ahelas #{id}",

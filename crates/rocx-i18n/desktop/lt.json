@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Tesaurus",
   "dialogs.settings.proofingUser": "Naudotojas",
   "dialogs.settings.proofingWordCount": "{count} Žodžiai",
+  "dialogs.settings.filterFonts": "Slėpti dokumente nenaudojamų kalbų šriftus",
   "dialogs.settings.showStartScreen": "Parodykite pradinio ekrano paleidimą",
   "dialogs.shapeProperties.bodyText": "Kūno tekstas",
   "dialogs.shapeProperties.chainBodyHint": "Pasidalijamas tekstas redaguojamas susietame grandinėje #{id}",

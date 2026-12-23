@@ -165,6 +165,19 @@ pub(super) fn build_settings_general_tab(
         },
     );
 
+    let w_fonts = weak.clone();
+    let fonts_cb = render_checkbox_line(
+        "settings-filter-fonts",
+        cat.translate("dialogs.settings.filterFonts"),
+        st.filter_fonts_by_language,
+        move |checked, _, app| {
+            let _ = w_fonts.update(app, |v, cx| {
+                v.dialog_host.settings.filter_fonts_by_language = *checked;
+                cx.notify();
+            });
+        },
+    );
+
     let w_master_offer = weak.clone();
     let master_offer_cb = render_checkbox_line(
         "settings-offer-master-conversion",
@@ -291,6 +304,7 @@ pub(super) fn build_settings_general_tab(
     let mut items = vec![
         section_heading(cat.translate("dialogs.settings.generalTab"), cx),
         start_cb,
+        fonts_cb,
         master_offer_cb,
         form_row(
             cat.translate("dialogs.settings.autoSaveInterval"),

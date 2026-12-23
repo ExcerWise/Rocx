@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Af Thesaurus",
   "dialogs.settings.proofingUser": "Brugeren",
   "dialogs.settings.proofingWordCount": "{count} Ord",
+  "dialogs.settings.filterFonts": "Skjul skrifttyper til sprog, der ikke bruges i dokumentet",
   "dialogs.settings.showStartScreen": "Se startskærmen på start",
   "dialogs.shapeProperties.bodyText": "Body tekst",
   "dialogs.shapeProperties.chainBodyHint": "Rediger delt tekst i linket kæde #{id}",

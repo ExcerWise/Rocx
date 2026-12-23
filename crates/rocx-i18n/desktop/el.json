@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Θησαυρός",
   "dialogs.settings.proofingUser": "Χρήστης",
   "dialogs.settings.proofingWordCount": "{count} Λέξεις",
+  "dialogs.settings.filterFonts": "Απόκρυψη γραμματοσειρών για γλώσσες που δεν χρησιμοποιούνται στο έγγραφο",
   "dialogs.settings.showStartScreen": "Εμφάνιση αρχικής οθόνης στην εκκίνηση",
   "dialogs.shapeProperties.bodyText": "Σώμα κειμένου",
   "dialogs.shapeProperties.chainBodyHint": "Επεξεργασία κοινού κειμένου σε συνδεδεμένη αλυσίδα #{id}",

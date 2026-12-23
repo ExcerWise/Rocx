@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "थिसॉरस",
   "dialogs.settings.proofingUser": "उपयोगकर्ता",
   "dialogs.settings.proofingWordCount": "{count} शब्द",
+  "dialogs.settings.filterFonts": "दस्तावेज़ में उपयोग न होने वाली भाषाओं के फ़ॉन्ट छिपाएँ",
   "dialogs.settings.showStartScreen": "प्रारंभ होने पर स्टार्ट स्क्रीन दिखाएँ",
   "dialogs.shapeProperties.bodyText": "मुख्य पाठ",
   "dialogs.shapeProperties.chainBodyHint": "लिंक श्रृंखला #{id} का साझा पाठ संपादित करता है",

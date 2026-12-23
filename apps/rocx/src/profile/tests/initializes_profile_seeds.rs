@@ -327,12 +327,14 @@ fn m15_desktop_settings_defaults_roundtrip_and_sanitization() {
     assert!(!legacy.show_style_spotlight);
     assert!(!legacy.ribbon_collapsed);
     assert!(legacy.show_start_screen);
+    assert!(!legacy.filter_fonts_by_language);
 
     let m15_settings = DesktopSettings {
         ui_scale: rocx_contracts::UiScale::new(1.50).unwrap(),
         show_style_spotlight: true,
         ribbon_collapsed: true,
         show_start_screen: false,
+        filter_fonts_by_language: true,
         ..DesktopSettings::default()
     };
     let path = temp.path().join("m15_settings.json");
@@ -342,6 +344,7 @@ fn m15_desktop_settings_defaults_roundtrip_and_sanitization() {
     assert!(reloaded.show_style_spotlight);
     assert!(reloaded.ribbon_collapsed);
     assert!(!reloaded.show_start_screen);
+    assert!(reloaded.filter_fonts_by_language);
 
     let bad_scale_path = temp.path().join("bad_scale_settings.json");
     std::fs::write(&bad_scale_path, r#"{"ui_scale": 9.5}"#).expect("write bad scale");

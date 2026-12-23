@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Tezaur",
   "dialogs.settings.proofingUser": "Utilizator",
   "dialogs.settings.proofingWordCount": "{count} Cuvinte",
+  "dialogs.settings.filterFonts": "Ascunde fonturile pentru limbile nefolosite în document",
   "dialogs.settings.showStartScreen": "Show Start Screen la lansare",
   "dialogs.shapeProperties.bodyText": "Textul corpului",
   "dialogs.shapeProperties.chainBodyHint": "Editați textul partajat în lanțul legat #{id}",

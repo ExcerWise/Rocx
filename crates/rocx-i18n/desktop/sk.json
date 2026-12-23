@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Tesaurus",
   "dialogs.settings.proofingUser": "Užívateľ",
   "dialogs.settings.proofingWordCount": "{count} Slová",
+  "dialogs.settings.filterFonts": "Skryť písma jazykov nepoužitých v dokumente",
   "dialogs.settings.showStartScreen": "Zobraziť obrazovku na štart",
   "dialogs.shapeProperties.bodyText": "Telo text",
   "dialogs.shapeProperties.chainBodyHint": "Editovať zdieľaný text v prepojenom reťazci #{id}",

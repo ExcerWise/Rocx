@@ -513,6 +513,93 @@ pub(super) fn build_font_dialog_tabs(
         .into_any_element()
 }
 
+fn family_picker(
+    ws: &AppWorkspaceView,
+    weak: WeakEntity<AppWorkspaceView>,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
+    let families = ws.font_catalog.clone();
+    let current = ws.dialog_host.font.family.clone();
+    let picker = weak.clone();
+    let mut row = h_flex()
+        .flex_row_dir(cx)
+        .gap_1()
+        .child(input_control(&ws.dialog_host, "font.family", 150.0))
+        .child(
+            Button::new("font-family-menu")
+                .small()
+                .outline()
+                .tooltip(cat.translate("revisions.formattingDetails.fontFamily"))
+                .child(lucide_15_icon(IconName::ChevronDown))
+                .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                    menu = menu.scrollable(true).max_h(px(280.0));
+                    for family in families.iter() {
+                        let pick = picker.clone();
+                        let name = family.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(current.eq_ignore_ascii_case(family))
+                                .on_click(move |_, window, app| {
+                                    let _ = pick.update(app, |view, cx| {
+                                        super::super::font_viewer::choose_family(
+                                            view, &name, window, cx,
+                                        )
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+        );
+    if ws.state.chrome.active_dialog == ActiveDialog::Font
+        && ws
+            .state
+            .chrome
+            .feature_visibility
+            .is_dialog_visible(ActiveDialog::FontViewer)
+    {
+        row = row.child(
+            Button::new("font-viewer-toggle")
+                .small()
+                .outline()
+                .tooltip(cat.translate("fontViewer.title"))
+                .child(
+                    div()
+                        .relative()
+                        .size(px(19.0))
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .child("A"),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .child(lucide_15_icon(IconName::Search)),
+                        ),
+                )
+                .on_click(move |_, window, app| {
+                    let _ = weak.update(app, |view, cx| {
+                        let open = !view.dialog_host.font.viewer_open;
+                        if open {
+                            super::super::prepare_dialog_state::prepare_viewer(view, window, cx);
+                        }
+                        view.dialog_host.font.viewer_open = open;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    row.into_any_element()
+}
+
 pub(super) fn build_font_basic_tab_for_target(
     target: FontEditorTarget,
     ws: &AppWorkspaceView,
@@ -530,7 +617,11 @@ pub(super) fn build_font_basic_tab_for_target(
             cat.translate("revisions.formattingDetails.fontFamily"),
             cx,
         ))
-        .child(input_control(host, fam_key, 210.0))
+        .child(if target == FontEditorTarget::FontDialog {
+            family_picker(ws, weak.clone(), cat, cx)
+        } else {
+            input_control(host, fam_key, 210.0)
+        })
         .into_any_element();
     let sz_col = v_flex()
         .gap_2()
@@ -552,6 +643,22 @@ pub(super) fn build_font_basic_tab_for_target(
         ))
         .into_any_element();
     body.push(form_grid_pair(fam_col, sz_col, cx));
+    if target == FontEditorTarget::FontDialog && st.viewer_open {
+        body.push(
+            v_flex()
+                .w_full()
+                .h(px(248.0))
+                .gap_2()
+                .child(section_heading(cat.translate("fontViewer.title"), cx))
+                .children(super::super::font_viewer::viewer_body(
+                    ws,
+                    weak.clone(),
+                    cat,
+                    cx,
+                ))
+                .into_any_element(),
+        );
+    }
 
     body.push(build_font_toggle_row(target, st, weak.clone(), cat, cx));
     body.push(build_font_effects_row(target, st, weak.clone(), cat, cx));

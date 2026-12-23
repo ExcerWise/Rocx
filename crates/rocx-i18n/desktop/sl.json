@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Tesaurji",
   "dialogs.settings.proofingUser": "Uporabnik",
   "dialogs.settings.proofingWordCount": "{count} besede",
+  "dialogs.settings.filterFonts": "Skrij pisave za jezike, ki se ne uporabljajo v dokumentu",
   "dialogs.settings.showStartScreen": "Prikaz Start Screen na začetku",
   "dialogs.shapeProperties.bodyText": "Body besedilo",
   "dialogs.shapeProperties.chainBodyHint": "Urejanje skupnega besedila v povezani verigi #{id}",

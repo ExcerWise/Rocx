@@ -107,6 +107,21 @@ impl FontViewerDialogState {
     }
 }
 
+pub(super) fn choose_family(
+    view: &mut AppWorkspaceView,
+    family: &str,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<AppWorkspaceView>,
+) {
+    view.dialog_host
+        .set_input_text("font.family", family, window, cx);
+    view.dialog_host.font.family = family.to_owned();
+    view.dialog_host
+        .font
+        .refresh_capabilities(&mut view.state.session);
+    cx.notify();
+}
+
 fn render_font_viewer_row(
     idx: usize,
     font_name: &str,
@@ -163,8 +178,12 @@ fn render_font_viewer_row(
             .text_color(cx.theme().foreground)
             .child(sample_preview.to_owned()),
     )
-    .on_click(move |_, _, app| {
+    .on_click(move |_, window, app| {
         let _ = weak.update(app, |view, cx| {
+            if view.state.chrome.active_dialog == ActiveDialog::Font {
+                choose_family(view, &fam_for_click, window, cx);
+                return;
+            }
             view.dialog_host
                 .font_viewer
                 .select_font(fam_for_click.clone());
@@ -229,6 +248,18 @@ pub(super) fn build_font_viewer_dialog(
     cat: &Catalog,
     cx: &App,
 ) -> (Vec<AnyElement>, AnyElement) {
+    let body = viewer_body(ws, weak.clone(), cat, cx);
+    let footer =
+        build_font_viewer_footer(ws.dialog_host.font_viewer.can_create_style(), weak, cat, cx);
+    (body, footer)
+}
+
+pub(super) fn viewer_body(
+    ws: &AppWorkspaceView,
+    weak: WeakEntity<AppWorkspaceView>,
+    cat: &Catalog,
+    cx: &App,
+) -> Vec<AnyElement> {
     let st = &ws.dialog_host.font_viewer;
     let sample_row = form_row(
         cat.translate("fontViewer.sampleText"),
@@ -255,7 +286,11 @@ pub(super) fn build_font_viewer_dialog(
             .into_any_element()
     } else {
         let fonts = Arc::clone(&st.fonts);
-        let selected_font = st.selected_font.clone();
+        let selected_font = if ws.state.chrome.active_dialog == ActiveDialog::Font {
+            Some(ws.dialog_host.font.family.clone())
+        } else {
+            st.selected_font.clone()
+        };
         let sample_preview = st.effective_sample_text(cat);
         let scroll_handle = st.scroll_handle.clone();
         let w_list = weak.clone();
@@ -307,8 +342,7 @@ pub(super) fn build_font_viewer_dialog(
             .into_any_element()
     };
 
-    let footer = build_font_viewer_footer(st.can_create_style(), weak, cat, cx);
-    (vec![sample_row, list_box], footer)
+    vec![sample_row, list_box]
 }
 
 #[cfg(test)]

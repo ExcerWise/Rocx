@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Тезаурус",
   "dialogs.settings.proofingUser": "Пользователь",
   "dialogs.settings.proofingWordCount": "{count} слов",
+  "dialogs.settings.filterFonts": "Скрывать шрифты языков, не используемых в документе",
   "dialogs.settings.showStartScreen": "Показывать стартовый экран при запуске",
   "dialogs.shapeProperties.bodyText": "Основной текст",
   "dialogs.shapeProperties.chainBodyHint": "Изменяет общий текст связанной цепочки #{id}",

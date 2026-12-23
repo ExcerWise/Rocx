@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Synonymordbok",
   "dialogs.settings.proofingUser": "Användare",
   "dialogs.settings.proofingWordCount": "{count} ord",
+  "dialogs.settings.filterFonts": "Dölj teckensnitt för språk som inte används i dokumentet",
   "dialogs.settings.showStartScreen": "Visa startskärmen på lanseringen",
   "dialogs.shapeProperties.bodyText": "Kropp text",
   "dialogs.shapeProperties.chainBodyHint": "Redigera delad text i länkad kedja #{id}",

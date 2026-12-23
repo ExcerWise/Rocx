@@ -7,6 +7,27 @@ use super::{
     sync_input_pair,
 };
 
+pub(super) fn prepare_viewer(
+    ws: &mut AppWorkspaceView,
+    window: &mut Window,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    let cat = catalog(ws.state.session.locale());
+    let mut sys_fonts = ws.system_fonts_slice(cx);
+    if ws.state.settings.filter_fonts_by_language {
+        let visible: std::collections::HashSet<_> = ws
+            .font_catalog
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        sys_fonts.retain(|name| visible.contains(&name.to_ascii_lowercase()));
+    }
+    ws.dialog_host.font_viewer.prepare_on_open(&sys_fonts, cat);
+    let sample = ws.dialog_host.font_viewer.sample_text.clone();
+    let ph = cat.translate("fontViewer.defaultSample");
+    sync_input_pair(ws, "font_viewer.sample", &sample, &ph, window, cx);
+}
+
 pub(super) fn prepare_dialog_state_and_inputs(
     ws: &mut AppWorkspaceView,
     dialog: ActiveDialog,
@@ -393,12 +414,7 @@ pub(super) fn prepare_dialog_state_and_inputs(
             None
         }
         ActiveDialog::FontViewer => {
-            let cat = catalog(ws.state.session.locale());
-            let sys_fonts = ws.system_fonts_slice(cx);
-            ws.dialog_host.font_viewer.prepare_on_open(&sys_fonts, cat);
-            let sample = ws.dialog_host.font_viewer.sample_text.clone();
-            let ph = cat.translate("fontViewer.defaultSample");
-            sync_input_pair(ws, "font_viewer.sample", &sample, &ph, window, cx);
+            prepare_viewer(ws, window, cx);
             Some("font_viewer.sample")
         }
         ActiveDialog::MailMerge => {

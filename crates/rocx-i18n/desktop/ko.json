@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "동의어 사전",
   "dialogs.settings.proofingUser": "사용자",
   "dialogs.settings.proofingWordCount": "{count}개 단어",
+  "dialogs.settings.filterFonts": "문서에서 사용하지 않는 언어의 글꼴 숨기기",
   "dialogs.settings.showStartScreen": "시작할 때 시작 화면 표시",
   "dialogs.shapeProperties.bodyText": "본문 텍스트",
   "dialogs.shapeProperties.chainBodyHint": "연결된 체인 #{id}의 공유 텍스트 편집",

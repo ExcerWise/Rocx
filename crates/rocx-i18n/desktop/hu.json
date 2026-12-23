@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Szótár",
   "dialogs.settings.proofingUser": "Felhasználó",
   "dialogs.settings.proofingWordCount": "{count} Szavak",
+  "dialogs.settings.filterFonts": "A dokumentumban nem használt nyelvek betűtípusainak elrejtése",
   "dialogs.settings.showStartScreen": "Kezdő képernyő megjelenítése indításon",
   "dialogs.shapeProperties.bodyText": "Test szöveg",
   "dialogs.shapeProperties.chainBodyHint": "Megosztott szöveg szerkesztése a linkelt láncban #{id}",

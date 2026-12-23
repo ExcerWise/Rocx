@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Tesaurus",
   "dialogs.settings.proofingUser": "Lietotājs",
   "dialogs.settings.proofingWordCount": "{count} vārdi",
+  "dialogs.settings.filterFonts": "Paslēpt dokumentā neizmantoto valodu fontus",
   "dialogs.settings.showStartScreen": "Izrāde Start Screen uz starta",
   "dialogs.shapeProperties.bodyText": "Ķermeņa teksts",
   "dialogs.shapeProperties.chainBodyHint": "Redz kopīgo tekstu saistošā ķēdē #{id}",

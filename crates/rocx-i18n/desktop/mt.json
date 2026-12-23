@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "It-Tesaurus",
   "dialogs.settings.proofingUser": "Utent",
   "dialogs.settings.proofingWordCount": "{count} kliem",
+  "dialogs.settings.filterFonts": "Aħbi l-fonts għal-lingwi li ma jintużawx fid-dokument",
   "dialogs.settings.showStartScreen": "Show Start Screen fuq tnedija",
   "dialogs.shapeProperties.bodyText": "Test tal- korp",
   "dialogs.shapeProperties.chainBodyHint": "Edits maqsuma test fil-katina marbuta #{id}",

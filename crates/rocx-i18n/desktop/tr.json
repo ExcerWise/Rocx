@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Eş Anlamlılar",
   "dialogs.settings.proofingUser": "Kullanıcı",
   "dialogs.settings.proofingWordCount": "{count} sözcük",
+  "dialogs.settings.filterFonts": "Belgede kullanılmayan dillerin yazı tiplerini gizle",
   "dialogs.settings.showStartScreen": "Başlangıçta Başlat Ekranını göster",
   "dialogs.shapeProperties.bodyText": "Gövde metni",
   "dialogs.shapeProperties.chainBodyHint": "Bağlı zincir #{id} içindeki ortak metni düzenler",

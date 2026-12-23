@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Thesaurus",
   "dialogs.settings.proofingUser": "User",
   "dialogs.settings.proofingWordCount": "{count} words",
+  "dialogs.settings.filterFonts": "Hide fonts for languages not used in the document",
   "dialogs.settings.showStartScreen": "Show Start Screen on launch",
   "dialogs.shapeProperties.bodyText": "Body text",
   "dialogs.shapeProperties.chainBodyHint": "Edits shared text in linked chain #{id}",

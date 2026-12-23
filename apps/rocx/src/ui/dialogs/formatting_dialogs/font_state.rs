@@ -10,6 +10,7 @@ pub enum FontDialogTab {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontDialogState {
     pub active_tab: FontDialogTab,
+    pub viewer_open: bool,
     pub family: String,
     pub size_pt_text: String,
     pub bold: bool,
@@ -49,6 +50,7 @@ impl Default for FontDialogState {
     fn default() -> Self {
         Self {
             active_tab: FontDialogTab::Font,
+            viewer_open: false,
             family: "Calibri".to_owned(),
             size_pt_text: "11 pt".to_owned(),
             bold: false,
@@ -124,6 +126,7 @@ impl FontDialogState {
         );
         Self {
             active_tab: FontDialogTab::Font,
+            viewer_open: false,
             family: caret.font_family,
             size_pt_text: format_length(f64::from(caret.font_size_pt), LengthUnit::Pt),
             bold: caret.run_style.is_bold(),

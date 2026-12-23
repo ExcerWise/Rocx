@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "قاموس المرادفات",
   "dialogs.settings.proofingUser": "مستخدم",
   "dialogs.settings.proofingWordCount": "{count} كلمة",
+  "dialogs.settings.filterFonts": "إخفاء خطوط اللغات غير المستخدمة في المستند",
   "dialogs.settings.showStartScreen": "إظهار شاشة البدء عند التشغيل",
   "dialogs.shapeProperties.bodyText": "نص الجسم",
   "dialogs.shapeProperties.chainBodyHint": "تحرير النص المشترك في السلسلة المرتبطة #{id}",

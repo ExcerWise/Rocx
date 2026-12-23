@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Tezaurus",
   "dialogs.settings.proofingUser": "Użytkownik",
   "dialogs.settings.proofingWordCount": "{count} słów",
+  "dialogs.settings.filterFonts": "Ukryj czcionki języków nieużywanych w dokumencie",
   "dialogs.settings.showStartScreen": "Pokaż ekran startowy przy uruchomieniu",
   "dialogs.shapeProperties.bodyText": "Tekst główny",
   "dialogs.shapeProperties.chainBodyHint": "Edytuje wspólny tekst w łańcuchu #{id}",

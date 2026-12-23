@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "同义词库",
   "dialogs.settings.proofingUser": "用户",
   "dialogs.settings.proofingWordCount": "{count} 个词",
+  "dialogs.settings.filterFonts": "隐藏文档中未使用的语言的字体",
   "dialogs.settings.showStartScreen": "启动时显示开始屏幕",
   "dialogs.shapeProperties.bodyText": "正文文本",
   "dialogs.shapeProperties.chainBodyHint": "编辑链接链 #{id} 中的共享文本",

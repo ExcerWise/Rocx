@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Teasáras",
   "dialogs.settings.proofingUser": "Úsáideoir",
   "dialogs.settings.proofingWordCount": "{count} focail",
+  "dialogs.settings.filterFonts": "Folaigh clónna do theangacha nach n-úsáidtear sa cháipéis",
   "dialogs.settings.showStartScreen": "Taispeáin an Scáileán Tosaigh ag am tosaithe",
   "dialogs.shapeProperties.bodyText": "Téacs an choirp",
   "dialogs.shapeProperties.chainBodyHint": "Cuir téacs comhroinnte in eagar sa slabhra nascthaName #{id}",

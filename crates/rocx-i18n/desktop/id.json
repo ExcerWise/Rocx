@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Tesaurus",
   "dialogs.settings.proofingUser": "Pengguna",
   "dialogs.settings.proofingWordCount": "{count} kata",
+  "dialogs.settings.filterFonts": "Sembunyikan font untuk bahasa yang tidak digunakan dalam dokumen",
   "dialogs.settings.showStartScreen": "Tampilkan Layar Mulai saat diluncurkan",
   "dialogs.shapeProperties.bodyText": "Teks isi",
   "dialogs.shapeProperties.chainBodyHint": "Mengedit teks bersama dalam rantai tertaut #{id}",

@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Dicionário de Sinônimos",
   "dialogs.settings.proofingUser": "Utilizador",
   "dialogs.settings.proofingWordCount": "{count} palavras",
+  "dialogs.settings.filterFonts": "Ocultar tipos de letra de idiomas não usados no documento",
   "dialogs.settings.showStartScreen": "Mostrar ecrã inicial ao abrir",
   "dialogs.shapeProperties.bodyText": "Texto do corpo",
   "dialogs.shapeProperties.chainBodyHint": "Edita o texto compartilhado na cadeia #{id}",

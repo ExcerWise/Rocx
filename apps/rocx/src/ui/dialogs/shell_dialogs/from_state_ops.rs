@@ -54,6 +54,7 @@ impl SettingsDialogState {
         Self {
             tab: SettingsTab::General,
             show_start_screen: state.settings.show_start_screen,
+            filter_fonts_by_language: state.settings.filter_fonts_by_language,
             offer_master_doc_conversion: !state.settings.suppress_master_doc_conversion_prompt,
             auto_save_interval: state.settings.auto_save_interval,
             chrome_mode: session.chrome_mode(),
@@ -203,6 +204,7 @@ impl SettingsDialogState {
             );
         SettingsHostChanges {
             show_start_screen: self.show_start_screen,
+            filter_fonts_by_language: self.filter_fonts_by_language,
             offer_master_doc_conversion: self.offer_master_doc_conversion,
             auto_save_interval: self.auto_save_interval,
             measurement_system: self.measurement_system,

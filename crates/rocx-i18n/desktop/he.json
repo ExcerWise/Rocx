@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "אגרון",
   "dialogs.settings.proofingUser": "משתמש",
   "dialogs.settings.proofingWordCount": "{count} מילים",
+  "dialogs.settings.filterFonts": "הסתר גופנים לשפות שאינן בשימוש במסמך",
   "dialogs.settings.showStartScreen": "הצג מסך פתיחה בעת ההפעלה",
   "dialogs.shapeProperties.bodyText": "טקסט גוף",
   "dialogs.shapeProperties.chainBodyHint": "עורך טקסט משותף בשרשרת המקושרת #{id}",

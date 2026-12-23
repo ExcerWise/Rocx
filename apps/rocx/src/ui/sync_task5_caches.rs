@@ -695,14 +695,24 @@ impl AppWorkspaceView {
         let doc_id = self.state.session.document_id().clone();
 
         let rev_key = (doc_id.clone(), rev);
-        if self.font_catalog_key.as_ref() != Some(&rev_key) {
+        let filter = self.state.settings.filter_fonts_by_language;
+        let font_key = (doc_id.clone(), rev, filter);
+        if self.font_catalog_key.as_ref() != Some(&font_key) {
             if self.system_fonts_cache.is_none() {
                 self.system_fonts_cache = Some(cx.text_system().all_font_names());
             }
             let sys = self.system_fonts_cache.as_deref().unwrap_or(&[]);
             let doc_fonts = collect_package_font_names(self.state.session.package());
-            self.font_catalog = Arc::from(collect_font_family_catalog(sys, &doc_fonts));
-            self.font_catalog_key = Some(rev_key.clone());
+            let mut families = collect_font_family_catalog(sys, &doc_fonts);
+            if filter {
+                super::font_languages::filter_families(
+                    self.state.session.package(),
+                    &mut families,
+                    &doc_fonts,
+                );
+            }
+            self.font_catalog = Arc::from(families);
+            self.font_catalog_key = Some(font_key);
         }
 
         if self.state.chrome.chrome_mode == ChromeMode::ModernRibbon

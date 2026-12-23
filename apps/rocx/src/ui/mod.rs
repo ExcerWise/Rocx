@@ -266,6 +266,7 @@ mod spawn_template_preview;
 
 mod library;
 
+mod font_languages;
 mod sync_task5_caches;
 
 mod thumbnail;
@@ -541,7 +542,7 @@ pub struct AppWorkspaceView {
     find_matches: Vec<FindMatch>,
     active_find_index: usize,
     system_fonts_cache: Option<Vec<String>>,
-    font_catalog_key: Option<(DocumentId, RevisionId)>,
+    font_catalog_key: Option<(DocumentId, RevisionId, bool)>,
     pub(crate) font_catalog: Arc<[String]>,
     package_chrome_meta_key: Option<(DocumentId, RevisionId, usize)>,
     package_chrome_meta: CachedPackageChromeMeta,

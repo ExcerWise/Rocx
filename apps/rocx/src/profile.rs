@@ -448,6 +448,7 @@ pub struct DesktopSettings {
     #[serde(default = "default_qat_slots")]
     pub qat_slots: Vec<String>,
     pub show_start_screen: bool,
+    pub filter_fonts_by_language: bool,
     pub show_ruler: bool,
     pub show_paragraph_marks: bool,
     pub show_navigation_pane: bool,
@@ -540,6 +541,7 @@ impl Default for DesktopSettings {
             ribbon_collapsed: false,
             qat_slots: default_qat_slots(),
             show_start_screen: true,
+            filter_fonts_by_language: false,
             show_ruler: true,
             show_paragraph_marks: false,
             show_navigation_pane: false,

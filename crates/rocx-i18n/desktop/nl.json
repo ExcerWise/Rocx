@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Synoniem",
   "dialogs.settings.proofingUser": "Gebruiker",
   "dialogs.settings.proofingWordCount": "{count} woorden",
+  "dialogs.settings.filterFonts": "Lettertypen verbergen voor talen die niet in het document voorkomen",
   "dialogs.settings.showStartScreen": "Start scherm op de lancering",
   "dialogs.shapeProperties.bodyText": "Body tekst",
   "dialogs.shapeProperties.chainBodyHint": "Edit gedeelde tekst in gekoppelde keten #{id}",

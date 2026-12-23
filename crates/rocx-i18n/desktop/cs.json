@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Thesaurusová",
   "dialogs.settings.proofingUser": "Uživatel",
   "dialogs.settings.proofingWordCount": "{count} Slovo",
+  "dialogs.settings.filterFonts": "Skrýt písma jazyků nepoužitých v dokumentu",
   "dialogs.settings.showStartScreen": "Zobrazit Start Screen na spuštění",
   "dialogs.shapeProperties.bodyText": "Text těla",
   "dialogs.shapeProperties.chainBodyHint": "Editovat sdílený text v propojeném řetězci #{id}",

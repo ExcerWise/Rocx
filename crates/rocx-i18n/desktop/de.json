@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Synonymwörterbuch",
   "dialogs.settings.proofingUser": "Benutzer",
   "dialogs.settings.proofingWordCount": "{count} Wörter",
+  "dialogs.settings.filterFonts": "Schriftarten für im Dokument ungenutzte Sprachen ausblenden",
   "dialogs.settings.showStartScreen": "Startbildschirm beim Start anzeigen",
   "dialogs.shapeProperties.bodyText": "Textkörper",
   "dialogs.shapeProperties.chainBodyHint": "Bearbeitet den gemeinsamen Text in Kette #{id}",

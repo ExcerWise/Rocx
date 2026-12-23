@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "Di Thesaurus",
   "dialogs.settings.proofingUser": "Utente",
   "dialogs.settings.proofingWordCount": "{count} parole",
+  "dialogs.settings.filterFonts": "Nascondi i tipi di carattere per le lingue non usate nel documento",
   "dialogs.settings.showStartScreen": "Visualizza lo schermo di avvio sul lancio",
   "dialogs.shapeProperties.bodyText": "Corpo di testo",
   "dialogs.shapeProperties.chainBodyHint": "Editare il testo condiviso in catena collegata #{id}",

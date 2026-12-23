@@ -1277,6 +1277,7 @@
   "dialogs.settings.proofingThesaurusTag": "類語辞典",
   "dialogs.settings.proofingUser": "ユーザー",
   "dialogs.settings.proofingWordCount": "{count} 語",
+  "dialogs.settings.filterFonts": "文書で使用していない言語のフォントを非表示にする",
   "dialogs.settings.showStartScreen": "起動時にスタート画面を表示する",
   "dialogs.shapeProperties.bodyText": "本文テキスト",
   "dialogs.shapeProperties.chainBodyHint": "リンク済みチェーン #{id} の共有テキストを編集",
