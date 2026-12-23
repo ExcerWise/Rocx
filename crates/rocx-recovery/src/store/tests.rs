@@ -297,3 +297,27 @@ fn original_backup_roundtrips_detects_tampering_and_survives_pruning() {
         Err(RecoveryError::VerificationFailed(_, _))
     ));
 }
+
+#[cfg(windows)]
+#[test]
+fn pending_directory_deletion_can_resolve_to_missing_but_denial_is_not_ignored() {
+    use super::scan_doc_dir::retry_on_transient_delete;
+    use std::io::{Error, ErrorKind};
+
+    let mut attempts = 0;
+    let missing = retry_on_transient_delete::<(), _>(|| {
+        attempts += 1;
+        if attempts == 1 {
+            Err(Error::from_raw_os_error(5))
+        } else {
+            Err(ErrorKind::NotFound.into())
+        }
+    });
+    assert!(matches!(missing, Ok(None)));
+    assert_eq!(attempts, 2);
+
+    let denied = retry_on_transient_delete::<(), _>(|| Err(Error::from_raw_os_error(5)));
+    assert!(
+        matches!(denied, Err(RecoveryError::Io(err)) if err.kind() == ErrorKind::PermissionDenied)
+    );
+}

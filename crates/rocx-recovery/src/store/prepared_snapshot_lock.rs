@@ -561,9 +561,14 @@ impl RecoveryStore {
         decode_package: bool,
     ) -> Result<Option<InspectedGeneration>, RecoveryError> {
         let doc_dir = self.doc_dir(doc_id);
-        if !validate_existing_safe_dir(&doc_dir)? {
+        // Windows may report access denied while a directory found by the
+        // earlier enumeration is being removed. Retry before validating it.
+        let Some(meta) =
+            super::scan_doc_dir::retry_on_transient_delete(|| std::fs::symlink_metadata(&doc_dir))?
+        else {
             return Ok(None);
-        }
+        };
+        crate::lock::validate_real_dir(&doc_dir, &meta)?;
 
         let inventory = scan_doc_dir(&doc_dir)?;
         let committed_count = inventory
