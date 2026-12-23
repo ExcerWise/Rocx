@@ -154,6 +154,7 @@ fn splash_theme_mode_and_appearance_select_distinct_2x_brand_logos() {
         .run(|cx: &mut gpui_kit::App| {
             verify_brand_theme_and_2x_logos_in_app(cx);
             crate::ui::theme::tests::verify_apply_ui_theme_preference_in_app(cx);
-            cx.quit();
+            // Linux starts calloop after this callback and clears any earlier stop request.
+            cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
         });
 }
