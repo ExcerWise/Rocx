@@ -420,6 +420,7 @@ pub fn is_unopenable_source_error(err: &str) -> bool {
         "File Block settings in the Trust Center",
         "You can't put drawing objects into a text box",
         "The remote procedure call failed. (0x800706BE)",
+        "There are too many edits in the document",
         "This command is not available",
         "Command failed",
     ]
@@ -584,12 +585,13 @@ fn run_single_case(
         if let Err(err) = stage_for_engine(&rocx_out, &staged) {
             return failed_case(ctx, &key, start, err);
         }
-        if let Err(err) = state.runtime.convert_to_pdf(
+        if let Err(err) = state.runtime.convert_to_pdf_with_recycle(
             ctx.engine,
             &staged,
             &rt_pdf,
             &case_dir,
             ctx.timeout,
+            false,
         ) {
             return failed_case(
                 ctx,

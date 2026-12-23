@@ -392,10 +392,12 @@ fn zip_reader_normalizes_safe_windows_backslash_entries_and_blocks_unsafe_paths(
     for bad in [
         "..\\evil.xml",
         "word\\..\\secret.xml",
+        "word\\.\\a.xml",
         "\\\\server\\share\\doc.xml",
         "C:\\Windows\\win.ini",
         "word\\\\document.xml",
         "word\\%2e%2e\\secret.xml",
+        "word\\a%5cb.xml",
     ] {
         let zip = build_single_entry_zip(bad, b"<x/>", CompressionMethod::Stored);
         assert!(

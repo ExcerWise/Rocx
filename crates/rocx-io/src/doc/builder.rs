@@ -62,6 +62,7 @@ struct DocBuilderCtx<'a> {
     active_part: &'static str,
     media_files: Vec<(String, Vec<u8>)>,
     media_exts: BTreeSet<(&'static str, &'static str)>,
+    extracted_pics: BTreeMap<u32, (String, i64, i64)>,
     next_rel_id: u32,
     next_img_id: u32,
     footnote_cps: BTreeMap<u32, String>,

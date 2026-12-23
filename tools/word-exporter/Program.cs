@@ -127,7 +127,9 @@ namespace Rocx.WordExporter
 
             try
             {
-                host.ExportToPdf(req.Input, req.Output);
+                bool allowRecycle = req.AllowRecycle ?? true;
+
+                host.ExportToPdf(req.Input, req.Output, allowRecycle);
                 WriteResponse(true, null, host.WordPid);
             }
             catch (Exception ex)
@@ -202,6 +204,7 @@ namespace Rocx.WordExporter
                     instance.AutomationSecurity = 3;
                     instance.Options.SaveNormalPrompt = false;
                     wordPid = ResolveSpawnedPid(instance, beforePids);
+                    WarmUpWordInstance(instance);
                 }
                 catch
                 {
@@ -212,13 +215,71 @@ namespace Rocx.WordExporter
             }
 
             /// <summary>
+            /// Runs a one-time blank document PDF export on a fresh Word instance to warm its font and printer metrics cache.
+            /// </summary>
+            /// <param name="instance">The newly launched Word.Application COM instance.</param>
+            private static void WarmUpWordInstance(dynamic instance)
+            {
+                string warmupPdf = Path.Combine(
+                    Path.GetTempPath(),
+                    $"rocx-word-warmup-{Environment.ProcessId}.pdf");
+                dynamic? doc = null;
+
+                try
+                {
+                    doc = instance.Documents.Add();
+
+                    if (doc != null)
+                    {
+                        doc.SaveAs2(warmupPdf, WdFormatPdf);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    if (doc != null)
+                    {
+                        try
+                        {
+                            doc.Close(WdDoNotSaveChanges);
+                        }
+                        catch
+                        {
+                        }
+
+                        try
+                        {
+                            Marshal.ReleaseComObject(doc);
+                        }
+                        catch
+                        {
+                        }
+                    }
+
+                    try
+                    {
+                        if (File.Exists(warmupPdf))
+                        {
+                            File.Delete(warmupPdf);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
+            /// <summary>
             /// Opens <paramref name="inputPath"/> read-only without repair dialogs and saves PDF to <paramref name="outputPath"/>.
             /// </summary>
             /// <param name="inputPath">Full path to source .docx or .odt file.</param>
             /// <param name="outputPath">Full path to destination .pdf file.</param>
-            public void ExportToPdf(string inputPath, string outputPath)
+            /// <param name="allowRecycle">When true, allows proactive periodic recycling before opening the document.</param>
+            public void ExportToPdf(string inputPath, string outputPath, bool allowRecycle = true)
             {
-                if (exportCount >= MaxExportsPerInstance)
+                if (allowRecycle && exportCount >= MaxExportsPerInstance)
                 {
                     ShutdownInstance();
                 }
@@ -599,6 +660,12 @@ namespace Rocx.WordExporter
         /// </summary>
         [JsonPropertyName("output")]
         public string? Output { get; set; }
+
+        /// <summary>
+        /// Gets or sets whether periodic Word instance recycling is allowed before this export.
+        /// </summary>
+        [JsonPropertyName("allow_recycle")]
+        public bool? AllowRecycle { get; set; }
     }
 
     /// <summary>

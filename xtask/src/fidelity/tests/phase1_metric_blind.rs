@@ -955,6 +955,9 @@ fn is_unopenable_source_error_recognizes_word_source_crashes_and_invalid_drawing
     assert!(is_unopenable_source_error(
         "baseline render (word) failed: exited with 1: The remote procedure call failed. (0x800706BE)"
     ));
+    assert!(is_unopenable_source_error(
+        "baseline render (word) failed: exited with 1: There are too many edits in the document. This operation will be incomplete. Save your work."
+    ));
     assert!(!is_unopenable_source_error(
         "baseline render (word) failed: timed out after 60s"
     ));

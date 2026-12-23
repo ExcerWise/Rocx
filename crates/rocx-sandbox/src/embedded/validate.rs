@@ -456,6 +456,7 @@ pub(super) fn effective_predecode_budget_bytes(raw_package_bytes: usize) -> usiz
     MAX_PREDECODED_MEDIA_BYTES.min(IPC_PREDECODE_HEADROOM_BYTES.saturating_sub(raw_package_bytes))
 }
 
+#[cfg(test)]
 pub(super) fn try_insert_predecoded(
     out: &mut SanitizedEmbeddedArtifacts,
     cached_bytes: &mut usize,

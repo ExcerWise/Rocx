@@ -4,8 +4,11 @@ use std::io::Read;
 
 use encoding_rs::WINDOWS_1252;
 use flate2::read::ZlibDecoder;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ExtendedColorType, ImageEncoder};
 use rocx_contracts::{ImportWarningKind, ResourceLimits};
 use rocx_layout::MAX_IMAGE_BYTES;
+use rocx_paint_ir::RasterImageData;
 use rocx_paint_ir::images::decode_raster_image;
 use rocx_store::WarningCollector;
 
@@ -123,6 +126,10 @@ fn decode_ole_lpwstr(bytes: &[u8]) -> Option<String> {
 const WMF_PLACEABLE_MAGIC: u32 = 0x9AC6_CDD7;
 const EMF_SIGNATURE: u32 = 0x464D_4520; // " EMF" in little-endian
 const MAX_ODRAW_SCAN_DEPTH: usize = 8;
+/// Decompressed EMF/WMF metafiles larger than `2 MiB` (typically uncompressed 24-bit DIB scans
+/// stored inside zlib-compressed `.doc` BLIPs) are losslessly re-encoded as PNG using the
+/// already-decoded raster to prevent 100-400 MiB memory/IPC amplification.
+const LARGE_METAFILE_PNG_THRESHOLD_BYTES: usize = 2 * 1024 * 1024;
 
 type ExtractedBlip = (&'static str, &'static str, Vec<u8>);
 
@@ -195,6 +202,36 @@ pub(crate) fn extract_inline_image(
     Ok(None)
 }
 
+fn encode_raster_to_png(raster: &RasterImageData) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let encoder = PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub);
+    encoder
+        .write_image(
+            &raster.rgba8,
+            raster.width_px,
+            raster.height_px,
+            ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    Some(out)
+}
+
+fn compact_large_metafile_with_raster(
+    (ext, mime, img_bytes): ExtractedBlip,
+    kind_label: &str,
+    raster: &RasterImageData,
+    threshold_bytes: usize,
+) -> ExtractedBlip {
+    if kind_label == "metafile"
+        && img_bytes.len() > threshold_bytes
+        && let Some(png_bytes) = encode_raster_to_png(raster)
+        && png_bytes.len() < img_bytes.len()
+    {
+        return ("png", "image/png", png_bytes);
+    }
+    (ext, mime, img_bytes)
+}
+
 fn validate_extracted_image(
     (ext, mime, img_bytes): ExtractedBlip,
     width_emu: i64,
@@ -209,18 +246,24 @@ fn validate_extracted_image(
             img_bytes.len()
         )));
     }
-    if decode_raster_image(&img_bytes).is_err() {
+    let Ok(raster) = decode_raster_image(&img_bytes) else {
         warnings.push(rocx_contracts::ImportWarning {
             kind: ImportWarningKind::UnreadablePart,
             part: Some("Data".to_owned()),
             message: format!("skipped corrupted {kind_label} image in DOC Data stream"),
         });
         return Ok(None);
-    }
+    };
+    let (ext, mime, bytes) = compact_large_metafile_with_raster(
+        (ext, mime, img_bytes),
+        kind_label,
+        &raster,
+        LARGE_METAFILE_PNG_THRESHOLD_BYTES,
+    );
     Ok(Some(DocExtractedImage {
         ext,
         mime,
-        bytes: img_bytes,
+        bytes,
         width_emu,
         height_emu,
     }))

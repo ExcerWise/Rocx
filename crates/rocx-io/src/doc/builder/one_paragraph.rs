@@ -19,6 +19,7 @@ pub(crate) fn build_ooxml_from_doc(
         active_part: "document.xml",
         media_files: Vec::new(),
         media_exts: BTreeSet::new(),
+        extracted_pics: BTreeMap::new(),
         next_rel_id: 0,
         next_img_id: 0,
         footnote_cps: BTreeMap::new(),
@@ -141,11 +142,16 @@ pub(crate) fn build_ooxml_from_doc(
         entries.push((part, bytes));
     }
 
-    let borrowed: Vec<(String, &[u8])> = entries
-        .iter()
-        .map(|(k, v)| (k.clone(), v.as_slice()))
-        .collect();
-    let zip_bytes = write_zip_deterministic(&borrowed)?;
+    let zip_bytes = {
+        let borrowed: Vec<(String, &[u8])> = entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_slice()))
+            .collect();
+        write_zip_deterministic(&borrowed)?
+    };
+    // Release raw uncompressed XML/media buffers before parsing the ZIP back into OoxmlPackage
+    // so peak sandbox memory does not hold two uncompressed copies simultaneously.
+    drop(entries);
     let (pkg, store_warnings) = OoxmlPackage::from_bytes(&zip_bytes, input.limits)?;
     for w in store_warnings {
         ctx.warnings.push(w);
@@ -462,30 +468,45 @@ pub(super) fn build_one_paragraph(
             }
             0x0001 if chp.is_special => {
                 flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
-                if let Some(pic_off) = chp.pic_offset
-                    && let Some(img) = extract_inline_image(
+                if let Some(pic_off) = chp.pic_offset {
+                    if let Some((file, width_emu, height_emu)) =
+                        ctx.extracted_pics.get(&pic_off).cloned()
+                    {
+                        ctx.next_img_id = ctx.next_img_id.saturating_add(1);
+                        let pic_id = ctx.next_img_id;
+                        let rel_id =
+                            ctx.alloc_story_rel(REL_TYPE_IMAGE, format!("media/{file}"), false);
+                        items.push(DocInlineItem::Image {
+                            rel_id,
+                            width_emu,
+                            height_emu,
+                            pic_id,
+                        });
+                    } else if let Some(img) = extract_inline_image(
                         ctx.data_stream,
                         pic_off,
                         ctx.limits,
                         ctx.media_files.len(),
                         ctx.cancel,
                         ctx.warnings,
-                    )?
-                {
-                    ctx.next_img_id = ctx.next_img_id.saturating_add(1);
-                    let pic_id = ctx.next_img_id;
-                    let file = format!("img_{pic_id}.{}", img.ext);
-                    let part = format!("word/media/{file}");
-                    let rel_id =
-                        ctx.alloc_story_rel(REL_TYPE_IMAGE, format!("media/{file}"), false);
-                    ctx.media_exts.insert((img.ext, img.mime));
-                    ctx.media_files.push((part, img.bytes));
-                    items.push(DocInlineItem::Image {
-                        rel_id,
-                        width_emu: img.width_emu,
-                        height_emu: img.height_emu,
-                        pic_id,
-                    });
+                    )? {
+                        ctx.next_img_id = ctx.next_img_id.saturating_add(1);
+                        let pic_id = ctx.next_img_id;
+                        let file = format!("img_{pic_id}.{}", img.ext);
+                        let part = format!("word/media/{file}");
+                        let rel_id =
+                            ctx.alloc_story_rel(REL_TYPE_IMAGE, format!("media/{file}"), false);
+                        ctx.media_exts.insert((img.ext, img.mime));
+                        ctx.media_files.push((part, img.bytes));
+                        ctx.extracted_pics
+                            .insert(pic_off, (file, img.width_emu, img.height_emu));
+                        items.push(DocInlineItem::Image {
+                            rel_id,
+                            width_emu: img.width_emu,
+                            height_emu: img.height_emu,
+                            pic_id,
+                        });
+                    }
                 }
             }
             0x0002 if chp.is_special && allow_notes => {

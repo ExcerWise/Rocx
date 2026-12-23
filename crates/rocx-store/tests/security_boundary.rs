@@ -249,21 +249,31 @@ fn enforces_zip_bombs_deceptive_header_and_tiny_high_ratio_xml_exemption() {
 
 #[test]
 fn blocks_traversal_encoding_drive_unc_and_prototype_pollution_paths() {
-    let hostile_paths = [
+    let hostile_zip_paths = [
         "../evil.xml",
+        "..\\evil.xml",
         "word/../evil.xml",
+        "word\\..\\evil.xml",
         "word/./a.xml",
-        "word\\a.xml",
+        "word\\.\\a.xml",
         "C:/win.ini",
+        "C:\\win.ini",
         "//srv/share/a.xml",
+        "\\\\srv\\share\\a.xml",
+        "word\\\\a.xml",
         "word/%2e%2e/a.xml",
+        "word\\%2e%2e\\a.xml",
         "word/a%2fb.xml",
         "word/a%5cb.xml",
+        "word\\a%5cb.xml",
         "word/__proto__/a.xml",
+        "word\\__proto__\\a.xml",
         "word/constructor/a.xml",
         "word/prototype/a.xml",
         "word/trail./a.xml",
+        "word\\trail.\\a.xml",
         "word/a\x00.xml",
+        "word\\a\x00.xml",
     ];
 
     let doc_part = PartId::new("word/document.xml").expect("doc part");
@@ -273,7 +283,9 @@ fn blocks_traversal_encoding_drive_unc_and_prototype_pollution_paths() {
             .as_str(),
         "customXml/item1.xml"
     );
-    for path in hostile_paths {
+    // Strict OPC part-name API continues to reject backslashes directly.
+    assert!(normalize_part_name("word\\a.xml").is_err());
+    for path in hostile_zip_paths {
         assert!(
             normalize_part_name(path).is_err(),
             "normalize_part_name must reject `{path}`"

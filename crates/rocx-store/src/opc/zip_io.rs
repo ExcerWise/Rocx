@@ -246,7 +246,7 @@ fn enforce_entry_limits(
 /// Third-party Windows DOCX producers occasionally emit `\` path separators inside ZIP headers
 /// (e.g. `customXml\item1.xml`) while `[Content_Types].xml` and `.rels` use `/`. Safe internal
 /// separators are normalized to `/` before [`normalize_part_name`] enforces all traversal, UNC,
-/// drive-prefix, and segment invariants.
+/// drive-prefix, encoded-traversal, and segment invariants.
 fn normalize_zip_entry_name(raw_zip_name: &str) -> Result<PartId, StoreError> {
     if !raw_zip_name.contains('\\') {
         return normalize_part_name(raw_zip_name);

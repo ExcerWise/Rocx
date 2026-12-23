@@ -90,10 +90,22 @@ pub struct WordExportResponse {
 struct WordExportRequest<'a> {
     input: &'a str,
     output: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allow_recycle: Option<bool>,
 }
 
 /// Serializes an NDJSON export request line for `WordExporter --serve`.
+#[cfg(test)]
 pub fn format_word_request_json(input: &Path, output: &Path) -> Result<String, EngineError> {
+    format_word_request_json_with_recycle(input, output, true)
+}
+
+/// Serializes an NDJSON export request line with an explicit `allow_recycle` policy.
+pub fn format_word_request_json_with_recycle(
+    input: &Path,
+    output: &Path,
+    allow_recycle: bool,
+) -> Result<String, EngineError> {
     let req = WordExportRequest {
         input: input
             .to_str()
@@ -101,6 +113,7 @@ pub fn format_word_request_json(input: &Path, output: &Path) -> Result<String, E
         output: output
             .to_str()
             .ok_or_else(|| EngineError::SpawnFailed("non-UTF-8 output path".to_owned()))?,
+        allow_recycle: (!allow_recycle).then_some(false),
     };
     serde_json::to_string(&req)
         .map_err(|err| EngineError::SpawnFailed(format!("serialize Word request: {err}")))
@@ -156,6 +169,19 @@ impl EngineRuntime {
         work_dir: &Path,
         timeout: Duration,
     ) -> Result<(), EngineError> {
+        self.convert_to_pdf_with_recycle(engine, input, out_pdf, work_dir, timeout, true)
+    }
+
+    /// Exports `input` to `out_pdf` via `engine`, controlling whether Word may proactively recycle.
+    pub fn convert_to_pdf_with_recycle(
+        &mut self,
+        engine: &EngineHandle,
+        input: &Path,
+        out_pdf: &Path,
+        work_dir: &Path,
+        timeout: Duration,
+        allow_recycle: bool,
+    ) -> Result<(), EngineError> {
         prepare_output_dirs(out_pdf, work_dir)?;
         match engine.kind {
             EngineKind::LibreOffice => {
@@ -166,7 +192,7 @@ impl EngineRuntime {
                 let session = self
                     .word_session
                     .get_or_insert_with(|| WordSession::new(engine.binary_path.clone()));
-                session.export_pdf(input, out_pdf, timeout)
+                session.export_pdf_with_recycle(input, out_pdf, timeout, allow_recycle)
             }
         }
     }
@@ -194,16 +220,17 @@ impl WordSession {
         }
     }
 
-    /// Exports `input` to `out_pdf`, lazily starting or restarting the Word worker if needed.
-    pub fn export_pdf(
+    /// Exports `input` to `out_pdf` with an explicit proactive-recycle policy.
+    pub fn export_pdf_with_recycle(
         &mut self,
         input: &Path,
         out_pdf: &Path,
         timeout: Duration,
+        allow_recycle: bool,
     ) -> Result<(), EngineError> {
         let abs_in = absolutize_path(input);
         let abs_out = absolutize_path(out_pdf);
-        let line = format_word_request_json(&abs_in, &abs_out)?;
+        let line = format_word_request_json_with_recycle(&abs_in, &abs_out, allow_recycle)?;
 
         for attempt in 0..2 {
             let reused = self.worker.is_some();

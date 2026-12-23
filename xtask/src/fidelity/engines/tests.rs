@@ -51,3 +51,22 @@ fn detects_poisoned_word_com_errors_and_ignores_document_errors() {
         "You are attempting to open a file type that is blocked by your File Block settings in the Trust Center."
     ));
 }
+
+#[test]
+fn format_word_request_json_with_recycle_serializes_allow_recycle_only_when_false() {
+    let default_json =
+        format_word_request_json(Path::new("C:\\in.docx"), Path::new("C:\\out.pdf"))
+            .expect("default json");
+    assert!(!default_json.contains("allow_recycle"));
+
+    let no_recycle_json = format_word_request_json_with_recycle(
+        Path::new("C:\\in.docx"),
+        Path::new("C:\\out.pdf"),
+        false,
+    )
+    .expect("no-recycle json");
+    assert!(
+        no_recycle_json.contains("\"allow_recycle\":false"),
+        "expected allow_recycle=false in {no_recycle_json}"
+    );
+}

@@ -311,3 +311,42 @@ fn extracts_legacy_raw_wmf_and_rejects_oversized_or_corrupt_metafile() {
             .any(|w| w.kind == ImportWarningKind::UnreadablePart)
     );
 }
+
+#[test]
+fn compacts_large_metafile_to_lossless_png_and_preserves_small_or_raster_inputs() {
+    use super::{RasterImageData, compact_large_metafile_with_raster, decode_raster_image};
+
+    let raster = RasterImageData {
+        id: 1,
+        width_px: 32,
+        height_px: 32,
+        rgba8: vec![255u8; 32 * 32 * 4].into(),
+    };
+    let big_emf = vec![0u8; 4096];
+
+    // Above threshold: metafile is re-encoded to a much smaller valid lossless PNG.
+    let (ext, mime, bytes) =
+        compact_large_metafile_with_raster(("emf", "image/x-emf", big_emf.clone()), "metafile", &raster, 1024);
+    assert_eq!(ext, "png");
+    assert_eq!(mime, "image/png");
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1A\n"));
+    assert!(bytes.len() < big_emf.len());
+    let decoded = decode_raster_image(&bytes).expect("re-encoded PNG must decode");
+    assert_eq!(decoded.width_px, 32);
+    assert_eq!(decoded.height_px, 32);
+    assert_eq!(decoded.rgba8, raster.rgba8);
+
+    // At or below threshold: small vector metafile stays native EMF.
+    let (ext_small, mime_small, bytes_small) =
+        compact_large_metafile_with_raster(("emf", "image/x-emf", big_emf.clone()), "metafile", &raster, 4096);
+    assert_eq!(ext_small, "emf");
+    assert_eq!(mime_small, "image/x-emf");
+    assert_eq!(bytes_small.len(), big_emf.len());
+
+    // Non-metafile raster stays untouched regardless of size.
+    let (ext_jpg, mime_jpg, bytes_jpg) =
+        compact_large_metafile_with_raster(("jpg", "image/jpeg", big_emf.clone()), "raster", &raster, 1024);
+    assert_eq!(ext_jpg, "jpg");
+    assert_eq!(mime_jpg, "image/jpeg");
+    assert_eq!(bytes_jpg.len(), big_emf.len());
+}
