@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::{OsSandboxError, OsSandboxLimits, WorkerExitStatus};
 
-const SECCOMP_SET_MODE_FILTER: libc::c_int = 1;
+const PR_SET_SECCOMP_MODE_FILTER: libc::c_uint = libc::SECCOMP_MODE_FILTER;
 const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
 const SECCOMP_RET_ALLOW: u32 = 0x7FFF_0000;
 const BPF_LD: u16 = 0x00;
@@ -386,8 +386,10 @@ fn install_seccomp_allowlist() -> Result<(), OsSandboxError> {
     let rc = unsafe {
         libc::prctl(
             libc::PR_SET_SECCOMP,
-            SECCOMP_SET_MODE_FILTER,
+            PR_SET_SECCOMP_MODE_FILTER,
             &fprog as *const SockFprog,
+            0,
+            0,
         )
     };
     if rc != 0 {
@@ -447,7 +449,9 @@ fn build_seccomp_bpf() -> Vec<SockFilter> {
     // so filesystem metadata/existence disclosure stays blocked even if Landlock is unavailable.
     let allowed: &[libc::c_long] = &[
         libc::SYS_read,
+        libc::SYS_readv,
         libc::SYS_write,
+        libc::SYS_writev,
         libc::SYS_close,
         libc::SYS_fstat,
         libc::SYS_brk,
@@ -455,6 +459,7 @@ fn build_seccomp_bpf() -> Vec<SockFilter> {
         libc::SYS_mremap,
         libc::SYS_madvise,
         libc::SYS_futex,
+        libc::SYS_restart_syscall,
         libc::SYS_clock_gettime,
         libc::SYS_gettimeofday,
         libc::SYS_getrandom,

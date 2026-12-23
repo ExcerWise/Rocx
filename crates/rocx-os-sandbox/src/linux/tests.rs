@@ -1,6 +1,6 @@
 use super::{
-    AUDIT_ARCH_CURRENT, BPF_JEQ, BPF_JMP, BPF_K, SECCOMP_RET_ALLOW, SECCOMP_RET_KILL_PROCESS,
-    SockFilter, build_seccomp_bpf,
+    AUDIT_ARCH_CURRENT, BPF_JEQ, BPF_JMP, BPF_K, PR_SET_SECCOMP_MODE_FILTER, SECCOMP_RET_ALLOW,
+    SECCOMP_RET_KILL_PROCESS, SockFilter, build_seccomp_bpf,
 };
 
 fn allows_syscall(prog: &[SockFilter], syscall_nr: libc::c_long) -> bool {
@@ -24,7 +24,10 @@ fn seccomp_allowlist_validates_arch_and_blocks_path_metadata_syscalls() {
     );
 
     assert!(allows_syscall(&prog, libc::SYS_read));
+    assert!(allows_syscall(&prog, libc::SYS_readv));
     assert!(allows_syscall(&prog, libc::SYS_write));
+    assert!(allows_syscall(&prog, libc::SYS_writev));
+    assert!(allows_syscall(&prog, libc::SYS_restart_syscall));
     assert!(allows_syscall(&prog, libc::SYS_fstat));
     assert!(allows_syscall(&prog, libc::SYS_exit_group));
 
@@ -39,4 +42,11 @@ fn seccomp_allowlist_validates_arch_and_blocks_path_metadata_syscalls() {
         assert!(!allows_syscall(&prog, libc::SYS_lstat));
         assert!(!allows_syscall(&prog, libc::SYS_open));
     }
+}
+
+#[test]
+fn pr_set_seccomp_uses_filter_mode_not_strict_mode() {
+    assert_eq!(PR_SET_SECCOMP_MODE_FILTER, libc::SECCOMP_MODE_FILTER);
+    assert_eq!(PR_SET_SECCOMP_MODE_FILTER, 2);
+    assert_ne!(PR_SET_SECCOMP_MODE_FILTER, libc::SECCOMP_MODE_STRICT);
 }
