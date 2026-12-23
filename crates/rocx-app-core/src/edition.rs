@@ -31,6 +31,28 @@ pub struct EditionLibraryDocumentMeta {
     pub status: Option<String>,
     /// Sorted list of tags assigned to the document.
     pub tags: Vec<String>,
+    /// Catalog owner.
+    pub owner: String,
+    /// ISO calendar date, empty when unset.
+    pub due: String,
+}
+
+/// Labels for the optional workspace submenu.
+#[derive(Clone, Copy)]
+pub struct WorkspaceMenu {
+    pub title: &'static str,
+    pub new: &'static str,
+    pub open: &'static str,
+    pub close: &'static str,
+}
+
+/// Localized metadata search controls.
+pub struct LibrarySearchOptions {
+    pub tags: &'static str,
+    pub owner: &'static str,
+    pub status: &'static str,
+    pub due: &'static str,
+    pub statuses: Vec<(&'static str, &'static str)>,
 }
 
 /// High-level grouping for optional edition-supplied Backstage or menu actions.
@@ -791,9 +813,55 @@ pub trait EditionHooks: Send + Sync + 'static {
         })
     }
 
+    /// Optional localized search fields for catalog metadata.
+    fn library_search_options(&self, _session: &EditorSession) -> Option<LibrarySearchOptions> {
+        None
+    }
+
+    /// Workspace commands available to this session.
+    fn workspace_menu(&self, _session: &EditorSession) -> Option<WorkspaceMenu> {
+        None
+    }
+
+    /// Read workspace history when opening the submenu.
+    fn known_workspaces(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+    ) -> Result<Vec<(String, PathBuf)>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Create an empty workspace or validate one selected for a new SDI window.
+    fn prepare_workspace_window(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+        _path: Option<&Path>,
+    ) -> Result<PathBuf, String> {
+        Err(String::new())
+    }
+
+    /// Detach the edition's workspace storage from the current window.
+    fn close_workspace(&self, _session: &EditorSession) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Returns optional edition-supplied entries displayed in the File menu / Backstage rail.
     fn file_menu_actions(&self, _session: &EditorSession) -> Vec<EditionActionDescriptor> {
         Vec::new()
+    }
+
+    /// Returns a File command only when it can run without collecting form values.
+    /// Interactive entries use the profile-aware descriptor from [Self::ui_actions].
+    fn immediate_file_action(
+        &self,
+        session: &EditorSession,
+        id: &str,
+    ) -> Option<EditionActionDescriptor> {
+        self.file_menu_actions(session)
+            .into_iter()
+            .find(|action| action.id == id && action.fields.is_empty())
     }
 
     /// Returns an optional bracketed hint shown beside the filename in the window title.

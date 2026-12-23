@@ -265,6 +265,7 @@ mod activate_chrome_slot;
 mod spawn_template_preview;
 
 mod library;
+mod workspace_menu;
 
 mod font_languages;
 mod sync_task5_caches;

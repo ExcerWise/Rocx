@@ -255,6 +255,7 @@ impl AppWorkspaceView {
         let help_reg = self.help_registry_if_active();
         render_file_backstage(
             &BackstageProps {
+                workspace_menu: self.workspace_submenu(weak.clone()),
                 state: &self.state,
                 personal_templates: &self.backstage_templates,
                 template_cards: &template_cards,
@@ -609,10 +610,23 @@ impl AppWorkspaceView {
                             view.schedule_library_search(String::new(), cx);
                         });
                     }),
-                    on_set_search_scope: Rc::new(move |scope, _, app| {
+                    on_set_search_scope: Rc::new(move |scope, window, app| {
                         let _ = w_scope.update(app, |view, cx| {
                             if view.state.chrome.document_library.search_scope != scope {
-                                view.state.chrome.document_library.search_scope = scope;
+                                use crate::document_library::DocumentLibrarySearchScope as Scope;
+                                let lib = &mut view.state.chrome.document_library;
+                                let structured = |s| matches!(s, Scope::Status | Scope::DueBy);
+                                let reset = structured(scope) || structured(lib.search_scope);
+                                lib.search_scope = scope;
+                                if reset {
+                                    lib.use_regex = false;
+                                    if let Some(input) = &view.document_library_search_input {
+                                        input.update(cx, |input, cx| {
+                                            input.set_value(String::new(), window, cx)
+                                        });
+                                    }
+                                    view.schedule_library_search(String::new(), cx);
+                                }
                                 view.update_library_search_filter(cx);
                                 cx.notify();
                             }

@@ -40,6 +40,10 @@ pub enum DocumentLibrarySearchScope {
     #[default]
     Filenames,
     Contents,
+    Tags,
+    Owner,
+    Status,
+    DueBy,
 }
 
 /// Interactive UI state for the Document Library workspace overlay.

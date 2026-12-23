@@ -1,6 +1,19 @@
 use super::*;
 
 impl AppWorkspaceView {
+    pub(super) fn spawn_workspace_window(&mut self, ws_path: PathBuf) {
+        let mut spec = crate::native_io::sdi_spec_from_state(&self.state);
+        spec.workspace = Some(ws_path);
+        spec.open_path = None;
+        spec.open_as_copy = None;
+        spec.new_from_template = None;
+        spec.edit_template = false;
+        if let Err(err) = crate::native_io::spawn_sdi_window(&spec) {
+            self.state.chrome.last_status_banner =
+                Some(format!("Unable to open workspace window: {err}"));
+        }
+    }
+
     /// Routes host dialog triggers cleanly through `AppWorkspaceView` and persistent `WindowExt` hosts.
     pub(crate) fn open_dialog_for_kind(
         &mut self,
@@ -80,9 +93,7 @@ impl AppWorkspaceView {
         if let Some(file_action) = self
             .state
             .edition_hooks
-            .file_menu_actions(&self.state.session)
-            .into_iter()
-            .find(|a| a.id == action_id)
+            .immediate_file_action(&self.state.session, action_id)
         {
             let ctx = crate::launcher::EditionActionContext {
                 session: &mut self.state.session,
@@ -437,16 +448,7 @@ impl AppWorkspaceView {
         }
         if let Ok(outcome) = res {
             if let Some(ws_path) = outcome.spawn_workspace_path.as_ref() {
-                let mut spec = crate::native_io::sdi_spec_from_state(&self.state);
-                spec.workspace = Some(ws_path.clone());
-                spec.open_path = None;
-                spec.open_as_copy = None;
-                spec.new_from_template = None;
-                spec.edit_template = false;
-                if let Err(err) = crate::native_io::spawn_sdi_window(&spec) {
-                    self.state.chrome.last_status_banner =
-                        Some(format!("Unable to open workspace window: {err}"));
-                }
+                self.spawn_workspace_window(ws_path.clone());
             }
             if let Some(bytes) = outcome.updated_docx_bytes {
             match OoxmlPackage::from_bytes(&bytes, &rocx_contracts::ResourceLimits::DEFAULT) {

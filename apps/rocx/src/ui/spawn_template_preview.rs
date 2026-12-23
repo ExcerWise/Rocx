@@ -733,6 +733,7 @@ impl AppWorkspaceView {
             callbacks,
         );
         if menu.id == "file" {
+            build_data.workspace_menu = self.workspace_submenu(cx.weak_entity());
             for action in self
                 .state
                 .edition_hooks

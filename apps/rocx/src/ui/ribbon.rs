@@ -469,6 +469,7 @@ pub struct BackstageTemplateCard {
 /// Callback bundle passed to [`render_file_backstage`].
 pub struct BackstageProps<'a> {
     pub state: &'a DocumentWindowState,
+    pub(super) workspace_menu: Option<super::workspace_menu::WorkspaceSubmenu>,
     pub personal_templates: &'a [PathBuf],
     pub template_cards: &'a [BackstageTemplateCard],
     pub tokens: ChromeUiTokens,

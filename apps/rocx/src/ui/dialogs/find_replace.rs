@@ -284,12 +284,58 @@ pub(super) fn record_find_replace_history(ws: &mut AppWorkspaceView, include_rep
     }
 }
 
+#[derive(Clone, Copy)]
+enum HistoryTarget {
+    Find,
+    Replace,
+    Edition(super::EditionActionSlot, &'static str),
+}
+
 struct HistoryInputSpec<'a> {
     input_key: &'static str,
     dropdown_id: &'static str,
     entries: &'a [String],
     current_value: &'a str,
-    is_replace: bool,
+    target: HistoryTarget,
+}
+
+pub(super) fn edition_history_input(
+    ws: &AppWorkspaceView,
+    weak: WeakEntity<AppWorkspaceView>,
+    slot: super::EditionActionSlot,
+    input_key: &'static str,
+    field: &'static str,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
+    let replace = field == "replace_text";
+    let settings = &ws.state.settings;
+    replace_dialog::build_history_input_row(
+        HistoryInputSpec {
+            input_key,
+            dropdown_id: if replace {
+                "ed-replace-history"
+            } else {
+                "ed-find-history"
+            },
+            entries: if replace {
+                &settings.recent_replace_values
+            } else {
+                &settings.recent_find_queries
+            },
+            current_value: ws
+                .dialog_host
+                .edition_action_state(slot)
+                .values
+                .get(field)
+                .map_or("", String::as_str),
+            target: HistoryTarget::Edition(slot, field),
+        },
+        ws,
+        weak,
+        cat,
+        cx,
+    )
 }
 
 fn effective_find_scope_and_options(

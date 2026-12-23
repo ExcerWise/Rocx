@@ -292,7 +292,7 @@ pub(super) fn build_history_input_row(
         let items = spec.entries.to_vec();
         let current = spec.current_value.to_owned();
         let input_key = spec.input_key;
-        let is_replace = spec.is_replace;
+        let target = spec.target;
         trigger
             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu: PopupMenu, _, _| {
                 menu = menu.scrollable(true).max_h(px(260.0));
@@ -303,11 +303,19 @@ pub(super) fn build_history_input_row(
                     menu = menu.item(PopupMenuItem::new(entry).checked(checked).on_click(
                         move |_, window, app| {
                             let _ = w.update(app, |view, cx| {
-                                if is_replace {
-                                    view.dialog_host.find_replace.replace_text = next_val.clone();
-                                } else {
-                                    view.dialog_host.find_replace.find_text = next_val.clone();
-                                    view.dialog_host.find_replace.invalidate_matches();
+                                match target {
+                                    HistoryTarget::Edition(slot, field) => view
+                                        .dialog_host
+                                        .edition_action_state_mut(slot)
+                                        .set_value(field, next_val.clone()),
+                                    HistoryTarget::Replace => {
+                                        view.dialog_host.find_replace.replace_text =
+                                            next_val.clone();
+                                    }
+                                    HistoryTarget::Find => {
+                                        view.dialog_host.find_replace.find_text = next_val.clone();
+                                        view.dialog_host.find_replace.invalidate_matches();
+                                    }
                                 }
                                 view.dialog_host
                                     .set_input_text(input_key, &next_val, window, cx);
@@ -358,7 +366,7 @@ pub(in super::super) fn build_find_replace_dialog(
                 dropdown_id: "fr-find-history-dd",
                 entries: &ws.state.settings.recent_find_queries,
                 current_value: &st.find_text,
-                is_replace: false,
+                target: HistoryTarget::Find,
             },
             ws,
             weak.clone(),
@@ -379,7 +387,7 @@ pub(in super::super) fn build_find_replace_dialog(
                     dropdown_id: "fr-rep-history-dd",
                     entries: &ws.state.settings.recent_replace_values,
                     current_value: &st.replace_text,
-                    is_replace: true,
+                    target: HistoryTarget::Replace,
                 },
                 ws,
                 weak.clone(),

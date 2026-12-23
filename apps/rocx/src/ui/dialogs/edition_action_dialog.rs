@@ -403,6 +403,43 @@ pub(crate) fn execute_edition_action_state(
         &profile,
         lib.visible.then_some(lib),
     )?;
+    // Only remember visible, non-secret search fields after successful execution.
+    if let Some(action) = &dialog.action
+        && let Some(chrome) = hooks.action_chrome(&state.session, &action.id)
+    {
+        let cmd = chrome.find_command(active_operation_value(&chrome, dialog));
+        let mut changed = false;
+        for field in &action.fields {
+            if !matches!(field.kind, EditionFieldKind::Text)
+                || !is_field_visible_in_dialog(
+                    action,
+                    &dialog.values,
+                    &field.id,
+                    Some(&chrome),
+                    cmd,
+                )
+            {
+                continue;
+            }
+            if let Some(value) = dialog.values.get(&field.id) {
+                changed |= match field.id.as_str() {
+                    "find_text"
+                        if dialog
+                            .values
+                            .get("search_mode")
+                            .is_none_or(|m| m != "preset") =>
+                    {
+                        state.settings.record_recent_find_query(value)
+                    }
+                    "replace_text" => state.settings.record_recent_replace_value(value),
+                    _ => false,
+                };
+            }
+        }
+        if changed {
+            let _ = state.sync_and_persist_settings();
+        }
+    }
     state.chrome.last_status_banner = Some(outcome.status_message.clone());
     Ok(outcome)
 }
@@ -548,7 +585,8 @@ fn apply_chrome_command(
     cx.notify();
 }
 
-fn render_chrome_menu_bar(
+pub(crate) fn render_chrome_menu_bar(
+    launch: Option<&'static str>,
     chrome: &EditionActionChrome,
     active_op: &str,
     slot: EditionActionSlot,
@@ -598,6 +636,18 @@ fn render_chrome_menu_bar(
                                 let field_id = field_id.clone();
                                 let next_val = next_val.clone();
                                 let _ = w_item.update(app, |view, app_cx| {
+                                    if let Some(id) = launch {
+                                        view.open_edition_action(id, win, app_cx);
+                                        if !view
+                                            .dialog_host
+                                            .edition_action
+                                            .action
+                                            .as_ref()
+                                            .is_some_and(|action| action.id == id)
+                                        {
+                                            return;
+                                        }
+                                    }
                                     apply_chrome_command(
                                         view, slot, &field_id, &next_val, run_now, win, app_cx,
                                     );
@@ -1105,6 +1155,7 @@ fn render_text_or_date_control(
 
 #[allow(clippy::too_many_arguments)]
 fn render_text_field_row(
+    slot: EditionActionSlot,
     ws: &AppWorkspaceView,
     action: &EditionActionDescriptor,
     st: &EditionActionDialogState,
@@ -1121,7 +1172,27 @@ fn render_text_field_row(
         field.label.clone()
     };
     let is_date = chrome.is_some_and(|c| c.is_date_field(&field.id));
-    let input_ctrl = render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, is_date);
+    let input_ctrl = match (&field.kind, field.id.as_str()) {
+        (EditionFieldKind::Text, "find_text") => super::find_replace::edition_history_input(
+            ws,
+            weak.clone(),
+            slot,
+            input_key,
+            "find_text",
+            cat,
+            cx,
+        ),
+        (EditionFieldKind::Text, "replace_text") => super::find_replace::edition_history_input(
+            ws,
+            weak.clone(),
+            slot,
+            input_key,
+            "replace_text",
+            cat,
+            cx,
+        ),
+        _ => render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, is_date),
+    };
     let show_regex_help = matches!(field.kind, EditionFieldKind::Text)
         && chrome.is_some_and(|c| c.shows_regex_help(action, &st.values, &field.id));
     let control = if show_regex_help {
@@ -1230,7 +1301,7 @@ fn render_select_control(
     weak: &WeakEntity<AppWorkspaceView>,
     cx: &App,
 ) -> AnyElement {
-    if force_dropdown || options.len() > DROPDOWN_OPTION_THRESHOLD {
+    if field_id != "search_mode" && (force_dropdown || options.len() > DROPDOWN_OPTION_THRESHOLD) {
         let labels: Vec<String> = options.iter().map(|opt| opt.label.clone()).collect();
         let values: Vec<String> = options.iter().map(|opt| opt.value.clone()).collect();
         let selected_index = options.iter().position(|opt| opt.value == active_val);
@@ -1271,18 +1342,31 @@ fn render_select_control(
         let next_val = opt.value.clone();
         let w_opt = weak.clone();
         let pill_id = SharedString::from(format!("edition-opt-{field_id}-{opt_idx}"));
-        pills = pills.child(option_pill(pill_id, opt.label.clone(), selected, cx).on_click(
-            move |_, _, app| {
-                let fid_inner = fid.clone();
-                let val_inner = next_val.clone();
-                let _ = w_opt.update(app, |view, view_cx| {
-                    view.dialog_host
-                        .edition_action_state_mut(slot)
-                        .set_value(&fid_inner, val_inner);
-                    view_cx.notify();
-                });
-            },
-        ));
+        use crate::ui::slot_widgets::find_match_mode_icon;
+        use rocx_commands::FindMatchMode;
+        let icon = match (field_id, opt.value.as_str()) {
+            ("search_mode", "plain") => Some(find_match_mode_icon(FindMatchMode::Literal)),
+            ("search_mode", "regex") => Some(find_match_mode_icon(FindMatchMode::Regex)),
+            ("search_mode", "wildcard") => Some(find_match_mode_icon(FindMatchMode::Wildcard)),
+            ("search_mode", "preset") => Some(IconName::List),
+            _ => None,
+        };
+        let pill = match icon {
+            Some(icon) => {
+                super::option_pill_with_icon(pill_id, icon, opt.label.clone(), selected, cx)
+            }
+            None => option_pill(pill_id, opt.label.clone(), selected, cx),
+        };
+        pills = pills.child(pill.on_click(move |_, _, app| {
+            let fid_inner = fid.clone();
+            let val_inner = next_val.clone();
+            let _ = w_opt.update(app, |view, view_cx| {
+                view.dialog_host
+                    .edition_action_state_mut(slot)
+                    .set_value(&fid_inner, val_inner);
+                view_cx.notify();
+            });
+        }));
     }
     pills.into_any_element()
 }
@@ -1421,7 +1505,9 @@ pub(super) fn build_edition_action_dialog_for_slot(
     let active_cmd = chrome.as_ref().and_then(|c| c.find_command(active_op));
 
     if let Some(chrome_cfg) = chrome.as_ref() {
-        body.push(render_chrome_menu_bar(chrome_cfg, active_op, slot, &weak, cx));
+        body.push(render_chrome_menu_bar(
+            None, chrome_cfg, active_op, slot, &weak, cx,
+        ));
         if !chrome_cfg.toolbar_commands().is_empty() {
             body.push(render_chrome_toolbar(chrome_cfg, active_op, slot, &weak, cx));
         }
@@ -1468,6 +1554,7 @@ pub(super) fn build_edition_action_dialog_for_slot(
                 if let Some(input_key) = slot_key {
                     visible_count += 1;
                     fields_col = fields_col.child(render_text_field_row(
+                        slot,
                         ws,
                         action,
                         st,

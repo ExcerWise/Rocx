@@ -101,6 +101,34 @@ impl DocumentWindowState {
         let doc_library = self.settings.document_library.clone();
         self.settings = ws.global_baseline.clone();
         self.settings.document_library = doc_library;
+        self.apply_profile_settings();
+        Ok(())
+    }
+
+    /// Keep the current document open while returning to the latest global settings.
+    pub fn close_workspace(&mut self) -> Result<(), String> {
+        if self.active_workspace.is_none() {
+            return Ok(());
+        }
+        let global = crate::profile::DesktopSettings::load(&self.profile.settings_path())
+            .map_err(|err| err.to_string())?;
+        self.edition_hooks.close_workspace(&self.session)?;
+        self.active_workspace = None;
+        self.settings = global;
+        let chrome = DesktopChromeState::from_settings(&self.settings);
+        self.chrome.document_library = Default::default();
+        self.chrome.pane_layout = chrome.pane_layout;
+        self.chrome.last_detached_bounds = chrome.last_detached_bounds;
+        self.measurement_system = self
+            .settings
+            .measurement_system
+            .unwrap_or_else(MeasurementSystem::detect_system);
+        sync_session_review_panes_to_docks(&mut self.session, &self.chrome.pane_layout);
+        self.apply_profile_settings();
+        Ok(())
+    }
+
+    fn apply_profile_settings(&mut self) {
         self.session.set_chrome_mode(self.settings.chrome_mode);
         self.session.set_locale(self.settings.locale);
         self.session.set_view_mode(self.settings.view_mode);
@@ -138,7 +166,6 @@ impl DocumentWindowState {
         self.chrome.show_classic_reviewing_toolbar = self.settings.show_classic_reviewing_toolbar;
         self.chrome.feature_visibility = self.settings.feature_visibility;
         self.sync_chrome_from_session();
-        Ok(())
     }
 
     /// Resolves the active UI language subfolder tag (`"en-GB"`, `"en"`, `"de"`, ...) for templates.
@@ -616,6 +643,11 @@ impl DocumentWindowState {
             .display_name
             .as_deref()
             .unwrap_or("Untitled");
+        let workspace = self
+            .active_workspace_name()
+            .map(|name| format!("{name} - "))
+            .unwrap_or_default();
+        let separator = if workspace.is_empty() { " — " } else { " - " };
         let dirty_mark = if self.is_dirty() { "*" } else { "" };
         let hint = self
             .edition_hooks
@@ -625,12 +657,12 @@ impl DocumentWindowState {
         if self.session.package().package_kind().is_template() {
             let badge = catalog(self.session.locale()).translate("desktop.templateBadge");
             format!(
-                "{doc_name}{dirty_mark}{hint} {badge} — {}",
+                "{workspace}{doc_name}{dirty_mark}{hint} {badge}{separator}{}",
                 self.edition_display_name
             )
         } else {
             format!(
-                "{doc_name}{dirty_mark}{hint} — {}",
+                "{workspace}{doc_name}{dirty_mark}{hint}{separator}{}",
                 self.edition_display_name
             )
         }

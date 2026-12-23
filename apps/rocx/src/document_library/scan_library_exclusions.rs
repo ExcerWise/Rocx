@@ -794,6 +794,33 @@ pub(super) fn project_folder_paths(
     (hidden_count, start..order.len(), matches)
 }
 
+fn valid_deadline(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 4 | 7) || b.is_ascii_digit())
+    {
+        return false;
+    }
+    let year = value[..4].parse::<u32>().unwrap_or_default();
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match &value[5..7] {
+        "02" if leap => 29,
+        "02" => 28,
+        "04" | "06" | "09" | "11" => 30,
+        "01" | "03" | "05" | "07" | "08" | "10" | "12" => 31,
+        _ => return false,
+    };
+    year > 0
+        && value[8..]
+            .parse::<u32>()
+            .is_ok_and(|d| (1..=days).contains(&d))
+}
+
 pub(super) fn matches_active_filter(
     path: &Path,
     file_name: &str,
@@ -814,6 +841,32 @@ pub(super) fn matches_active_filter(
         DocumentLibrarySearchScope::Filenames => filter
             .filename_matcher
             .is_some_and(|matcher| matcher_matches_text(matcher, file_name)),
+        DocumentLibrarySearchScope::Tags
+        | DocumentLibrarySearchScope::Owner
+        | DocumentLibrarySearchScope::Status
+        | DocumentLibrarySearchScope::DueBy => {
+            let Some(meta) = filter.state.edition_metadata.get(path) else {
+                return false;
+            };
+            let query = filter.state.search_query.trim();
+            let matches = |s: &str| {
+                filter
+                    .filename_matcher
+                    .is_some_and(|m| matcher_matches_text(m, s))
+            };
+            match filter.state.search_scope {
+                DocumentLibrarySearchScope::Tags => meta.tags.iter().any(|tag| matches(tag)),
+                DocumentLibrarySearchScope::Owner => matches(&meta.owner),
+                DocumentLibrarySearchScope::Status => meta
+                    .status
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(query)),
+                DocumentLibrarySearchScope::DueBy => {
+                    !meta.due.is_empty() && valid_deadline(query) && meta.due.as_str() <= query
+                }
+                _ => false,
+            }
+        }
         DocumentLibrarySearchScope::Contents => {
             filter.content_matches.is_some_and(|set| set.contains(path))
         }
@@ -842,7 +895,7 @@ pub fn build_document_library_model_with_sort(
 ) -> DocumentLibraryModel {
     let has_query = !state.search_query.trim().is_empty();
     let filtered = has_query || state.edition_filter.is_some();
-    let compiled_filename = if state.search_scope == DocumentLibrarySearchScope::Filenames {
+    let compiled_filename = if state.search_scope != DocumentLibrarySearchScope::Contents {
         compile_library_matcher(&state.search_query, state.use_regex)
             .ok()
             .flatten()
@@ -850,7 +903,7 @@ pub fn build_document_library_model_with_sort(
         None
     };
     if has_query
-        && state.search_scope == DocumentLibrarySearchScope::Filenames
+        && state.search_scope != DocumentLibrarySearchScope::Contents
         && compiled_filename.is_none()
         && state.regex_error.is_some()
     {
@@ -1152,6 +1205,7 @@ mod sort_tests {
             EditionLibraryDocumentMeta {
                 status: Some("  Review ".to_owned()),
                 tags: vec![" Zeta ".to_owned(), "alpha".to_owned()],
+                ..Default::default()
             },
         );
         edition_meta.insert(
@@ -1159,6 +1213,7 @@ mod sort_tests {
             EditionLibraryDocumentMeta {
                 status: Some("draft".to_owned()),
                 tags: vec!["beta".to_owned()],
+                ..Default::default()
             },
         );
         edition_meta.insert(
@@ -1166,6 +1221,7 @@ mod sort_tests {
             EditionLibraryDocumentMeta {
                 status: Some("   ".to_owned()),
                 tags: vec!["  ".to_owned()],
+                ..Default::default()
             },
         );
         edition_meta.insert(
@@ -1173,6 +1229,7 @@ mod sort_tests {
             EditionLibraryDocumentMeta {
                 status: Some("review".to_owned()),
                 tags: vec!["alpha".to_owned(), "zeta".to_owned()],
+                ..Default::default()
             },
         );
 
@@ -1280,6 +1337,7 @@ mod sort_tests {
             EditionLibraryDocumentMeta {
                 status: Some("z-last".to_owned()),
                 tags: Vec::new(),
+                ..Default::default()
             },
         );
         state.edition_metadata.insert(
@@ -1287,6 +1345,7 @@ mod sort_tests {
             EditionLibraryDocumentMeta {
                 status: Some("a-first".to_owned()),
                 tags: Vec::new(),
+                ..Default::default()
             },
         );
 

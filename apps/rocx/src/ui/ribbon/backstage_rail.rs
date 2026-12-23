@@ -541,6 +541,16 @@ pub(super) fn render_backstage_rail(
             "desktop.documentProperties",
             cx,
         ))
+        .when_some(props.workspace_menu.clone(), |rail, ws| {
+            rail.child(
+                Button::new("workspace-submenu")
+                    .ghost()
+                    .w_full()
+                    .label(ws.labels.title)
+                    .icon(lucide_15_icon(IconName::ChevronRight))
+                    .dropdown_menu(move |menu, _, cx| ws.populate(menu, cx)),
+            )
+        })
         .when(!edition_file_actions.is_empty(), |mut rail| {
             for action in edition_file_actions {
                 let id = action.id.clone();

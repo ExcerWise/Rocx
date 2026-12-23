@@ -221,6 +221,9 @@ pub(crate) fn count_classic_menu_entries(
         }
     }
 
+    if menu_def.id == "file" && data.workspace_menu.is_some() {
+        item_count += 1;
+    }
     if menu_def.id == "file" && !data.edition_file_actions.is_empty() {
         item_count += data.edition_file_actions.len();
     }
@@ -338,6 +341,11 @@ pub(super) fn append_projected_menu_items(
                     );
                 }
                 if menu_id == "file" && slot.descriptor.id == "file.properties" {
+                    if let Some(ws) = data.workspace_menu.clone() {
+                        menu = menu.submenu(ws.labels.title, window, cx, move |sub, _, cx| {
+                            ws.populate(sub, cx)
+                        });
+                    }
                     for (label, dispatch) in &data.edition_file_actions {
                         let dispatch = Rc::clone(dispatch);
                         menu = menu.item(

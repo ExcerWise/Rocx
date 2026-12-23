@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::Disableable as _;
 
 /// Resolves effective target paths and menu actions for a right-click on `card_path`.
 #[must_use]
@@ -48,6 +49,32 @@ pub fn render_document_library(props: &DocumentLibraryProps<'_>, cx: &App) -> An
         .h_full()
         .bg(props.tokens.backstage_panel_bg)
         .child(header)
+        .when_some(
+            props
+                .state
+                .edition_hooks
+                .library_action(&props.state.session),
+            |col, action| {
+                if let Some(chrome) = props
+                    .state
+                    .edition_hooks
+                    .action_chrome(&props.state.session, action.id)
+                {
+                    col.child(div().px_6().child(
+                        crate::ui::dialogs::edition_action_dialog::render_chrome_menu_bar(
+                            Some(action.id),
+                            &chrome,
+                            "",
+                            crate::ui::dialogs::EditionActionSlot::Modal,
+                            props.workspace_weak,
+                            cx,
+                        ),
+                    ))
+                } else {
+                    col
+                }
+            },
+        )
         .child(search_bar)
         .child(body)
         .into_any_element()
@@ -144,29 +171,6 @@ pub(super) fn render_library_header(
                         .flex_row_dir(cx)
                         .items_center()
                         .gap_2()
-                        .when_some(
-                            props
-                                .state
-                                .edition_hooks
-                                .library_action(&props.state.session),
-                            |row, action| {
-                                let weak = props.workspace_weak.clone();
-                                let filtered =
-                                    props.state.chrome.document_library.edition_filter.is_some();
-                                row.child(
-                                    Button::new("doc-lib-edition")
-                                        .label(action.label)
-                                        .small()
-                                        .when(filtered, |button| button.primary())
-                                        .when(!filtered, |button| button.outline())
-                                        .on_click(move |_, window, app| {
-                                            let _ = weak.update(app, |view, cx| {
-                                                view.open_edition_action(action.id, window, cx);
-                                            });
-                                        }),
-                                )
-                            },
-                        )
                         .child(
                             Button::new("doc-lib-refresh")
                                 .icon(lucide_15_icon(IconName::RefreshCw))
@@ -273,11 +277,76 @@ pub(super) fn render_library_search_bar(
 ) -> AnyElement {
     let lib_state = &props.state.chrome.document_library;
     let on_clear = Rc::clone(&props.callbacks.on_clear_search);
-    let on_scope_names = Rc::clone(&props.callbacks.on_set_search_scope);
-    let on_scope_contents = Rc::clone(&props.callbacks.on_set_search_scope);
+    let on_scope = Rc::clone(&props.callbacks.on_set_search_scope);
     let on_regex = Rc::clone(&props.callbacks.on_toggle_regex);
-    let is_filenames = lib_state.search_scope == DocumentLibrarySearchScope::Filenames;
-    let is_contents = lib_state.search_scope == DocumentLibrarySearchScope::Contents;
+    use DocumentLibrarySearchScope as Scope;
+    let options = props
+        .state
+        .edition_hooks
+        .library_search_options(&props.state.session);
+    let mut scopes = vec![
+        (
+            Scope::Filenames,
+            cat.translate("documentLibrary.searchFilenames"),
+        ),
+        (
+            Scope::Contents,
+            cat.translate("documentLibrary.searchContents"),
+        ),
+    ];
+    if let Some(opts) = &options {
+        scopes.extend([
+            (Scope::Tags, opts.tags.to_owned()),
+            (Scope::Owner, opts.owner.to_owned()),
+            (Scope::Status, opts.status.to_owned()),
+            (Scope::DueBy, opts.due.to_owned()),
+        ]);
+    }
+    let scope_index = scopes
+        .iter()
+        .position(|(scope, _)| *scope == lib_state.search_scope)
+        .unwrap_or_default();
+    let scope_labels: Vec<_> = scopes.iter().map(|(_, label)| label.clone()).collect();
+    let input = if lib_state.search_scope == Scope::Status
+        && let Some(opts) = options
+    {
+        let labels: Vec<_> = opts
+            .statuses
+            .iter()
+            .map(|(_, label)| label.to_string())
+            .collect();
+        let selected = opts
+            .statuses
+            .iter()
+            .position(|(value, _)| *value == lib_state.search_input_text());
+        let weak = props.workspace_weak.clone();
+        let entity = props.search_input.clone();
+        render_dropdown_menu_with_label(
+            "library-status",
+            labels
+                .get(selected.unwrap_or_default())
+                .cloned()
+                .unwrap_or_default(),
+            &labels,
+            selected,
+            false,
+            180.,
+            move |index, win, app| {
+                if let Some(&(value, _)) = opts.statuses.get(index) {
+                    let _ = weak.update(app, |view, cx| {
+                        entity.update(cx, |input, cx| input.set_value(value.to_owned(), win, cx));
+                        view.schedule_library_search(value.to_owned(), cx);
+                    });
+                }
+            },
+            cx,
+        )
+    } else {
+        Input::new(props.search_input)
+            .small()
+            .flex_1()
+            .into_any_element()
+    };
     let has_query = !lib_state.search_input_text().trim().is_empty();
 
     v_flex()
@@ -303,7 +372,7 @@ pub(super) fn render_library_search_bar(
                             lucide_15_icon(IconName::Search)
                                 .text_color(cx.theme().muted_foreground),
                         )
-                        .child(Input::new(props.search_input).small().flex_1())
+                        .child(input)
                         .when(has_query, |row| {
                             row.child(
                                 Button::new("doc-lib-clear-search")
@@ -315,25 +384,27 @@ pub(super) fn render_library_search_bar(
                             )
                         }),
                 )
-                .child(render_scope_button(
-                    "doc-lib-scope-filenames",
-                    cat.translate("documentLibrary.searchFilenames"),
-                    is_filenames,
-                    move |window, cx| {
-                        on_scope_names(DocumentLibrarySearchScope::Filenames, window, cx);
+                .child(render_dropdown_menu_with_label(
+                    "library-scope",
+                    scope_labels[scope_index].clone(),
+                    &scope_labels,
+                    Some(scope_index),
+                    false,
+                    140.,
+                    move |index, window, cx| {
+                        if let Some((scope, _)) = scopes.get(index) {
+                            on_scope(*scope, window, cx);
+                        }
                     },
-                ))
-                .child(render_scope_button(
-                    "doc-lib-scope-contents",
-                    cat.translate("documentLibrary.searchContents"),
-                    is_contents,
-                    move |window, cx| {
-                        on_scope_contents(DocumentLibrarySearchScope::Contents, window, cx);
-                    },
+                    cx,
                 ))
                 .child({
                     let btn = Button::new("doc-lib-regex-toggle")
                         .label(".*")
+                        .disabled(matches!(
+                            lib_state.search_scope,
+                            Scope::Status | Scope::DueBy
+                        ))
                         .small()
                         .tooltip(cat.translate("documentLibrary.regexToggle"))
                         .on_click(move |_, window, cx| on_regex(window, cx));
@@ -483,23 +554,6 @@ pub(super) fn render_content_search_progress(
             )
         })
         .into_any_element()
-}
-
-pub(super) fn render_scope_button(
-    id: &'static str,
-    label: String,
-    active: bool,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let btn = Button::new(id)
-        .label(label)
-        .small()
-        .on_click(move |_, window, cx| on_click(window, cx));
-    if active {
-        btn.primary().into_any_element()
-    } else {
-        btn.outline().into_any_element()
-    }
 }
 
 pub(super) fn render_library_scroll_body(

@@ -930,15 +930,24 @@ impl AppWorkspaceView {
         }
         self.async_file_dialog_active = true;
         let mut dialog = rfd::AsyncFileDialog::new().set_parent(window);
-        if let Some(dir) = self
-            .state
-            .session
-            .lifecycle()
-            .source_path
-            .as_deref()
-            .and_then(Path::parent)
-            .filter(|p| p.is_dir())
-        {
+        let template_dir = if field_id == "template_path" && !save_mode && !directory_only {
+            crate::native_io::confined_templates_dir_for_language(
+                &self.state.profile,
+                self.state.session.sandbox(),
+                self.gallery_language(),
+            )
+        } else {
+            None
+        };
+        if let Some(dir) = template_dir.as_deref().filter(|p| p.is_dir()).or_else(|| {
+            self.state
+                .session
+                .lifecycle()
+                .source_path
+                .as_deref()
+                .and_then(Path::parent)
+                .filter(|p| p.is_dir())
+        }) {
             dialog = dialog.set_directory(dir);
         }
         if !directory_only {
