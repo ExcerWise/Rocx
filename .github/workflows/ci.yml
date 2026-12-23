@@ -1,0 +1,68 @@
+name: Workspace verification
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [full, coverage]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev \
+            libfreetype-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-randr0-dev libxcb-render0-dev libxcb-shape0-dev libxcb-shm0-dev \
+            libxcb-xfixes0-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxrandr-dev libegl-dev libvulkan-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: ${{ matrix.mode == 'full' && 'cargo-deny' || 'cargo-llvm-cov' }}
+      - name: Run workspace checks
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+        run: |
+          if ! git rev-parse --verify "${BASE}^{commit}" >/dev/null 2>&1; then
+            BASE=$(git hash-object -w -t tree /dev/null)
+          fi
+          cargo run --locked -p xtask -- verify --${{ matrix.mode }} --base "$BASE"
+      - name: Summarize covered lines
+        if: matrix.mode == 'coverage'
+        run: |
+          awk -F: '/^LF:/{total+=$2} /^LH:/{hit+=$2} END {
+            if (!total) exit 1
+            printf "Workspace line coverage %.2f%% (%d of %d)\n", 100*hit/total, hit, total
+          }' target/coverage.lcov >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish line coverage
+        if: always() && matrix.mode == 'coverage'
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-lcov
+          path: target/coverage.lcov
+          if-no-files-found: error

@@ -16,6 +16,7 @@
 //!
 //! Environment variables:
 //! - `ROCX_CORPUS_DIR`: corpus directory (default `../rocx-data/test-corpus`).
+//! - `ROCX_CORPUS_REPORT_DIR`: isolated report directory for verification runs.
 //! - `ROCX_CORPUS_FILTER`: only process files whose name contains this substring.
 //! - `ROCX_CORPUS_LIMIT`: process at most this many files per format.
 //! - `ROCX_CORPUS_TRACE`: when set, log every file before processing it, to attribute process
@@ -551,6 +552,9 @@ fn corpus_dir() -> PathBuf {
 }
 
 fn report_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("ROCX_CORPUS_REPORT_DIR") {
+        return PathBuf::from(dir);
+    }
     std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root().join("target"))

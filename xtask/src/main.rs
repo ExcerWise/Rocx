@@ -12,13 +12,17 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("i18n") => {
-            let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/i18n.py");
-            match std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
-                .arg(script)
-                .args(&args[1..])
-                .status()
+        Some(command @ ("i18n" | "verify")) => {
+            let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../tools/{command}.py"));
+            let mut python =
+                std::process::Command::new(if cfg!(windows) { "python" } else { "python3" });
+            if command == "verify"
+                && let Ok(exe) = std::env::current_exe()
             {
+                python.env("ROCX_XTASK_EXE", exe);
+            }
+            match python.arg(script).args(&args[1..]).status() {
                 Ok(status) if status.success() => ExitCode::SUCCESS,
                 Ok(_) => ExitCode::FAILURE,
                 Err(error) => {
@@ -93,11 +97,15 @@ fn main() -> ExitCode {
         }
         Some(other) => {
             eprintln!("unknown xtask command or extra arguments: `{other}`");
-            eprintln!("usage: cargo xtask <android|layers|source-size|dist|fidelity|dict-pack>");
+            eprintln!(
+                "usage: cargo xtask <verify|i18n|android|layers|source-size|dist|fidelity|dict-pack>"
+            );
             ExitCode::FAILURE
         }
         None => {
-            eprintln!("usage: cargo xtask <android|layers|source-size|dist|fidelity|dict-pack>");
+            eprintln!(
+                "usage: cargo xtask <verify|i18n|android|layers|source-size|dist|fidelity|dict-pack>"
+            );
             ExitCode::FAILURE
         }
     }

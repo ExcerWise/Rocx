@@ -100,6 +100,8 @@ cargo run -p xtask -- dist
 cargo run --release -p xtask -- fidelity
 ```
 
+Run `cargo xtask verify --quick` for fast local checks or `cargo xtask verify --full` for the workspace and dependency policy. See [Workspace verification](docs/verification.md) for CI, coverage, release checks and persistent fidelity history.
+
 ### Rust module layout
 
 Run `cargo run -p xtask -- source-size` from a Git checkout to review large modules and inline test suites. Add `--json` for the full file inventory. The report includes untracked Rust files and separates test code and static tables from implementation code.

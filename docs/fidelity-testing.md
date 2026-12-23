@@ -2,6 +2,8 @@
 
 Rocx uses a four-layer external-oracle roundtrip harness (`cargo run --release -p xtask -- fidelity`) to measure real document fidelity against **LibreOffice**, **Euro-Office**, and **Microsoft Word** (when installed locally on Windows).
 
+Use [workspace verification](verification.md#fidelity-history) to keep versioned reports and compare file outcomes across runs.
+
 ## Checking PDF text round trips
 
 The PDF corpus test imports each PDF, exports it back to PDF and imports the result again. It compares the text of all document stories in order, collapsing whitespace and paragraph breaks. This catches changes such as a split word or reordered table cells. It cannot verify the first import against the original page or detect purely visual changes.
