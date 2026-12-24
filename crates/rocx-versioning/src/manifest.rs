@@ -535,7 +535,7 @@ fn validate_safe_file_name(file_name: &str) -> Result<(), VersioningError> {
         || file_name == ".."
         || file_name.contains("..")
         || file_name.starts_with(".tmp.")
-        || file_name.bytes().any(|b| b == b'/' || b == b'\\' || b == 0)
+        || file_name.contains(['/', '\\', ':'])
         || file_name.chars().any(char::is_control)
     {
         return Err(VersioningError::PathUnsafe(format!(

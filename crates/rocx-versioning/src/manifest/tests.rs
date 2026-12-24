@@ -201,6 +201,7 @@ fn atomic_write_and_validators_reject_unsafe_targets_and_invalid_fields() {
         "NUL",
         "CON.json",
         "C:manifest.json",
+        "manifest.json:stream",
     ] {
         assert!(
             matches!(
