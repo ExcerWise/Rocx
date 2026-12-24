@@ -7,7 +7,7 @@ The verifier builds the sandbox worker in the same profile directory as the test
 | Command | Checks |
 | --- | --- |
 | `cargo xtask verify --quick` | Verification tool tests, crate layers, localization catalogs and formatting of changed Rust lines |
-| `cargo xtask verify` | Quick checks plus locked workspace compilation, Clippy and tests |
+| `cargo xtask verify` | Quick checks plus locked workspace compilation, Clippy and tests. Cargo runs all test binaries before reporting failures. |
 | `cargo xtask verify --full` | Standard checks plus `cargo deny check` using the repository policy |
 | `cargo xtask verify --coverage` | Workspace tests under LLVM instrumentation and an LCOV report in `target/coverage.lcov` |
 | `cargo xtask verify --fidelity` | External codec corpus and automatic per-file comparison with the approved snapshot |

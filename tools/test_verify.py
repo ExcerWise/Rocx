@@ -97,7 +97,7 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(verify.main([]), 0)
         commands = [c.args for c in run.call_args_list]
         self.assertLess(commands.index(("cargo", "build", "--locked", "-p", "rocx-sandbox-worker")),
-                        commands.index(("cargo", "test", "--locked", "--workspace")))
+                        commands.index(("cargo", "test", "--locked", "--workspace", "--no-fail-fast")))
         run.reset_mock()
         self.assertEqual(verify.main(["--coverage"]), 0)
         clean, build, coverage = run.call_args_list

@@ -134,7 +134,7 @@ def main(argv):
         run("cargo", "check", "--locked", "--workspace")
         run("cargo", "clippy", "--locked", "--workspace", "--all-targets", "--no-deps")
         run("cargo", "build", "--locked", "-p", "rocx-sandbox-worker")
-        run("cargo", "test", "--locked", "--workspace")
+        run("cargo", "test", "--locked", "--workspace", "--no-fail-fast")
     if args.full or args.release:
         run("cargo", "deny", "check")
     if args.release:
