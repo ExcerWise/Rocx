@@ -338,6 +338,8 @@ pub(in super::super) fn apply_settings_changes_to_state(
     state.settings.filter_fonts_by_language = changes.filter_fonts_by_language;
     state.settings.suppress_master_doc_conversion_prompt = !changes.offer_master_doc_conversion;
     state.settings.auto_save_interval = changes.auto_save_interval;
+    state.settings.word_count_method = changes.word_count_method;
+    state.session.set_word_count_method(changes.word_count_method);
     state.measurement_system = changes.measurement_system;
     state.settings.measurement_system = Some(changes.measurement_system);
     state.chrome.qat_slots = sanitize_qat_slots(&changes.qat_slots);

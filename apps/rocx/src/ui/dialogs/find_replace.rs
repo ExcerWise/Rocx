@@ -16,9 +16,8 @@ use gpui_kit::{
 };
 use rocx_commands::{
     CommandRequest, EditorSession, FindFormatFilter, FindMatch, FindMatchMode, FindScope,
-    ReplaceFormatSpec, WordCountStats,
+    ReplaceFormatSpec,
 };
-use rocx_contracts::CommandId;
 use rocx_i18n::{Catalog, catalog};
 use rocx_store::{NodeKind, OoxmlElement, OoxmlNode, StyleKind, list_styles};
 use serde::Serialize;
@@ -87,11 +86,21 @@ use self::replace_dialog::{
 pub(super) use self::replace_dialog::{build_find_replace_dialog, cycle_tristate};
 
 mod build_find_color_picker_ops;
-pub(super) use self::build_find_color_picker_ops::word_count_dialog_height_px;
 use self::build_find_color_picker_ops::{
     build_find_replace_action_row, build_format_chips_row, build_format_spec_section,
-    build_format_toggle_header, stat_row, word_count_section_heading,
+    build_format_toggle_header,
 };
+
+mod word_count_dialog;
+pub(crate) use self::word_count_dialog::{word_count_method_desc_key, word_count_method_label_key};
+pub(super) use self::word_count_dialog::{
+    WORD_COUNT_DIALOG_HEIGHT_PX, build_word_count_dialog, word_count_dialog_height_px,
+};
+#[cfg(test)]
+use self::word_count_dialog::{
+    WORD_COUNT_DIALOG_WITH_SELECTION_HEIGHT_PX, WORD_COUNT_ROW_GAP_PX, WORD_COUNT_SECTION_GAP_PX,
+};
+pub use self::word_count_dialog::WordCountDialogState;
 #[cfg(test)]
 use self::build_find_color_picker_ops::{find_color_matches_swatch, find_color_picker_display};
 
@@ -223,55 +232,6 @@ struct SpecChipSource<'a> {
     para_style_ids: Option<&'a [String]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WordCountDialogState {
-    pub stats: WordCountStats,
-    pub include_footnotes_endnotes: bool,
-}
-
-impl Default for WordCountDialogState {
-    fn default() -> Self {
-        Self {
-            stats: WordCountStats::default(),
-            include_footnotes_endnotes: true,
-        }
-    }
-}
-
-impl WordCountDialogState {
-    #[must_use]
-    pub fn from_session(session: &mut EditorSession) -> WordCountStats {
-        Self::from_session_with_options(session, true)
-    }
-
-    #[must_use]
-    pub fn from_session_with_options(
-        session: &mut EditorSession,
-        include_footnotes_endnotes: bool,
-    ) -> WordCountStats {
-        let Ok(cmd_id) = CommandId::new("doc.wordCount") else {
-            return WordCountStats::default();
-        };
-        session
-            .execute_command(CommandRequest::new(
-                cmd_id,
-                json!({ "includeNotes": include_footnotes_endnotes }),
-            ))
-            .ok()
-            .and_then(|out| serde_json::from_value(out.data).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn refresh(&mut self, session: &mut EditorSession) {
-        self.stats = Self::from_session_with_options(session, self.include_footnotes_endnotes);
-    }
-
-    pub fn set_include_footnotes_endnotes(&mut self, session: &mut EditorSession, include: bool) {
-        self.include_footnotes_endnotes = include;
-        self.refresh(session);
-    }
-}
-
 pub(super) fn record_find_replace_history(ws: &mut AppWorkspaceView, include_replace: bool) {
     let query = ws.dialog_host.find_replace.find_text.clone();
     let mut changed = ws.state.settings.record_recent_find_query(&query);
@@ -354,132 +314,7 @@ struct ParaStyleRowSpec {
     selected: bool,
 }
 
-pub(super) const WORD_COUNT_DIALOG_HEIGHT_PX: f32 = 380.0;
-pub(super) const WORD_COUNT_DIALOG_WITH_SELECTION_HEIGHT_PX: f32 = 470.0;
-const WORD_COUNT_ROW_GAP_PX: f32 = 2.0;
-const WORD_COUNT_SECTION_GAP_PX: f32 = 6.0;
 const WORD_COUNT_ROW_LINE_HEIGHT: f32 = 1.25;
-
-pub(super) fn build_word_count_dialog(
-    ws: &AppWorkspaceView,
-    weak: WeakEntity<AppWorkspaceView>,
-    cat: &Catalog,
-    cx: &App,
-) -> (Vec<AnyElement>, AnyElement) {
-    let dlg = &ws.dialog_host.word_count;
-    let stats = &dlg.stats;
-    let w_toggle = weak.clone();
-    let doc_stats_group = v_flex()
-        .w_full()
-        .min_w_0()
-        .gap(px(WORD_COUNT_ROW_GAP_PX))
-        .child(word_count_section_heading(
-            cat.translate("wordCount.documentStats"),
-            cx,
-        ))
-        .child(stat_row(cat.translate("wordCount.pages"), stats.pages, cx))
-        .child(stat_row(cat.translate("wordCount.words"), stats.words, cx))
-        .child(stat_row(
-            cat.translate("wordCount.charsNoSpaces"),
-            stats.chars_no_spaces,
-            cx,
-        ))
-        .child(stat_row(
-            cat.translate("wordCount.charsWithSpaces"),
-            stats.chars_with_spaces,
-            cx,
-        ))
-        .child(stat_row(
-            cat.translate("wordCount.paragraphs"),
-            stats.paragraphs,
-            cx,
-        ))
-        .child(stat_row(cat.translate("wordCount.lines"), stats.lines, cx));
-
-    let cursor_stats_group = v_flex()
-        .w_full()
-        .min_w_0()
-        .gap(px(WORD_COUNT_ROW_GAP_PX))
-        .child(word_count_section_heading(
-            cat.translate("wordCount.cursorStats"),
-            cx,
-        ))
-        .child(stat_row(
-            cat.translate("wordCount.wordsBeforeCursor"),
-            stats.words_before_cursor,
-            cx,
-        ))
-        .child(stat_row(
-            cat.translate("wordCount.wordsAfterCursor"),
-            stats.words_after_cursor,
-            cx,
-        ))
-        .child(stat_row(
-            cat.translate("wordCount.charsBeforeCursor"),
-            stats.chars_before_cursor,
-            cx,
-        ))
-        .child(stat_row(
-            cat.translate("wordCount.charsAfterCursor"),
-            stats.chars_after_cursor,
-            cx,
-        ));
-
-    let mut content = v_flex()
-        .w_full()
-        .min_w_0()
-        .gap(px(WORD_COUNT_SECTION_GAP_PX))
-        .child(doc_stats_group)
-        .child(render_checkbox_line(
-            "wc-include-notes",
-            cat.translate("wordCount.includeFootnotesEndnotes"),
-            dlg.include_footnotes_endnotes,
-            move |v, _, app| {
-                let _ = w_toggle.update(app, |view, cx| {
-                    view.dialog_host
-                        .word_count
-                        .set_include_footnotes_endnotes(&mut view.state.session, *v);
-                    cx.notify();
-                });
-            },
-        ))
-        .child(div().h(px(1.0)).bg(cx.theme().border))
-        .child(cursor_stats_group);
-
-    if stats.has_selection {
-        let selection_stats_group = v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(px(WORD_COUNT_ROW_GAP_PX))
-            .child(word_count_section_heading(
-                cat.translate("wordCount.selectionStats"),
-                cx,
-            ))
-            .child(stat_row(
-                cat.translate("wordCount.words"),
-                stats.selection_words,
-                cx,
-            ))
-            .child(stat_row(
-                cat.translate("wordCount.charsWithSpaces"),
-                stats.selection_chars_with_spaces,
-                cx,
-            ))
-            .child(stat_row(
-                cat.translate("wordCount.paragraphs"),
-                stats.selection_paragraphs,
-                cx,
-            ));
-        content = content
-            .child(div().h(px(1.0)).bg(cx.theme().border))
-            .child(selection_stats_group);
-    }
-
-    let footer = dialog_footer_close_only(cat, cx, move |window, app| {
-        let _ = weak.update(app, |view, cx| close_active_modal(view, window, cx));
-    });
-    (vec![content.into_any_element()], footer)
-}
 
 #[cfg(test)]
 mod tests;

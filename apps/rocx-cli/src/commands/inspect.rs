@@ -83,9 +83,12 @@ fn collect_inspect_output(
 ) -> Result<InspectOutput, ApiError> {
     let want_summary = args.summary
         || (!args.text && !args.paragraphs && !args.tables && !args.outline && !args.selection);
-    let summary = want_summary
+    let mut summary = want_summary
         .then(|| client.document_summary())
         .transpose()?;
+    if let (Some(summary_mut), Some(method)) = (summary.as_mut(), args.word_count_method) {
+        summary_mut.word_count = client.word_count_with_options(true, Some(method))?;
+    }
     let text = args
         .text
         .then(|| query_inspect_text(client, args))

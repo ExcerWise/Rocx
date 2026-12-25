@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rocx_contracts::{
     FindMatchMode, FindScope, FontVariationCoord, MarkupFilter, MarkupViewMode, NodeId,
-    OpenTypeFeatureSettings, PartId, RevisionId,
+    OpenTypeFeatureSettings, PartId, RevisionId, WordCountMethod,
 };
 use rocx_layout::{
     BlockBox, CaretPosition, DocumentLayout, HighlightColor, ParagraphAlignment,
@@ -40,6 +40,7 @@ use crate::selection::DocumentSelection;
 use crate::session::{
     EditorSession, collect_visible_para_text, is_skipped_visible_elem, run_has_vanish,
 };
+use crate::word_count::count_words_in_text;
 
 const MAX_WALK_DEPTH: usize = 256;
 const MAX_INLINE_DEPTH: usize = 32;
@@ -459,16 +460,30 @@ pub struct WordCountStats {
     pub selection_paragraphs: usize,
     /// `true` when the active selection covers non-collapsed text or table cells.
     pub has_selection: bool,
+    /// Word counting method used to compute word counts in this report.
+    #[serde(default)]
+    pub method: WordCountMethod,
 }
 
-/// Computes visible document and selection statistics with optional footnote/endnote inclusion.
+/// Computes visible document and selection statistics using the session's default word count method.
 #[must_use]
 pub fn word_count_with_options(session: &EditorSession, include_notes: bool) -> WordCountStats {
+    word_count_with_method(session, include_notes, session.word_count_method())
+}
+
+/// Computes visible document and selection statistics with an explicit [`WordCountMethod`].
+#[must_use]
+pub fn word_count_with_method(
+    session: &EditorSession,
+    include_notes: bool,
+    method: WordCountMethod,
+) -> WordCountStats {
     let mut scratch = String::new();
     let mut body = CountTotals::default();
     count_elem_tree(
         &session.package().main_part().root,
         0,
+        method,
         &mut scratch,
         &mut body,
     );
@@ -477,10 +492,10 @@ pub fn word_count_with_options(session: &EditorSession, include_notes: bool) -> 
     let mut endnotes = CountTotals::default();
     if include_notes {
         if let Some(part) = resolve_notes_part_for_count(session.package(), NoteKind::Footnote) {
-            count_notes_part(part, "footnote", &mut scratch, &mut footnotes);
+            count_notes_part(part, "footnote", method, &mut scratch, &mut footnotes);
         }
         if let Some(part) = resolve_notes_part_for_count(session.package(), NoteKind::Endnote) {
-            count_notes_part(part, "endnote", &mut scratch, &mut endnotes);
+            count_notes_part(part, "endnote", method, &mut scratch, &mut endnotes);
         }
     }
 
@@ -488,8 +503,8 @@ pub fn word_count_with_options(session: &EditorSession, include_notes: bool) -> 
     doc.add_assign(footnotes);
     doc.add_assign(endnotes);
 
-    let split = compute_cursor_split(session, include_notes, body, footnotes, endnotes);
-    let sel = compute_selection_counts(session, &mut scratch);
+    let split = compute_cursor_split(session, include_notes, method, body, footnotes, endnotes);
+    let sel = compute_selection_counts(session, method, &mut scratch);
     let lines = session
         .cached_layout()
         .map_or(doc.lines, |l| count_layout_lines(l, include_notes))
@@ -512,6 +527,7 @@ pub fn word_count_with_options(session: &EditorSession, include_notes: bool) -> 
         selection_chars_no_spaces: sel.totals.chars_no_spaces,
         selection_paragraphs: sel.totals.paragraphs,
         has_selection: sel.has_selection,
+        method,
     }
 }
 
@@ -769,6 +785,7 @@ struct CursorSplitCtx<'a> {
     cursor_utf16: u32,
     mode: MarkupViewMode,
     filter: &'a MarkupFilter,
+    method: WordCountMethod,
     seen_cursor: bool,
     before: CountTotals,
     after: CountTotals,
@@ -776,13 +793,19 @@ struct CursorSplitCtx<'a> {
 }
 
 impl<'a> CursorSplitCtx<'a> {
-    fn new(part: &'a OoxmlPart, cursor: &CaretPosition, session: &'a EditorSession) -> Self {
+    fn new(
+        part: &'a OoxmlPart,
+        cursor: &CaretPosition,
+        session: &'a EditorSession,
+        method: WordCountMethod,
+    ) -> Self {
         Self {
             part,
             cursor_para: cursor.paragraph_id,
             cursor_utf16: cursor.utf16_offset,
             mode: session.markup_mode(),
             filter: session.markup_filter(),
+            method,
             seen_cursor: false,
             before: CountTotals::default(),
             after: CountTotals::default(),
@@ -794,6 +817,7 @@ impl<'a> CursorSplitCtx<'a> {
 fn compute_cursor_split(
     session: &EditorSession,
     include_notes: bool,
+    method: WordCountMethod,
     body: CountTotals,
     footnotes: CountTotals,
     endnotes: CountTotals,
@@ -802,7 +826,8 @@ fn compute_cursor_split(
     let focus = session.selection().focus();
     match story {
         StoryScope::Body => {
-            let mut ctx = CursorSplitCtx::new(session.package().main_part(), &focus, session);
+            let mut ctx =
+                CursorSplitCtx::new(session.package().main_part(), &focus, session, method);
             walk_cursor_split_elem(&session.package().main_part().root, 0, &mut ctx);
             if !ctx.seen_cursor {
                 let mut after = body;
@@ -825,7 +850,7 @@ fn compute_cursor_split(
             }
         }
         StoryScope::NotesPart { note_kind } if include_notes => {
-            split_in_notes_story(session, *note_kind, &focus, body, footnotes, endnotes)
+            split_in_notes_story(session, *note_kind, &focus, method, body, footnotes, endnotes)
         }
         _ => {
             let mut after = body;

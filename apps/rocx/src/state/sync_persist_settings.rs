@@ -152,6 +152,8 @@ impl DocumentWindowState {
             .set_show_language_tags(self.settings.show_language_tags);
         self.session
             .set_ribbon_collapsed(self.settings.ribbon_collapsed);
+        self.session
+            .set_word_count_method(self.settings.word_count_method);
         crate::profile::sync_profile_proofing_settings(&self.settings, &mut self.session);
         self.chrome.show_ruler = self.settings.show_ruler;
         self.chrome.show_paragraph_marks = self.settings.show_paragraph_marks;
@@ -842,6 +844,7 @@ impl DocumentWindowState {
         self.settings.show_style_spotlight = self.session.show_style_spotlight();
         self.settings.show_language_tags = self.session.show_language_tags();
         self.settings.ribbon_collapsed = self.session.ribbon_collapsed();
+        self.settings.word_count_method = self.session.word_count_method();
         self.chrome.qat_slots = sanitize_qat_slots(&self.chrome.qat_slots);
         self.settings.qat_slots = self.chrome.qat_slots.clone();
         self.settings.recent_symbols =

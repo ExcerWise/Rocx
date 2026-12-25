@@ -28,7 +28,7 @@ use rocx_contracts::{
     AuthorIdentity, CommandId, CustomPropertyType, DictionaryPackInfo, DictionaryPackSource,
     DocumentCustomProperty, DocumentViewMode, GridConfig, ImportWarning, ImportWarningKind,
     LanguageToolConfig, MAX_CORE_PROP_BYTES, NodeId, ParagraphComposerMode, ProofRuleConfig,
-    UiScale, UiThemePreference, validate_custom_properties_list,
+    UiScale, UiThemePreference, WordCountMethod, validate_custom_properties_list,
 };
 use rocx_i18n::{Catalog, Locale, TextDirection, catalog};
 use rocx_install::{
@@ -335,6 +335,7 @@ pub struct SettingsHostChanges {
     pub filter_fonts_by_language: bool,
     pub offer_master_doc_conversion: bool,
     pub auto_save_interval: AutoSaveInterval,
+    pub word_count_method: WordCountMethod,
     pub measurement_system: MeasurementSystem,
     pub qat_slots: Vec<String>,
     pub reviewer_author: Option<String>,
@@ -364,6 +365,7 @@ pub struct SettingsDialogState {
     pub filter_fonts_by_language: bool,
     pub offer_master_doc_conversion: bool,
     pub auto_save_interval: AutoSaveInterval,
+    pub word_count_method: WordCountMethod,
     pub chrome_mode: ChromeMode,
     pub ribbon_collapsed: bool,
     pub measurement_system: MeasurementSystem,
@@ -424,6 +426,7 @@ impl Default for SettingsDialogState {
             filter_fonts_by_language: false,
             offer_master_doc_conversion: true,
             auto_save_interval: AutoSaveInterval::default(),
+            word_count_method: WordCountMethod::Uax29,
             chrome_mode: ChromeMode::ModernRibbon,
             ribbon_collapsed: false,
             measurement_system: MeasurementSystem::Metric,

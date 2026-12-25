@@ -258,3 +258,59 @@ impl TextTableSeparator {
         Ok(())
     }
 }
+
+/// Token-based algorithm used to count words across visible document text (`1` byte).
+#[repr(u8)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum WordCountMethod {
+    /// Unicode Standard Annex #29 word boundaries (Rocx default).
+    #[default]
+    Uax29 = 0,
+    /// Microsoft Word-compatible token and East Asian character counting.
+    MicrosoftWord = 1,
+    /// LibreOffice Writer / hyphen-joined Unicode word counting.
+    LibreOfficeWriter = 2,
+    /// Strict Unicode whitespace-delimited splitting (`wc -w`).
+    Whitespace = 3,
+    /// UAX #29 words containing at least one alphabetic letter (excludes standalone numbers).
+    AlphabeticOnly = 4,
+}
+
+impl WordCountMethod {
+    /// All supported word counting methods in display order.
+    pub const ALL: [Self; 5] = [
+        Self::Uax29,
+        Self::MicrosoftWord,
+        Self::LibreOfficeWriter,
+        Self::Whitespace,
+        Self::AlphabeticOnly,
+    ];
+
+    /// Returns the canonical camelCase identifier for serialization and commands.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Uax29 => "uax29",
+            Self::MicrosoftWord => "microsoftWord",
+            Self::LibreOfficeWriter => "libreOfficeWriter",
+            Self::Whitespace => "whitespace",
+            Self::AlphabeticOnly => "alphabeticOnly",
+        }
+    }
+
+    /// Parses a canonical camelCase word count method identifier.
+    #[must_use]
+    pub fn parse_str(val: &str) -> Option<Self> {
+        match val.trim() {
+            "uax29" => Some(Self::Uax29),
+            "microsoftWord" => Some(Self::MicrosoftWord),
+            "libreOfficeWriter" => Some(Self::LibreOfficeWriter),
+            "whitespace" => Some(Self::Whitespace),
+            "alphabeticOnly" => Some(Self::AlphabeticOnly),
+            _ => None,
+        }
+    }
+}

@@ -26,7 +26,7 @@ pub use rocx_contracts::{
     FidelityDiagnostics, HyphenationAcrossPageRule, HyphenationSettings, LanguageToolConfig,
     PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport, ProofRuleConfig, RedactionMark,
     RedactionPdfOptions, RedactionStyle, RedactionTarget, ThesaurusEntry, ThesaurusSense,
-    WordSpacingControl,
+    WordCountMethod, WordSpacingControl,
 };
 pub use rocx_io::ExportLossReport;
 pub use rocx_store::StyleKind;

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rocx_contracts::{FindMatchMode, FindScope};
+use rocx_contracts::{FindMatchMode, FindScope, WordCountMethod};
 use rocx_layout::CaretPosition;
 use rocx_store::{StoreRejection, TransactionOptions};
 use serde_json::{Map, Value, json};
@@ -19,7 +19,7 @@ use crate::error::CommandError;
 use crate::limits::MAX_CLIPBOARD_IMAGE_BYTES;
 use crate::search::{
     FindFormatFilter, FindOptions, ReplaceFormatSpec, find_all_bounded, find_next, replace_all,
-    replace_match, word_count_with_options,
+    replace_match, word_count_with_method,
 };
 use crate::selection::DocumentSelection;
 use crate::session::EditorSession;
@@ -542,11 +542,17 @@ fn exec_word_count(
     params: &Value,
 ) -> Result<(bool, Value), CommandError> {
     let map = obj_or_empty(params)?;
-    reject_unknown_keys(map, &["includeNotes", "includeFootnotesEndnotes"])?;
+    reject_unknown_keys(map, &["includeNotes", "includeFootnotesEndnotes", "method"])?;
     let include_notes = opt_bool(map, "includeNotes")?
         .or(opt_bool(map, "includeFootnotesEndnotes")?)
         .unwrap_or(true);
-    let stats = word_count_with_options(session, include_notes);
+    let method = match opt_str(map, "method")? {
+        Some(raw) => WordCountMethod::parse_str(raw).ok_or_else(|| {
+            CommandError::BadRequest(format!("unsupported word count method `{raw}`"))
+        })?,
+        None => session.word_count_method(),
+    };
+    let stats = word_count_with_method(session, include_notes, method);
     Ok((false, serde_json::to_value(stats)?))
 }
 

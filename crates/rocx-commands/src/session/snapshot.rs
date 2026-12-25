@@ -4,9 +4,9 @@ use super::{
     OoxmlElement, OoxmlNode, OrderedSelection, PageSpreadMode, ParagraphOffsetMap, PartId,
     PredecodedMediaCache, PrintPreviewGrid, ResourceLimits, RevisionInventory, SelectionMark,
     SessionSnapshot, SplitViewMode, StoreRejection, StoryScope, TrackedDeleteView, TreeDocOp,
-    UiScale, UiThemePreference, block_del_context_indexed, build_selection_delete_ops_in_store,
-    build_sibling_backup_path, caret_at, compute_package_text_summary,
-    delete_non_collapsed_in_store, find_element_in_part, find_element_indexed,
+    UiScale, UiThemePreference, WordCountMethod, block_del_context_indexed,
+    build_selection_delete_ops_in_store, build_sibling_backup_path, caret_at,
+    compute_package_text_summary_with_method, delete_non_collapsed_in_store, find_element_in_part, find_element_indexed,
     find_element_with_index, is_identity_projection_mode, is_potential_media_part,
     is_svg_media_payload, list_comments, merge_model_changes, part_name_key,
     predecode_and_probe_media, project_paragraph_text_in_context, quantize_viewport_width_pt,
@@ -126,6 +126,23 @@ impl EditorSession {
     /// Switches the active [`UiThemePreference`].
     pub fn set_ui_theme_preference(&mut self, pref: UiThemePreference) {
         self.ui_theme_preference = pref;
+    }
+
+    /// Returns the active default [`WordCountMethod`] for this session.
+    #[must_use]
+    pub const fn word_count_method(&self) -> WordCountMethod {
+        self.word_count_method
+    }
+
+    /// Switches the session default [`WordCountMethod`] and refreshes cached body word totals.
+    pub fn set_word_count_method(&mut self, method: WordCountMethod) {
+        if self.word_count_method == method {
+            return;
+        }
+        self.word_count_method = method;
+        self.text_summary =
+            compute_package_text_summary_with_method(self.store.package(), self.word_count_method);
+        self.text_summary_rev = self.store.revision();
     }
 
     /// Returns `true` when dark-canvas rendering is enabled.
@@ -305,7 +322,7 @@ impl EditorSession {
         let summary = if self.text_summary_rev == rev {
             self.text_summary
         } else {
-            compute_package_text_summary(self.store.package())
+            compute_package_text_summary_with_method(self.store.package(), self.word_count_method)
         };
         let active_layout = self.cached_layout();
         let page_count = active_layout.map_or(0, |l| l.total_pages());
@@ -353,6 +370,7 @@ impl EditorSession {
             page_count,
             current_page_index,
             word_count: summary.word_count,
+            word_count_method: self.word_count_method,
             char_count: summary.char_count,
             char_count_no_spaces: summary.char_count_no_spaces,
             can_undo: self.store.can_undo(),
@@ -602,7 +620,8 @@ impl EditorSession {
 
     pub(super) fn refresh_summary_and_layout(&mut self, change: Option<ModelChange>) {
         let rev = self.store.revision();
-        self.text_summary = compute_package_text_summary(self.store.package());
+        self.text_summary =
+            compute_package_text_summary_with_method(self.store.package(), self.word_count_method);
         self.text_summary_rev = rev;
         self.layout = None;
         self.layout_dirty = true;

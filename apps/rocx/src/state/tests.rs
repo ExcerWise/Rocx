@@ -808,3 +808,208 @@ fn toolbar_color_feedback_lifecycle() {
     assert_eq!(fb.active_color("paragraph.shading"), None);
     assert_eq!(fb.last_payload("text.color"), None);
 }
+
+#[test]
+fn save_word_count_method_default_handles_global_and_workspace_scopes() {
+    use std::sync::{Arc, Mutex};
+
+    use rocx_app_core::edition::EditionHooks;
+    use rocx_contracts::WordCountMethod;
+    use serde_json::{Map, Value, json};
+
+    use super::{ActiveWorkspaceState, WordCountDefaultOrigin, WordCountDefaultScope};
+
+    #[derive(Default)]
+    struct MockWorkspaceHooks {
+        persisted: Mutex<Vec<Map<String, Value>>>,
+        resets: Mutex<usize>,
+    }
+
+    impl EditionHooks for MockWorkspaceHooks {
+        fn persist_workspace_settings(
+            &self,
+            _profile: &ProfilePaths,
+            _workspace_path: &std::path::Path,
+            settings_overrides: &Map<String, Value>,
+            _document_library: Option<&Value>,
+        ) -> Result<(), String> {
+            self.persisted
+                .lock()
+                .expect("lock")
+                .push(settings_overrides.clone());
+            Ok(())
+        }
+
+        fn reset_workspace_settings(
+            &self,
+            _profile: &ProfilePaths,
+            _workspace_path: &std::path::Path,
+        ) -> Result<(), String> {
+            *self.resets.lock().expect("lock") += 1;
+            Ok(())
+        }
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("rocx-state-wc-scope-{nanos}"));
+    let profile = ProfilePaths::from_root(&root);
+    let settings = profile.ensure_initialized().unwrap();
+    let session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+    let mut state = DocumentWindowState::from_startup(
+        session,
+        profile.clone(),
+        settings,
+        TemplateUpdateOutcome::NoAttachedTemplate,
+        false,
+    );
+
+    // Outside a workspace: origin is Global, workspace save fails, global save writes settings.json.
+    assert_eq!(
+        state.word_count_default_origin(),
+        WordCountDefaultOrigin::Global
+    );
+    assert!(
+        state
+            .save_word_count_method_default(
+                WordCountMethod::MicrosoftWord,
+                WordCountDefaultScope::Workspace,
+            )
+            .is_err()
+    );
+    state
+        .save_word_count_method_default(
+            WordCountMethod::MicrosoftWord,
+            WordCountDefaultScope::Global,
+        )
+        .expect("save global");
+    assert_eq!(
+        state.session.word_count_method(),
+        WordCountMethod::MicrosoftWord
+    );
+    assert_eq!(
+        crate::profile::DesktopSettings::load(&profile.settings_path())
+            .unwrap()
+            .word_count_method,
+        WordCountMethod::MicrosoftWord
+    );
+
+    // Attach an active workspace and test workspace-scoped override + pinning.
+    let hooks = Arc::new(MockWorkspaceHooks::default());
+    state.edition_hooks = Arc::clone(&hooks) as Arc<dyn EditionHooks>;
+    let global_baseline = crate::profile::DesktopSettings::load(&profile.settings_path()).unwrap();
+    state = state.with_active_workspace(ActiveWorkspaceState {
+        path: root.join("client.workspace"),
+        id: "ws-1".to_owned(),
+        display_name: "Client A".to_owned(),
+        thumbnails_dir: root.join("thumbs"),
+        global_baseline,
+        current_overrides: Map::new(),
+    });
+    assert_eq!(
+        state.word_count_default_origin(),
+        WordCountDefaultOrigin::WorkspaceInherited
+    );
+
+    // Saving for workspace updates session and .workspace overrides without altering global settings.json.
+    state
+        .save_word_count_method_default(
+            WordCountMethod::LibreOfficeWriter,
+            WordCountDefaultScope::Workspace,
+        )
+        .expect("save workspace override");
+    assert_eq!(
+        state.word_count_default_origin(),
+        WordCountDefaultOrigin::WorkspaceOverride
+    );
+    assert_eq!(
+        state.session.word_count_method(),
+        WordCountMethod::LibreOfficeWriter
+    );
+    assert_eq!(
+        crate::profile::DesktopSettings::load(&profile.settings_path())
+            .unwrap()
+            .word_count_method,
+        WordCountMethod::MicrosoftWord
+    );
+    assert_eq!(
+        hooks
+            .persisted
+            .lock()
+            .unwrap()
+            .last()
+            .and_then(|m| m.get("word_count_method")),
+        Some(&json!("libreOfficeWriter"))
+    );
+
+    // Concurrent unrelated edit to global settings.json must be preserved when saving Global from workspace.
+    let mut concurrent_global =
+        crate::profile::DesktopSettings::load(&profile.settings_path()).unwrap();
+    concurrent_global.dark_canvas = true;
+    concurrent_global.save(&profile.settings_path()).unwrap();
+
+    state
+        .save_word_count_method_default(
+            WordCountMethod::AlphabeticOnly,
+            WordCountDefaultScope::Global,
+        )
+        .expect("save global from workspace");
+    let after_global = crate::profile::DesktopSettings::load(&profile.settings_path()).unwrap();
+    assert_eq!(after_global.word_count_method, WordCountMethod::AlphabeticOnly);
+    assert!(after_global.dark_canvas);
+    assert_eq!(
+        state.word_count_default_origin(),
+        WordCountDefaultOrigin::WorkspaceInherited
+    );
+    assert_eq!(
+        state.word_count_global_default(),
+        WordCountMethod::AlphabeticOnly
+    );
+    assert_eq!(
+        state.session.word_count_method(),
+        WordCountMethod::AlphabeticOnly
+    );
+    assert!(
+        !hooks
+            .persisted
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains_key("word_count_method")
+    );
+
+    // Pinning the same method as global in workspace creates an explicit WorkspaceOverride,
+    // and Reset to Global restores baseline and clears overrides.
+    state
+        .save_word_count_method_default(
+            WordCountMethod::AlphabeticOnly,
+            WordCountDefaultScope::Workspace,
+        )
+        .expect("pin workspace method");
+    assert_eq!(
+        state.word_count_default_origin(),
+        WordCountDefaultOrigin::WorkspaceOverride
+    );
+    state
+        .save_word_count_method_default(
+            WordCountMethod::Whitespace,
+            WordCountDefaultScope::Workspace,
+        )
+        .expect("override workspace method");
+    assert_eq!(state.session.word_count_method(), WordCountMethod::Whitespace);
+
+    state.reset_active_workspace_overrides().expect("reset ws");
+    assert_eq!(
+        state.word_count_default_origin(),
+        WordCountDefaultOrigin::WorkspaceInherited
+    );
+    assert_eq!(
+        state.session.word_count_method(),
+        WordCountMethod::AlphabeticOnly
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

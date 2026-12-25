@@ -396,6 +396,14 @@ impl AppWorkspaceView {
         self.preview_tile_cache.clear();
     }
 
+    /// Invalidates cached word-count and outline heading-stat projections when the active
+    /// word counting method changes.
+    pub(crate) fn invalidate_word_count_caches(&mut self) {
+        self.nav_outline_key = None;
+        self.word_count_key = None;
+        self.word_count_doc_cache = None;
+    }
+
     /// Invalidates only visual/viewport caches when committing Settings changes (avoids expensive font/template rescans).
     pub(crate) fn invalidate_visual_settings_caches(&mut self) {
         self.paint_cache.clear();
@@ -407,6 +415,7 @@ impl AppWorkspaceView {
         self.last_workspace_props = None;
         self.thumb_cache.clear();
         self.caret_cache.invalidate();
+        self.invalidate_word_count_caches();
         self.backstage_templates_loaded = false;
         self.backstage_templates_lang = None;
     }

@@ -8,10 +8,10 @@ use super::{
     RedactionStyle, RedactionTarget, RevisionId, StoreRejection, StoryScope,
     SuspendedRedactionMark, TargetMode, TextCountSummary, TrackedAuthoringConfig,
     TrackedAuthoringEngine, TrackedDeleteView, TransactionOptions, TransactionOrigin, TreeDocOp,
-    TreePackageStore, UnicodeSegmentation, ViewTransition, collect_visible_para_text,
-    find_element_in_part, find_element_opt_index, find_element_with_index, inspect_hwpx_save_loss,
-    inspect_markdown_save_loss, inspect_odt_save_loss, project_final_paragraph_text,
-    selection_rects,
+    TreePackageStore, ViewTransition, WordCountMethod, collect_visible_para_text,
+    count_words_in_text, find_element_in_part, find_element_opt_index, find_element_with_index,
+    inspect_hwpx_save_loss, inspect_markdown_save_loss, inspect_odt_save_loss,
+    project_final_paragraph_text, selection_rects,
 };
 
 /// Returns `true` when `fmt` is a natively editable and directly saveable document format.
@@ -504,18 +504,28 @@ pub(super) fn opt_arc_ptr_eq(a: Option<&Arc<OoxmlElement>>, b: Option<&Arc<Ooxml
     }
 }
 
-/// Computes visible word and character totals across the main body while excluding `<w:vanish/>`.
+/// Computes visible word and character totals across the main body using UAX #29 (excluding `<w:vanish/>`).
 #[must_use]
 pub fn compute_package_text_summary(pkg: &OoxmlPackage) -> TextCountSummary {
+    compute_package_text_summary_with_method(pkg, WordCountMethod::Uax29)
+}
+
+/// Computes visible word and character totals across the main body with an explicit [`WordCountMethod`].
+#[must_use]
+pub fn compute_package_text_summary_with_method(
+    pkg: &OoxmlPackage,
+    method: WordCountMethod,
+) -> TextCountSummary {
     let mut summary = TextCountSummary::default();
     let mut scratch = String::new();
-    collect_summary_in_elem(&pkg.main_part().root, 0, &mut scratch, &mut summary);
+    collect_summary_in_elem(&pkg.main_part().root, 0, method, &mut scratch, &mut summary);
     summary
 }
 
 pub(super) fn collect_summary_in_elem(
     elem: &OoxmlElement,
     depth: usize,
+    method: WordCountMethod,
     scratch: &mut String,
     summary: &mut TextCountSummary,
 ) {
@@ -527,7 +537,7 @@ pub(super) fn collect_summary_in_elem(
         collect_visible_para_text(&elem.children, 0, scratch);
         summary.word_count = summary
             .word_count
-            .saturating_add(scratch.unicode_words().count());
+            .saturating_add(count_words_in_text(scratch, method));
         for ch in scratch.chars() {
             if !matches!(ch, '\n' | '\u{000C}' | '\u{FFFC}') {
                 summary.char_count = summary.char_count.saturating_add(1);
@@ -550,7 +560,7 @@ pub(super) fn collect_summary_in_elem(
     }
     for child in &elem.children {
         if let Some(child_elem) = child.as_element() {
-            collect_summary_in_elem(child_elem, depth + 1, scratch, summary);
+            collect_summary_in_elem(child_elem, depth + 1, method, scratch, summary);
         }
     }
 }

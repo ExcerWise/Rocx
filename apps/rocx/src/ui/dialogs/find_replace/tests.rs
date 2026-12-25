@@ -118,11 +118,85 @@ fn find_replace_and_word_count_wrap_case_regex_and_selection_edges() {
             "wordCount.wordsAfterCursor",
             "wordCount.charsBeforeCursor",
             "wordCount.charsAfterCursor",
+            "wordCount.methodLabel",
+            "wordCount.method.uax29",
+            "wordCount.method.uax29Desc",
+            "wordCount.method.microsoftWord",
+            "wordCount.method.microsoftWordDesc",
+            "wordCount.method.libreOfficeWriter",
+            "wordCount.method.libreOfficeWriterDesc",
+            "wordCount.method.whitespace",
+            "wordCount.method.whitespaceDesc",
+            "wordCount.method.alphabeticOnly",
+            "wordCount.method.alphabeticOnlyDesc",
+            "wordCount.defaultStatusGlobal",
+            "wordCount.defaultStatusWorkspaceOverride",
+            "wordCount.defaultStatusWorkspaceInherited",
+            "wordCount.setGlobalDefault",
+            "wordCount.saveGlobalDefault",
+            "wordCount.saveWorkspaceDefault",
+            "wordCount.savedGlobalFeedback",
+            "wordCount.savedWorkspaceFeedback",
+            "dialogs.settings.wordCountMethod",
         ] {
             let text = c.translate(key);
-            assert!(!text.is_empty() && !text.starts_with("??"), "{key}");
+            assert!(
+                !text.is_empty() && !text.starts_with("??"),
+                "{loc:?}: {key}"
+            );
         }
     }
+}
+
+#[test]
+fn word_count_dialog_method_preview_updates_counts_without_mutating_session() {
+    // Previewing methods in WordCountDialogState updates counts live without mutating session default.
+    let mut method_session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    method_session
+        .execute_command(CommandRequest::new(
+            CommandId::new("edit.insertText").unwrap(),
+            json!({ "text": "state-of-the-art & 2026" }),
+        ))
+        .expect("insert");
+    let mut method_dlg = WordCountDialogState::default();
+    method_dlg.open_from_session(&mut method_session);
+    assert_eq!(
+        method_dlg.selected_method,
+        rocx_contracts::WordCountMethod::Uax29
+    );
+    assert_eq!(method_dlg.stats.words, 5);
+
+    method_dlg.set_method(
+        &mut method_session,
+        rocx_contracts::WordCountMethod::MicrosoftWord,
+    );
+    assert_eq!(method_dlg.stats.words, 3);
+    assert_eq!(
+        method_dlg.stats.method,
+        rocx_contracts::WordCountMethod::MicrosoftWord
+    );
+    assert_eq!(
+        method_session.word_count_method(),
+        rocx_contracts::WordCountMethod::Uax29
+    );
+
+    method_dlg.set_method(
+        &mut method_session,
+        rocx_contracts::WordCountMethod::LibreOfficeWriter,
+    );
+    assert_eq!(method_dlg.stats.words, 2);
+
+    method_dlg.set_method(
+        &mut method_session,
+        rocx_contracts::WordCountMethod::AlphabeticOnly,
+    );
+    assert_eq!(method_dlg.stats.words, 4);
+
+    method_dlg.set_method(
+        &mut method_session,
+        rocx_contracts::WordCountMethod::Whitespace,
+    );
+    assert_eq!(method_dlg.stats.words, 3);
 }
 
 fn setup_search_and_comments_session() -> EditorSession {
@@ -548,15 +622,18 @@ fn word_count_layout_fits_dialog_height_with_and_without_selection() {
         assert!(WORD_COUNT_SECTION_GAP_PX < 12.0);
     }
     assert_eq!(
-        word_count_dialog_height_px(false),
+        word_count_dialog_height_px(false, false),
         WORD_COUNT_DIALOG_HEIGHT_PX
     );
     assert_eq!(
-        word_count_dialog_height_px(true),
+        word_count_dialog_height_px(true, false),
         WORD_COUNT_DIALOG_WITH_SELECTION_HEIGHT_PX
     );
+    assert!(word_count_dialog_height_px(false, true) > WORD_COUNT_DIALOG_HEIGHT_PX);
+    assert!(word_count_dialog_height_px(true, true) > WORD_COUNT_DIALOG_WITH_SELECTION_HEIGHT_PX);
 
     let chrome_and_footer_h = 96.0;
+    let method_section_h = 186.0;
     let heading_h = 16.0;
     let stat_row_h = 18.0;
     let checkbox_h = 24.0;
@@ -564,14 +641,21 @@ fn word_count_layout_fits_dialog_height_with_and_without_selection() {
 
     let doc_group_h = heading_h + 6.0 * stat_row_h + 6.0 * WORD_COUNT_ROW_GAP_PX;
     let cursor_group_h = heading_h + 4.0 * stat_row_h + 4.0 * WORD_COUNT_ROW_GAP_PX;
-    let body_no_selection_h =
-        doc_group_h + checkbox_h + divider_h + cursor_group_h + 3.0 * WORD_COUNT_SECTION_GAP_PX;
-    assert!(body_no_selection_h + chrome_and_footer_h <= word_count_dialog_height_px(false));
+    let body_no_selection_h = method_section_h
+        + divider_h
+        + doc_group_h
+        + checkbox_h
+        + divider_h
+        + cursor_group_h
+        + 5.0 * WORD_COUNT_SECTION_GAP_PX;
+    assert!(body_no_selection_h + chrome_and_footer_h <= word_count_dialog_height_px(false, false));
 
     let selection_group_h = heading_h + 3.0 * stat_row_h + 3.0 * WORD_COUNT_ROW_GAP_PX;
     let body_with_selection_h =
         body_no_selection_h + divider_h + selection_group_h + 2.0 * WORD_COUNT_SECTION_GAP_PX;
-    assert!(body_with_selection_h + chrome_and_footer_h <= word_count_dialog_height_px(true));
+    assert!(
+        body_with_selection_h + chrome_and_footer_h <= word_count_dialog_height_px(true, false)
+    );
 }
 
 #[test]

@@ -17,6 +17,7 @@ pub mod search;
 pub mod selection;
 pub mod session;
 pub mod slots;
+pub mod word_count;
 
 pub use clipboard::{
     ClipboardPayload, PasteMode, export_selection_to_clipboard, import_clipboard_payload,
@@ -67,7 +68,7 @@ pub use limits::{
 pub use rocx_contracts::{
     DocumentCoreProperties, DocumentViewMode, EditorMode, FindMatchMode, FindScope, GridConfig,
     PageSpreadMode, PaneDockSide, PrintPreviewGrid, RulerTabAlignment, UiScale, UiThemePreference,
-    VisualAidFlags,
+    VisualAidFlags, WordCountMethod,
 };
 pub use rocx_io::{
     ExportLossReport, MarkdownLossCategory, MarkdownSaveInspection, OdtLossCategory,
@@ -77,7 +78,7 @@ pub use sandbox::PathSandbox;
 pub use search::{
     FindFormatFilter, FindMatch, FindOptions, ReplaceFormatSpec, ReplaceReport, WordCountStats,
     compute_selection_word_count, compute_word_count, find_all, find_next, replace_all,
-    replace_match, word_count_with_options,
+    replace_match, word_count_with_method, word_count_with_options,
 };
 pub use selection::{
     CaretDirection, CaretMoveContext, CaretMoveUnit, DocumentSelection, OrderedSelection,
@@ -86,7 +87,7 @@ pub use session::{
     ActiveImeComposition, ChromeMode, DEFAULT_SPLIT_RATIO, DocumentLifecycleState, EditorSession,
     FormatPainterState, ImeCompositionState, MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, SessionConfig,
     SessionSnapshot, TextCountSummary, compute_package_text_summary,
-    resolve_redaction_rects_for_layout,
+    compute_package_text_summary_with_method, resolve_redaction_rects_for_layout,
 };
 pub use slots::{
     CLASSIC_MENUS, CLASSIC_TOOLBARS, ClassicMenu, ClassicMenuItem, ClassicToolbar, ContextKind,
@@ -96,3 +97,4 @@ pub use slots::{
     selected_drawing_is_media_or_ole, selected_drawing_is_shape, selected_drawing_is_smartart,
     slot_descriptor, slot_state,
 };
+pub use word_count::count_words_in_text;

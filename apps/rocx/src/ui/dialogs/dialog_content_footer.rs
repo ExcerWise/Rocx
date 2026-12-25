@@ -275,8 +275,8 @@ pub(super) const fn dialog_width_for_kind(dialog: &ActiveDialog) -> f32 {
         | ActiveDialog::InsertCitation
         | ActiveDialog::TableSort
         | ActiveDialog::GoTo => 580.0,
-        ActiveDialog::WordCount
-        | ActiveDialog::SplitCell
+        ActiveDialog::WordCount => 560.0,
+        ActiveDialog::SplitCell
         | ActiveDialog::PasteSpecial
         | ActiveDialog::UnsavedChangesPrompt => 520.0,
         ActiveDialog::About => 560.0,

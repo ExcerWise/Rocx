@@ -125,6 +125,121 @@ fn word_count_reports_lines_cursor_split_and_footnote_toggle() {
 }
 
 #[test]
+fn word_count_method_override_and_session_default_commands() {
+    use rocx_contracts::{CommandId, WordCountMethod};
+
+    use super::super::{compute_selection_word_count, compute_word_count, word_count_with_method};
+    use crate::commands::CommandRequest;
+
+    let mut session = blank_session();
+    let p0 = para_ids(&session)[0];
+    session
+        .transact_story(
+            StoryScope::Body,
+            vec![TreeDocOp::InsertText {
+                paragraph_id: p0,
+                offset: 0,
+                text: "state-of-the-art & 2026 コンピュータ".to_owned(),
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("insert");
+
+    // Default session method is UAX #29.
+    assert_eq!(session.word_count_method(), WordCountMethod::Uax29);
+    assert_eq!(session.snapshot().word_count_method, WordCountMethod::Uax29);
+    assert_eq!(session.snapshot().word_count, 6); // state, of, the, art, 2026, コンピュータ
+
+    // Previewing another method via doc.wordCount does not mutate session default.
+    let ms_out = session
+        .execute_command(CommandRequest::new(
+            CommandId::new("doc.wordCount").unwrap(),
+            serde_json::json!({ "method": "microsoftWord" }),
+        ))
+        .expect("doc.wordCount microsoftWord");
+    assert_eq!(ms_out.data["method"], "microsoftWord");
+    assert_eq!(ms_out.data["words"], 9); // state-of-the-art(1) + &(1) + 2026(1) + 6 Katakana
+    assert_eq!(session.word_count_method(), WordCountMethod::Uax29);
+
+    let lo_stats = word_count_with_method(&session, true, WordCountMethod::LibreOfficeWriter);
+    assert_eq!(lo_stats.method, WordCountMethod::LibreOfficeWriter);
+    assert_eq!(lo_stats.words, 8); // state-of-the-art(1) + 2026(1) + 6 Katakana (& ignored)
+
+    let ws_stats = word_count_with_method(&session, true, WordCountMethod::Whitespace);
+    assert_eq!(ws_stats.words, 4);
+
+    let alpha_stats = word_count_with_method(&session, true, WordCountMethod::AlphabeticOnly);
+    assert_eq!(alpha_stats.words, 5); // 2026 excluded
+
+    // Invalid method is rejected cleanly.
+    assert!(
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("doc.wordCount").unwrap(),
+                serde_json::json!({ "method": "bogus" }),
+            ))
+            .is_err()
+    );
+
+    // Changing session default via view.setWordCountMethod updates snapshot immediately without marking dirty.
+    let was_dirty = session.snapshot().dirty;
+    let set_out = session
+        .execute_command(CommandRequest::new(
+            CommandId::new("view.setWordCountMethod").unwrap(),
+            serde_json::json!({ "method": "libreOfficeWriter" }),
+        ))
+        .expect("view.setWordCountMethod");
+    assert!(set_out.changed);
+    assert_eq!(set_out.data["method"], "libreOfficeWriter");
+    assert_eq!(
+        session.word_count_method(),
+        WordCountMethod::LibreOfficeWriter
+    );
+    assert_eq!(session.snapshot().dirty, was_dirty);
+    assert_eq!(session.snapshot().word_count, 8);
+    assert_eq!(
+        session.snapshot().word_count_method,
+        WordCountMethod::LibreOfficeWriter
+    );
+    assert_eq!(compute_word_count(&session).words, 8);
+
+    // Selection recomputation preserves base.method.
+    let base = compute_word_count(&session);
+    let main_part_id = session.package().main_part_id().clone();
+    session
+        .set_selection(
+            DocumentSelection::new(
+                StoryScope::Body,
+                CaretPosition {
+                    part_id: main_part_id.clone(),
+                    paragraph_id: p0,
+                    utf16_offset: 0,
+                },
+                CaretPosition {
+                    part_id: main_part_id,
+                    paragraph_id: p0,
+                    utf16_offset: 16,
+                },
+            )
+            .expect("selection"),
+        )
+        .expect("select state-of-the-art");
+    let sel_stats = compute_selection_word_count(&session, &base);
+    assert!(sel_stats.has_selection);
+    assert_eq!(sel_stats.selection_words, 1);
+
+    // Invalid method on view.setWordCountMethod returns BadRequest.
+    assert!(
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("view.setWordCountMethod").unwrap(),
+                serde_json::json!({ "method": "invalid" }),
+            ))
+            .is_err()
+    );
+}
+
+#[test]
 fn find_replace_regex_and_wildcard_expand_captures_atomically_with_tracked_changes() {
     use rocx_contracts::FindMatchMode;
     use rocx_store::{serialize_ooxml_part, validate_package_invariants};

@@ -260,6 +260,7 @@ pub fn load_startup_session_with_registries(
         show_style_spotlight: settings.show_style_spotlight,
         show_language_tags: settings.show_language_tags,
         ribbon_collapsed: settings.ribbon_collapsed,
+        word_count_method: settings.word_count_method,
         resource_limits: ResourceLimits::DEFAULT,
         recovery,
         sandbox,

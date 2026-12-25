@@ -8,7 +8,7 @@ use crate::error::ApiError;
 use crate::types::{
     DocumentSummary, DocumentText, FindParams, FindResult, OutlineResult, ParagraphPage,
     ParagraphQueryOptions, SelectionInfo, SetSelectionParams, TablePage, TableQueryOptions,
-    TextQueryOptions, WordCountStats,
+    TextQueryOptions, WordCountMethod, WordCountStats,
 };
 
 impl DocxClient {
@@ -58,6 +58,36 @@ impl DocxClient {
     /// (`doc.wordCount`).
     pub fn word_count(&mut self) -> Result<WordCountStats, ApiError> {
         self.execute_typed("doc.wordCount", json!({}))
+    }
+
+    /// Computes visible document and selection word counts with optional note inclusion and method
+    /// override (`doc.wordCount`).
+    pub fn word_count_with_options(
+        &mut self,
+        include_notes: bool,
+        method: Option<WordCountMethod>,
+    ) -> Result<WordCountStats, ApiError> {
+        let params = match method {
+            Some(m) => json!({ "includeNotes": include_notes, "method": m.as_str() }),
+            None => json!({ "includeNotes": include_notes }),
+        };
+        self.execute_typed("doc.wordCount", params)
+    }
+
+    /// Updates the active session default [`WordCountMethod`] (`view.setWordCountMethod`).
+    pub fn set_word_count_method(
+        &mut self,
+        method: WordCountMethod,
+    ) -> Result<WordCountMethod, ApiError> {
+        #[derive(serde::Deserialize)]
+        struct SetMethodResponse {
+            method: WordCountMethod,
+        }
+        let resp: SetMethodResponse = self.execute_typed(
+            "view.setWordCountMethod",
+            json!({ "method": method.as_str() }),
+        )?;
+        Ok(resp.method)
     }
 
     /// Searches the active story for bounded matches and optionally selects the next hit

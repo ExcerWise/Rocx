@@ -79,6 +79,7 @@ pub(in super::super) fn build_settings_dialog(
                             let _ = w_reset.update(app, |view, cx| {
                                 match view.state.reset_active_workspace_overrides() {
                                     Ok(()) => {
+                                        view.invalidate_word_count_caches();
                                         view.dialog_host.settings =
                                             SettingsDialogState::from_state(&view.state);
                                         view.state.chrome.last_status_banner = Some(
@@ -303,6 +304,46 @@ pub(super) fn build_settings_general_tab(
         cx,
     );
 
+    let wc_opts: Vec<(WordCountMethod, String)> = WordCountMethod::ALL
+        .iter()
+        .map(|&m| {
+            (
+                m,
+                cat.translate(super::super::find_replace::word_count_method_label_key(m)),
+            )
+        })
+        .collect();
+    let w_wc = weak.clone();
+    let wc_row = render_dropdown_selector(
+        "settings-word-count-method-dd",
+        &wc_opts,
+        st.word_count_method,
+        260.0,
+        move |method, _, app| {
+            let _ = w_wc.update(app, |v, cx| {
+                v.dialog_host.settings.word_count_method = method;
+                cx.notify();
+            });
+        },
+        cx,
+    );
+    let wc_desc = div()
+        .w_full()
+        .min_w_0()
+        .px_2p5()
+        .py_1p5()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .text_xs()
+        .line_height(gpui_kit::relative(1.4))
+        .text_color(cx.theme().muted_foreground)
+        .child(cat.translate(
+            super::super::find_replace::word_count_method_desc_key(st.word_count_method),
+        ))
+        .into_any_element();
+
     let mut items = vec![
         section_heading(cat.translate("dialogs.settings.generalTab"), cx),
         start_cb,
@@ -313,6 +354,12 @@ pub(super) fn build_settings_general_tab(
             auto_save_row,
             cx,
         ),
+        form_row(
+            cat.translate("dialogs.settings.wordCountMethod"),
+            wc_row,
+            cx,
+        ),
+        wc_desc,
         form_row(cat.translate("dialogs.settings.chromeMode"), chrome_row, cx),
         form_row(
             cat.translate("dialogs.settings.measurementUnit"),

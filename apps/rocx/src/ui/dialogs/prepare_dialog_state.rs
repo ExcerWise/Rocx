@@ -78,7 +78,9 @@ pub(super) fn prepare_dialog_state_and_inputs(
             prepare_find_replace_dialog(ws, replace, window, cx)
         }
         ActiveDialog::WordCount => {
-            ws.dialog_host.word_count.refresh(&mut ws.state.session);
+            ws.dialog_host
+                .word_count
+                .open_from_session(&mut ws.state.session);
             None
         }
         ActiveDialog::ProtectDocument => {

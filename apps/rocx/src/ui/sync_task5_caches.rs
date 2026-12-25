@@ -789,7 +789,9 @@ impl AppWorkspaceView {
             self.inspector_key = Some(insp_key);
         }
 
-        if self.nav_outline_key.as_ref() != Some(&rev_key) {
+        let wc_method = self.state.session.word_count_method();
+        let nav_key = (doc_id.clone(), rev, wc_method);
+        if self.nav_outline_key.as_ref() != Some(&nav_key) {
             let layout_opt = self.state.session.cached_layout().cloned();
             if let Some(ref layout) = layout_opt {
                 self.object_navigator =
@@ -798,21 +800,23 @@ impl AppWorkspaceView {
                     layout,
                     &self.object_navigator.heading_stats,
                 );
-                self.nav_outline_key = Some(rev_key);
+                self.nav_outline_key = Some(nav_key);
             }
         }
 
-        let sel_key = (doc_id.clone(), rev, ordered.start, ordered.end);
+        let sel_key = (doc_id.clone(), rev, wc_method, ordered.start, ordered.end);
         if self.word_count_key.as_ref() != Some(&sel_key) {
             self.word_count = match self.word_count_doc_cache.as_ref() {
-                Some((cached_doc, cached_rev, base))
-                    if *cached_doc == doc_id && *cached_rev == rev =>
+                Some((cached_doc, cached_rev, cached_method, base))
+                    if *cached_doc == doc_id
+                        && *cached_rev == rev
+                        && *cached_method == wc_method =>
                 {
                     compute_selection_word_count(&self.state.session, base)
                 }
                 _ => {
                     let full = compute_word_count(&self.state.session);
-                    self.word_count_doc_cache = Some((doc_id.clone(), rev, full));
+                    self.word_count_doc_cache = Some((doc_id.clone(), rev, wc_method, full));
                     full
                 }
             };

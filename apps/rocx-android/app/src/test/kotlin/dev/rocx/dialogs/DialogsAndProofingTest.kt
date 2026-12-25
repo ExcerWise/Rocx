@@ -83,6 +83,18 @@ class DialogsAndProofingTest {
     }
 
     @Test
+    fun wordCountMethodOptionResolvesAllMethodsAndDefaultsToUax29() {
+        assertEquals(5, WordCountMethodOption.entries.size)
+        assertEquals(WordCountMethodOption.UAX29, WordCountMethodOption.fromId(null))
+        assertEquals(WordCountMethodOption.UAX29, WordCountMethodOption.fromId("unknown"))
+        for (method in WordCountMethodOption.entries) {
+            assertEquals(method, WordCountMethodOption.fromId(method.id))
+            assertTrue(method.label.isNotBlank())
+            assertTrue(method.description.isNotBlank())
+        }
+    }
+
+    @Test
     fun packChecksumVerifierAcceptsMatchingSha256AndRejectsMismatch() {
         val payload = "SET UTF-8\nTRY esianrtolcdugmphbyfvkwz\n".toByteArray(Charsets.UTF_8)
         val expectedHash = PackChecksumVerifier.sha256Hex(payload)

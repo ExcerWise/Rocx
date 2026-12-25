@@ -257,7 +257,49 @@ data class DialogHostState(
     val compareOriginalPath: String = "",
     val compareRevisedPath: String = "",
     val masterSubdocPath: String = "",
+    val wordCountMethodId: String = WordCountMethodOption.UAX29.id,
 )
+
+/**
+ * Supported token-based word counting methods matching the core Rocx engine.
+ */
+enum class WordCountMethodOption(
+    val id: String,
+    val label: String,
+    val description: String,
+) {
+    UAX29(
+        id = "uax29",
+        label = "Unicode (UAX #29)",
+        description = "Unicode Standard Annex #29 word boundaries (Rocx default). Keeps contractions (don't) and formatted numbers (3.14) together, splits hyphenated words (well-known = 2) and slashes (and/or = 2), ignores standalone punctuation, and counts Han/Hiragana characters individually.",
+    ),
+    MICROSOFT_WORD(
+        id = "microsoftWord",
+        label = "Microsoft Word\u2013compatible",
+        description = "Matches Microsoft Word. Counts hyphenated words (well-known = 1), contractions, URLs, and unspaced slashes (and/or = 1) as single words, splits on en/em dashes (a\u2014b = 2), counts standalone spaced symbols (salt & pepper = 3), and counts each Chinese/Japanese character as one word.",
+    ),
+    LIBREOFFICE_WRITER(
+        id = "libreOfficeWriter",
+        label = "LibreOffice Writer (Hyphen-Joined)",
+        description = "Matches LibreOffice Writer (and Google Docs for Latin prose). Keeps hyphenated words together (well-known = 1), splits on slashes (and/or = 2) and dashes (a\u2014b = 2), excludes standalone punctuation and symbols (salt & pepper = 2), and counts each Chinese/Japanese character as one word.",
+    ),
+    WHITESPACE(
+        id = "whitespace",
+        label = "Whitespace-Delimited (wc -w)",
+        description = "Splits text strictly on whitespace, matching Unix wc -w. Every space-separated token counts as one word, including hyphenated words, slashes, unspaced dashes, URLs, standalone symbols, and unspaced East Asian text.",
+    ),
+    ALPHABETIC_ONLY(
+        id = "alphabeticOnly",
+        label = "Letters Only (Exclude Numbers)",
+        description = "Counts only Unicode words containing at least one letter. Excludes standalone numbers (2026, $1,500.00) and punctuation, useful for prose-only academic, journalism, and translation limits.",
+    ),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): WordCountMethodOption =
+            entries.firstOrNull { it.id == raw?.trim() } ?: UAX29
+    }
+}
 
 /**
  * Host OS and session callbacks invoked by dialogs for SAF pickers, Photo Picker, locale sync,
@@ -280,6 +322,7 @@ data class DialogHostCallbacks(
     val onDiscardAndClose: () -> Unit = {},
     val onConfirmLossyFormatSave: (formatId: String) -> Unit = {},
     val onExportLosslessFormat: (formatId: String) -> Unit = {},
+    val onSaveWordCountMethod: (methodId: String) -> Unit = {},
 )
 
 /**

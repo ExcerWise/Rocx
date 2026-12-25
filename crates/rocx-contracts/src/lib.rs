@@ -68,7 +68,7 @@ pub use self::east_asian::{
 mod editing_options;
 pub use self::editing_options::{
     CitationStyle, FindMatchMode, FindScope, LineNumberRestart, LineNumberingSpec,
-    TableSortDirection, TableSortType, TextTableSeparator,
+    TableSortDirection, TableSortType, TextTableSeparator, WordCountMethod,
 };
 
 mod image_options;

@@ -16,6 +16,7 @@ use rocx_contracts::{
     PrivacyScrubOptions, PrivacyScrubReport, ProofRuleConfig, RedactionMark, RedactionPdfOptions,
     RedactionStyle, RedactionTarget, ResourceLimits, RevisionChangeId, RevisionId,
     SecretCredential, SecurityProviders, SplitViewMode, UiScale, UiThemePreference,
+    WordCountMethod,
 };
 use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
 use rocx_i18n::{Locale, TextDirection};
@@ -57,7 +58,6 @@ use rocx_store::{
 };
 use rocx_versioning::{SnapshotInput, VersionDocKey, VersionStore, validate_source_display_name};
 use serde::{Deserialize, Serialize};
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::clipboard::ClipboardPayload;
 use crate::commands::{
@@ -76,6 +76,7 @@ use crate::sandbox::{PathSandbox, read_sandboxed_regular_file, write_atomic_byte
 use crate::selection::{
     CaretDirection, CaretMoveContext, CaretMoveUnit, DocumentSelection, OrderedSelection,
 };
+use crate::word_count::count_words_in_text;
 
 const MAX_TEXT_SUMMARY_DEPTH: usize = 256;
 /// Minimum allowed split-view pane ratio (`20%`).
@@ -228,7 +229,10 @@ pub(crate) use self::commit_ime_ops::{
     build_selection_delete_ops_in_store, delete_non_collapsed_in_store,
     delete_non_collapsed_in_store_with_opts, is_native_editable_format,
 };
-pub use self::commit_ime_ops::{compute_package_text_summary, resolve_redaction_rects_for_layout};
+pub use self::commit_ime_ops::{
+    compute_package_text_summary, compute_package_text_summary_with_method,
+    resolve_redaction_rects_for_layout,
+};
 
 mod tree_op_target;
 #[cfg(test)]
@@ -326,6 +330,8 @@ pub struct SessionConfig {
     pub show_language_tags: bool,
     /// Initial Modern Ribbon collapsed strip toggle.
     pub ribbon_collapsed: bool,
+    /// Initial word counting method (`WordCountMethod::Uax29` by default).
+    pub word_count_method: WordCountMethod,
     /// Initial viewport zoom multiplier (`0.20..=6.0`).
     pub zoom: f64,
     /// Enables crash AutoRecover snapshots when `recovery` is supplied.
@@ -377,6 +383,7 @@ impl Default for SessionConfig {
             show_style_spotlight: false,
             show_language_tags: false,
             ribbon_collapsed: false,
+            word_count_method: WordCountMethod::Uax29,
             zoom: DEFAULT_ZOOM,
             allow_autorecover: true,
             recovery: None,
@@ -477,6 +484,9 @@ pub struct SessionSnapshot {
     pub current_page_index: Option<usize>,
     /// Total visible word count across the main document body (excluding `<w:vanish/>`).
     pub word_count: usize,
+    /// Active word counting method used for [`Self::word_count`].
+    #[serde(default)]
+    pub word_count_method: WordCountMethod,
     /// Total visible character count including spaces (excluding `<w:vanish/>`).
     pub char_count: usize,
     /// Total visible character count excluding whitespace and `<w:vanish/>`.
@@ -612,6 +622,7 @@ pub struct EditorSession {
     next_redaction_id: u64,
     text_summary_rev: RevisionId,
     text_summary: TextCountSummary,
+    word_count_method: WordCountMethod,
     cached_cascade: OnceLock<CachedStyleCascade>,
     suppress_recovery_notify: bool,
     original_source_bytes: Option<(Vec<u8>, FormatId)>,

@@ -10,7 +10,7 @@ use rocx_commands::{
 };
 use rocx_contracts::{
     CommandId, DocumentViewMode, EditorMode, GridConfig, NodeId, PageSpreadMode, PaneDockSide,
-    SplitViewMode, UiScale, UiThemePreference,
+    SplitViewMode, UiScale, UiThemePreference, WordCountMethod,
 };
 use rocx_i18n::catalog;
 use rocx_layout::HighlightColor;
@@ -730,6 +730,26 @@ impl BannerDismissals {
     }
 }
 
+/// Target persistence scope when saving the default word counting method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordCountDefaultScope {
+    /// Persist to `<profile>/settings.json` (and clear any active workspace override so it inherits global).
+    Global,
+    /// Persist as a sparse override in the active `.workspace` file without altering global `settings.json`.
+    Workspace,
+}
+
+/// Effective origin of the currently active default word counting method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordCountDefaultOrigin {
+    /// No workspace is active; the global setting applies directly.
+    Global,
+    /// An active workspace inherits the global setting (no `"word_count_method"` override).
+    WorkspaceInherited,
+    /// An active workspace explicitly overrides `"word_count_method"`.
+    WorkspaceOverride,
+}
+
 /// Active process-bound workspace context attached to one SDI window.
 #[derive(Debug, Clone)]
 pub struct ActiveWorkspaceState {
@@ -772,6 +792,7 @@ pub struct DocumentWindowState {
 }
 
 mod sync_persist_settings;
+mod word_count_defaults;
 
 /// Reconciles `EditorSession` review, comments, and version-history pane booleans across both
 /// docks and the optional detached floating pane.

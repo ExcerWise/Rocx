@@ -60,7 +60,7 @@ use rocx_commands::{
 use rocx_contracts::{
     AuthorColorIndex, CommandId, DocumentViewMode, FindMatchMode, ImageColorMode, MarkupViewMode,
     NodeId, PageSpreadMode, PaneDockSide, PrintPreviewGrid, RevisionChangeId, RevisionId,
-    RulerTabAlignment, SplitViewMode, UiScale, UiThemePreference,
+    RulerTabAlignment, SplitViewMode, UiScale, UiThemePreference, WordCountMethod,
 };
 use rocx_fonts::DiscoveryMode;
 use rocx_i18n::{Locale, TextDirection, catalog};
@@ -561,12 +561,18 @@ pub struct AppWorkspaceView {
     inspector_highlights_generation: u64,
     style_catalog_key: Option<(DocumentId, RevisionId)>,
     style_catalog: Vec<StyleQuickPick>,
-    nav_outline_key: Option<(DocumentId, RevisionId)>,
+    nav_outline_key: Option<(DocumentId, RevisionId, WordCountMethod)>,
     nav_outline: NavigationOutlineModel,
     object_navigator: ObjectNavigatorModel,
     collapsed_object_kinds: BTreeSet<NavigatorObjectKind>,
-    word_count_key: Option<(DocumentId, RevisionId, CaretPosition, CaretPosition)>,
-    word_count_doc_cache: Option<(DocumentId, RevisionId, WordCountStats)>,
+    word_count_key: Option<(
+        DocumentId,
+        RevisionId,
+        WordCountMethod,
+        CaretPosition,
+        CaretPosition,
+    )>,
+    word_count_doc_cache: Option<(DocumentId, RevisionId, WordCountMethod, WordCountStats)>,
     word_count: WordCountStats,
     caret_cache: CaretFormattingCache,
     review_ui_cache: ReviewUiCache,

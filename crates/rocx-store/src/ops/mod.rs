@@ -47,7 +47,7 @@ pub use lifecycle::{
     WebDivSpec, WebSettingsSpec, list_numbering_definitions, read_app_properties_summary,
     read_core_language, read_core_properties, read_custom_properties, read_default_tab_stop_twips,
     read_hyphenation_settings, read_paragraph_composer, read_web_settings,
-    recompute_app_properties, write_web_settings,
+    recompute_app_properties, recompute_app_properties_with_word_count, write_web_settings,
 };
 pub use media_ole::{
     EXECUTABLE_BLOCKLIST_EXTENSIONS, EmbeddedMediaSpec, EmbeddedObjectKind, EmbeddedObjectSummary,

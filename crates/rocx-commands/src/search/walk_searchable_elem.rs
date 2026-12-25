@@ -664,6 +664,7 @@ pub(crate) fn is_boundary(bounds: &[usize], pos: usize) -> bool {
 pub(super) fn count_elem_tree(
     elem: &OoxmlElement,
     depth: usize,
+    method: super::WordCountMethod,
     scratch: &mut String,
     totals: &mut CountTotals,
 ) {
@@ -676,7 +677,7 @@ pub(super) fn count_elem_tree(
         totals.paragraphs = totals.paragraphs.saturating_add(1);
         let breaks = count_visible_line_breaks(&elem.children, 0);
         totals.lines = totals.lines.saturating_add(1usize.saturating_add(breaks));
-        accumulate_visible_text_stats(scratch, totals);
+        accumulate_visible_text_stats(scratch, method, totals);
         return;
     }
     if is_word_count_skipped_container(elem) {
@@ -684,7 +685,7 @@ pub(super) fn count_elem_tree(
     }
     for child in &elem.children {
         if let Some(ce) = child.as_element() {
-            count_elem_tree(ce, depth + 1, scratch, totals);
+            count_elem_tree(ce, depth + 1, method, scratch, totals);
         }
     }
 }

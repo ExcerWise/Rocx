@@ -569,6 +569,7 @@ impl EditorSession {
             font_registry: Some(Arc::clone(&self.fonts)),
             format_registry: Some(Arc::clone(&self.format_registry)),
             locale: self.locale,
+            word_count_method: self.word_count_method,
             reference_datetime: self.reference_datetime,
             resource_limits: self.resource_limits,
             sandbox: crate::sandbox::PathSandbox::unrestricted(),

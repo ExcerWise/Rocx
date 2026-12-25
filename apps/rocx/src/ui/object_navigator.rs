@@ -13,7 +13,9 @@ use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use rocx_commands::{CommandError, CommandRequest, DocumentSelection, EditorSession};
+use rocx_commands::{
+    CommandError, CommandRequest, DocumentSelection, EditorSession, count_words_in_text,
+};
 use rocx_contracts::{CommandId, NodeId, PartId};
 use rocx_i18n::Catalog;
 use rocx_layout::fields::parse_field_instruction;

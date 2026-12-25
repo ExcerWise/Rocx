@@ -71,5 +71,5 @@ pub use types::{
     ScriptFile, ScriptRunOptions, ScriptRunReport, ScriptStep, ScriptStepResult, ScriptStepStatus,
     SelectionInfo, SetSelectionParams, StyleEntry, StyleKind, TableCellInfo, TableInfo, TablePage,
     TableQueryOptions, TextQueryOptions, ThesaurusEntry, ThesaurusSense, VersionEntryInfo,
-    VersionListResult, VersionRestoreResult, WordCountStats, WordSpacingControl,
+    VersionListResult, VersionRestoreResult, WordCountMethod, WordCountStats, WordSpacingControl,
 };

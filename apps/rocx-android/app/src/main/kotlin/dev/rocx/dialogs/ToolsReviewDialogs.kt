@@ -68,7 +68,12 @@ fun ToolsReviewDialogContent(
             onDismiss = onDismiss,
         )
         is ActiveTabletDialog.GoTo -> GoToDialog(dispatchCommand, onDismiss)
-        is ActiveTabletDialog.WordCount -> WordCountDialog(dispatchCommand, onDismiss)
+        is ActiveTabletDialog.WordCount -> WordCountDialog(
+            state = state,
+            callbacks = callbacks,
+            dispatchCommand = dispatchCommand,
+            onDismiss = onDismiss,
+        )
         is ActiveTabletDialog.SpellingAndProofing -> SpellingAndProofingDialog(
             state = state,
             callbacks = callbacks,
@@ -342,31 +347,47 @@ private data class WordCountMetrics(
     val lines: Int = 0,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WordCountDialog(
+    state: DialogHostState,
+    callbacks: DialogHostCallbacks,
     dispatchCommand: CommandDispatcher,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var includeNotes by remember { mutableStateOf(true) }
+    var selectedMethod by remember(state.wordCountMethodId) {
+        mutableStateOf(WordCountMethodOption.fromId(state.wordCountMethodId))
+    }
     var metrics by remember { mutableStateOf(WordCountMetrics()) }
     var status by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
 
-    fun refresh(withNotes: Boolean) {
+    fun refresh(withNotes: Boolean, method: WordCountMethodOption) {
         scope.launch {
             dispatchCommand(
                 "doc.wordCount",
-                JsonPayloadBuilder.obj("includeNotes" to withNotes),
+                JsonPayloadBuilder.obj(
+                    "includeNotes" to withNotes,
+                    "method" to method.id,
+                ),
             ).onSuccess { raw ->
                 metrics = parseWordCountMetrics(raw)
-                status = null
+                isError = false
+                if (status?.startsWith("Failed") == true) {
+                    status = null
+                }
             }.onFailure { err ->
-                status = err.message
+                status = err.message ?: "Failed to compute word count"
+                isError = true
             }
         }
     }
 
-    LaunchedEffect(includeNotes) { refresh(includeNotes) }
+    LaunchedEffect(includeNotes, selectedMethod) { refresh(includeNotes, selectedMethod) }
+
+    val savedMethod = WordCountMethodOption.fromId(state.wordCountMethodId)
 
     TabletDialogFrame(
         title = "Word Count",
@@ -375,8 +396,91 @@ private fun WordCountDialog(
         confirmLabel = null,
         dismissLabel = "Close",
         statusMessage = status,
-        isErrorStatus = status != null,
+        isErrorStatus = isError,
     ) {
+        AscenderSafeText(
+            text = "Counting method",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            WordCountMethodOption.entries.forEach { method ->
+                val isSelected = method == selectedMethod
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        },
+                    ),
+                    modifier = Modifier.clickable {
+                        selectedMethod = method
+                        status = null
+                        isError = false
+                    },
+                ) {
+                    AscenderSafeText(
+                        text = method.label,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = selectedMethod.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            AscenderSafeText(
+                text = "Current default: ${savedMethod.label}",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                enabled = selectedMethod != savedMethod,
+                onClick = {
+                    callbacks.onSaveWordCountMethod(selectedMethod.id)
+                    status = "Saved as default."
+                    isError = false
+                },
+            ) {
+                Text("Set as Default")
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         StatRow("Pages", metrics.pages.toString())
         StatRow("Words", metrics.words.toString())
         StatRow("Characters (no spaces)", metrics.charsNoSpaces.toString())
@@ -1858,7 +1962,10 @@ private fun parseWordCountMetrics(raw: String): WordCountMetrics = runCatching {
     WordCountMetrics(
         pages = d.optInt("pages", d.optInt("pageCount", 0)),
         words = d.optInt("words", d.optInt("wordCount", 0)),
-        charsNoSpaces = d.optInt("charactersNoSpaces", d.optInt("charsWithoutSpaces", 0)),
+        charsNoSpaces = d.optInt(
+            "charsNoSpaces",
+            d.optInt("charactersNoSpaces", d.optInt("charsWithoutSpaces", 0)),
+        ),
         charsWithSpaces = d.optInt("charactersWithSpaces", d.optInt("charsWithSpaces", 0)),
         paragraphs = d.optInt("paragraphs", d.optInt("paragraphCount", 0)),
         lines = d.optInt("lines", d.optInt("lineCount", 0)),

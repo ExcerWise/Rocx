@@ -23,9 +23,12 @@ impl AppWorkspaceView {
         let title = resolve_dialog_window_title(self, dialog, cat);
         let width_px = dialog_width_for_kind(&dialog);
         let height_px = if dialog == ActiveDialog::WordCount {
-            self.dialog_host.word_count.refresh(&mut self.state.session);
+            self.dialog_host
+                .word_count
+                .open_from_session(&mut self.state.session);
             find_replace::word_count_dialog_height_px(
                 self.dialog_host.word_count.stats.has_selection,
+                self.state.active_workspace.is_some(),
             )
         } else {
             dialog_default_height_for_kind(&dialog)
