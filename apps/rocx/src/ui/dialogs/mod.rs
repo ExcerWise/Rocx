@@ -5,6 +5,7 @@ pub mod compare_dialog;
 pub mod compliance_dialog;
 pub mod convert_master_dialog;
 pub mod edition_action_dialog;
+pub mod library_rename_dialog;
 pub mod find_replace;
 pub mod font_viewer;
 pub mod formatting_dialogs;
@@ -171,6 +172,7 @@ pub(crate) struct DialogHost {
     pub(crate) onboarding: onboarding_dialog::OnboardingWizardDialogState,
     pub(crate) edition_action: edition_action_dialog::EditionActionDialogState,
     pub(crate) modeless_edition_action: edition_action_dialog::EditionActionDialogState,
+    pub(crate) library_rename: library_rename_dialog::LibraryRenameDialogState,
     pub(crate) pending_settings_tab: Option<shell_dialogs::SettingsTab>,
     pub(crate) keyboard_recorder_focus: Option<gpui_kit::FocusHandle>,
     pub(crate) insert_symbol: shell_dialogs::InsertSymbolDialogState,

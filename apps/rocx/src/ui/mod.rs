@@ -92,9 +92,9 @@ use crate::document_library::transfers;
 use crate::document_library::{
     DocumentLibraryModel, DocumentLibrarySearchScope, LibraryScanProgress, LibraryTextCache,
     ScannedLibraryRoot, add_library_folder, collect_all_scanned_paths, compile_library_matcher,
-    confirmed_missing, hide_documents, remove_library_folder, remove_library_section,
-    scan_library_with_exclusions, search_library_content_batch, show_documents,
-    toggle_folder_collapsed, toggle_folder_show_hidden,
+    confirmed_missing, hide_documents, reconcile_library_roots_quick, remove_library_folder,
+    remove_library_section, scan_library_with_exclusions, search_library_content_batch,
+    show_documents, toggle_folder_collapsed, toggle_folder_show_hidden,
 };
 use crate::feature_groups::FeatureGroup;
 use crate::keymap_bridge::{
@@ -639,6 +639,10 @@ pub struct AppWorkspaceView {
     library_layout: Option<Rc<LibraryLayout>>,
     library_scroll: gpui_kit::base::VirtualListScrollHandle,
     library_scan_progress: Arc<LibraryScanProgress>,
+    library_task_progress: Option<rocx_app_core::edition::EditionLibraryProgress>,
+    library_task_generation: u64,
+    library_settings_dirty: bool,
+    library_settings_persist_task: Option<Task<()>>,
     library_undo: Vec<Vec<transfers::Transfer>>,
     live_preview_ctrl: LivePreviewController,
     live_preview_debounce_task: Option<Task<()>>,

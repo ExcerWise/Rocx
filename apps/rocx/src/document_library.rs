@@ -2,9 +2,10 @@
 
 //! Document Library model, recursive folder scanner, bounded content search, and selection state.
 
+pub(crate) mod batch_rename;
 pub(crate) mod transfers;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rocx_app_core::edition::EditionLibraryDocumentMeta;
+use rocx_app_core::edition::{EditionDuplicateReport, EditionLibraryDocumentMeta};
 use rocx_commands::PathSandbox;
 use rocx_commands::regex_engine::CompiledRegex;
 use rocx_contracts::{FindMatchMode, ResourceLimits};
@@ -47,7 +48,7 @@ pub enum DocumentLibrarySearchScope {
 }
 
 /// Interactive UI state for the Document Library workspace overlay.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DocumentLibraryState {
     pub visible: bool,
     pub transferring: bool,
@@ -70,6 +71,12 @@ pub struct DocumentLibraryState {
     pub searching_contents: bool,
     pub search_progress_scanned: usize,
     pub search_progress_total: usize,
+    /// Active background edition library task (index rebuild / duplicate review).
+    pub library_task_label: Option<String>,
+    pub library_task_processed: usize,
+    pub library_task_total: usize,
+    /// Inline duplicates review report when active.
+    pub duplicate_report: Option<EditionDuplicateReport>,
 }
 
 impl DocumentLibraryState {
@@ -231,6 +238,36 @@ impl DocumentLibraryState {
         self.searching_contents
             && (self.search_progress_total == 0 || self.search_progress_scanned == 0)
     }
+
+    /// Initializes inline progress tracking for a background library task.
+    pub fn begin_library_task(&mut self, label: String, total: usize) {
+        self.library_task_label = Some(label);
+        self.library_task_processed = 0;
+        self.library_task_total = total;
+    }
+
+    /// Updates inline progress counters for the active background library task.
+    pub fn update_library_task_progress(&mut self, processed: usize, total: usize) {
+        self.library_task_total = total;
+        self.library_task_processed = processed.min(total);
+    }
+
+    /// Clears inline progress tracking when a background library task finishes or cancels.
+    pub fn reset_library_task_progress(&mut self) {
+        self.library_task_label = None;
+        self.library_task_processed = 0;
+        self.library_task_total = 0;
+    }
+
+    /// Returns completion percentage in `0.0..=100.0` for the active background library task.
+    #[must_use]
+    pub fn library_task_progress_percent(&self) -> f32 {
+        if self.library_task_total == 0 {
+            return 0.0;
+        }
+        let clamped = self.library_task_processed.min(self.library_task_total);
+        ((clamped as f32 / self.library_task_total as f32) * 100.0).clamp(0.0, 100.0)
+    }
 }
 
 /// One non-empty subfolder discovered recursively under a library root folder.
@@ -326,6 +363,8 @@ pub struct DocumentLibrarySection {
 pub struct DocumentLibraryModel {
     pub sections: Vec<DocumentLibrarySection>,
     pub visible_paths_order: Vec<PathBuf>,
+    /// Pre-normalized keys for hidden documents so card rendering runs in O(1).
+    pub hidden_keys: HashSet<String>,
 }
 
 mod scan_library_exclusions;
@@ -336,9 +375,10 @@ pub use self::scan_library_exclusions::{
     context_menu_visibility_actions, extract_document_searchable_text, hide_documents,
     is_document_hidden, is_folder_collapsed, is_folder_showing_hidden, is_path_under_root,
     is_supported_library_document, library_path_eq, matcher_matches_text, normalize_library_key,
-    remove_library_folder, remove_library_section, scan_library_folders,
-    scan_library_with_exclusions, scan_library_with_progress, search_library_content_batch,
-    show_documents, sort_library_paths, toggle_folder_collapsed, toggle_folder_show_hidden,
+    reconcile_library_roots_quick, remove_library_folder, remove_library_section,
+    scan_library_folders, scan_library_with_exclusions, scan_library_with_progress,
+    search_library_content_batch, show_documents, sort_library_paths, toggle_folder_collapsed,
+    toggle_folder_show_hidden,
 };
 
 /// Shared with the UI so the walker never has to enqueue one event per file.
@@ -396,7 +436,9 @@ impl LibraryTextCache {
 }
 
 struct ProjectionFilter<'a> {
-    hidden: BTreeSet<String>,
+    hidden: HashSet<String>,
+    show_hidden: HashSet<String>,
+    collapsed: HashSet<String>,
     state: &'a DocumentLibraryState,
     filename_matcher: Option<&'a CompiledRegex>,
     content_matches: Option<&'a BTreeSet<PathBuf>>,

@@ -811,3 +811,80 @@ fn folder_collapse_toggle_ancestor_hiding_visible_order_and_cleanup() {
     assert!(remove_library_folder(&mut settings, &root));
     assert!(settings.collapsed_folders.is_empty());
 }
+
+#[test]
+fn reconcile_library_roots_quick_rescans_only_changed_roots() {
+    let tmp = TempDirGuard::new("doc_lib_quick_reconcile");
+    let root_a = tmp.0.join("RootA");
+    let root_b = tmp.0.join("RootB");
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    let doc_a = root_a.join("a.txt");
+    let doc_b = root_b.join("b.txt");
+    std::fs::write(&doc_a, "alpha").unwrap();
+    std::fs::write(&doc_b, "beta").unwrap();
+
+    let sandbox = PathSandbox::confined(vec![tmp.0.clone()], vec![]);
+    let roots = vec![root_a.clone(), root_b.clone()];
+    let initial = scan_library_folders(&roots, &sandbox);
+    let progress = super::LibraryScanProgress::default();
+
+    // Unchanged roots keep snapshots without marking changed.
+    let (same, changed) =
+        super::reconcile_library_roots_quick(&initial, &roots, &[], &sandbox, &progress);
+    assert!(!changed);
+    assert_eq!(same.len(), 2);
+    assert_eq!(same[0].direct_documents, vec![doc_a.clone()]);
+    assert_eq!(same[1].direct_documents, vec![doc_b.clone()]);
+
+    // Adding a file to RootB rescans only RootB.
+    let doc_b2 = root_b.join("b2.txt");
+    std::fs::write(&doc_b2, "beta two").unwrap();
+    let (updated, changed) =
+        super::reconcile_library_roots_quick(&same, &roots, &[], &sandbox, &progress);
+    assert!(changed);
+    assert_eq!(updated[0].direct_documents, vec![doc_a]);
+    assert_eq!(updated[1].direct_documents, vec![doc_b, doc_b2]);
+}
+
+#[test]
+fn collapsed_root_skips_subsections_and_hidden_keys_match_settings() {
+    let tmp = TempDirGuard::new("doc_lib_hidden_keys");
+    let root = tmp.0.join("Root");
+    let sub = root.join("Sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let doc_root = root.join("visible.txt");
+    let doc_sub = sub.join("hidden.txt");
+    std::fs::write(&doc_root, "v").unwrap();
+    std::fs::write(&doc_sub, "h").unwrap();
+
+    let sandbox = PathSandbox::confined(vec![root.clone()], vec![]);
+    let scanned = scan_library_folders(std::slice::from_ref(&root), &sandbox);
+    let mut settings = DocumentLibrarySettings::default();
+    super::hide_documents(&mut settings, std::slice::from_ref(&doc_sub));
+    let state = DocumentLibraryState::default();
+
+    // Unfiltered with hidden off: hidden key populated, hidden doc excluded from visible order.
+    let model = build_document_library_model(&scanned, &settings, &state, None);
+    assert!(
+        model
+            .hidden_keys
+            .contains(&super::normalize_library_key(&doc_sub))
+    );
+    assert_eq!(model.visible_paths_order, vec![doc_root.clone()]);
+
+    // Show hidden on subfolder includes the hidden doc.
+    assert!(super::toggle_folder_show_hidden(&mut settings, &sub));
+    let model_shown = build_document_library_model(&scanned, &settings, &state, None);
+    assert_eq!(
+        model_shown.visible_paths_order,
+        vec![doc_root, doc_sub.clone()]
+    );
+
+    // Collapsing root skips subsection projection when unfiltered.
+    assert!(super::toggle_folder_collapsed(&mut settings, &root));
+    let model_col = build_document_library_model(&scanned, &settings, &state, None);
+    assert!(model_col.sections[0].collapsed);
+    assert!(model_col.sections[0].subsections.is_empty());
+    assert!(model_col.visible_paths_order.is_empty());
+}

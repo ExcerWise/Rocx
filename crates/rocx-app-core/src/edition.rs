@@ -46,6 +46,69 @@ pub struct EditionThumbnailSource {
         Box<dyn FnOnce(usize, std::sync::Weak<()>) -> Result<EditionThumbnails, String> + Send>,
 }
 
+/// Localized labels for the optional Document Library action bar and edition-supplied commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditionLibraryBarLabels {
+    pub tools_menu: &'static str,
+    pub rebuild_index: &'static str,
+    pub review_duplicates: &'static str,
+    pub reserve_number: &'static str,
+    pub edit_metadata: &'static str,
+    pub rename_selected: &'static str,
+    pub hide_selected: &'static str,
+}
+
+/// Shared progress and cancellation handles for a background Document Library task.
+#[derive(Clone, Debug, Default)]
+pub struct EditionLibraryProgress {
+    pub processed: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub total: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Group of documents with identical content hashes reported by duplicate review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionDuplicateGroup {
+    pub sha256: String,
+    pub paths: Vec<PathBuf>,
+}
+
+/// Pair of near-duplicate documents scored by similarity (`0.0..=1.0`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditionNearDuplicate {
+    pub left: PathBuf,
+    pub right: PathBuf,
+    pub similarity: f64,
+}
+
+/// Combined exact and near-duplicate report shown inline inside Document Library.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EditionDuplicateReport {
+    pub exact: Vec<EditionDuplicateGroup>,
+    pub near: Vec<EditionNearDuplicate>,
+}
+
+/// Completion payload returned by a background Document Library task.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditionLibraryTaskResult {
+    IndexRebuilt {
+        indexed: usize,
+        total: usize,
+        message: String,
+    },
+    DuplicatesFound {
+        report: EditionDuplicateReport,
+        message: String,
+    },
+}
+
+/// Background Document Library job with live progress counters and cooperative cancellation.
+pub struct EditionLibraryTask {
+    pub label: String,
+    pub progress: EditionLibraryProgress,
+    pub execute: Box<dyn FnOnce() -> Result<EditionLibraryTaskResult, String> + Send>,
+}
+
 /// A shortcut to an edition action that uses the current library selection.
 pub struct EditionLibraryAction {
     /// Corresponding action in the edition menu.
@@ -433,6 +496,12 @@ pub struct EditionActionOutcome {
     pub updated_docx_bytes: Option<Vec<u8>>,
     /// Optional `.workspace` file path requested to launch in a new SDI window.
     pub spawn_workspace_path: Option<PathBuf>,
+    /// When `true`, closes the action dialog automatically after a successful execution.
+    pub close_on_success: bool,
+    /// Optional text copied directly to the OS clipboard on success.
+    pub copy_to_clipboard: Option<String>,
+    /// Optional document path to open in the editor on success.
+    pub open_document_path: Option<PathBuf>,
 }
 
 /// Generic workspace configuration supplied by [`EditionHooks::resolve_workspace_startup`].
@@ -460,6 +529,8 @@ pub struct EditionResultAction {
     /// Prompt before running this action. The chosen destination is passed as `save_path`.
     /// Cancelling leaves the preview and field values intact.
     pub save_as: Option<PathBuf>,
+    /// When `Some`, copies this text directly to the OS clipboard without invoking the backend.
+    pub copy_text: Option<String>,
     /// Button label (for example `"Jump to"` or `"Apply Heading1"`).
     pub label: String,
     /// Field overrides merged into dialog values when executing this action.
@@ -897,6 +968,61 @@ pub trait EditionHooks: Send + Sync + 'static {
         None
     }
 
+    /// Returns localized action-bar labels when edition-specific Document Library tools are enabled.
+    fn library_bar_labels(&self, _session: &EditorSession) -> Option<EditionLibraryBarLabels> {
+        None
+    }
+
+    /// Returns the action ID for the focused "Edit Metadata…" dialog, when supported.
+    fn library_metadata_action_id(&self, _session: &EditorSession) -> Option<&'static str> {
+        None
+    }
+
+    /// Returns the action ID for the document number reservations dialog, when supported.
+    fn library_numbers_action_id(&self, _session: &EditorSession) -> Option<&'static str> {
+        None
+    }
+
+    /// Starts a cancellable background full-text index rebuild for `paths`.
+    fn start_library_index_rebuild(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+        _paths: Vec<PathBuf>,
+    ) -> Option<EditionLibraryTask> {
+        None
+    }
+
+    /// Starts a cancellable background duplicate review across `paths`.
+    fn start_library_duplicate_scan(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+        _paths: Vec<PathBuf>,
+    ) -> Option<EditionLibraryTask> {
+        None
+    }
+
+    /// Reconciles edition catalog, index, reservation, and reference records after files are renamed.
+    fn on_library_files_renamed(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+        _renamed: &[(PathBuf, PathBuf)],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Returns incoming reference paths warning about renaming each target path in `paths`.
+    fn library_rename_broken_references(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+        _paths: &[PathBuf],
+    ) -> BTreeMap<PathBuf, Vec<PathBuf>> {
+        BTreeMap::new()
+    }
+
     /// Returns true when this edition provides per-document library Status and Tags metadata
     /// for sorting.
     fn supports_library_status_tags_sort(&self, _session: &EditorSession) -> bool {
@@ -953,6 +1079,16 @@ pub trait EditionHooks: Send + Sync + 'static {
             highlights: Vec::new(),
             open_host_target: None,
         })
+    }
+
+    /// Executes a Document Library contextual UI action with the currently selected library paths.
+    fn execute_library_ui_action_result(
+        &self,
+        action_id: &str,
+        ctx: EditionActionContext<'_>,
+        _selected: &[PathBuf],
+    ) -> Result<EditionActionResult, String> {
+        self.execute_ui_action_result(action_id, ctx)
     }
 
     /// Optional localized search fields for catalog metadata.
@@ -1108,6 +1244,29 @@ mod library_meta_tests {
 
         assert!(!hooks.supports_library_status_tags_sort(&session));
         assert!(!hooks.action_uses_modeless_window(&session, "any.action"));
+        assert!(hooks.library_bar_labels(&session).is_none());
+        assert!(hooks.library_metadata_action_id(&session).is_none());
+        assert!(hooks.library_numbers_action_id(&session).is_none());
+        assert!(
+            hooks
+                .start_library_index_rebuild(&session, &profile, Vec::new())
+                .is_none()
+        );
+        assert!(
+            hooks
+                .start_library_duplicate_scan(&session, &profile, Vec::new())
+                .is_none()
+        );
+        assert!(
+            hooks
+                .library_rename_broken_references(&session, &profile, &paths)
+                .is_empty()
+        );
+        assert!(
+            hooks
+                .on_library_files_renamed(&session, &profile, &[])
+                .is_ok()
+        );
         assert!(
             hooks
                 .scheduled_background_task(&session, &profile)

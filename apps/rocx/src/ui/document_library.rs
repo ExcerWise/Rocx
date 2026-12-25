@@ -28,7 +28,7 @@ use rocx_i18n::{Catalog, catalog};
 
 use crate::document_library::{
     DocumentLibraryCard, DocumentLibraryModel, DocumentLibrarySearchScope, DocumentLibraryState,
-    context_menu_visibility_actions, is_document_hidden, library_path_eq,
+    context_menu_visibility_actions, library_path_eq,
 };
 use crate::feature_groups::FeatureGroup;
 use crate::profile::{DocumentLibrarySortDirection, DocumentLibrarySortField, DocumentPreviewSize};

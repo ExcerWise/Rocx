@@ -155,6 +155,17 @@ impl AppWorkspaceView {
             cx.notify();
             return;
         };
+        let keep_library_open = self.state.chrome.document_library.visible
+            && (self
+                .state
+                .edition_hooks
+                .library_metadata_action_id(&self.state.session)
+                == Some(action_id)
+                || self
+                    .state
+                    .edition_hooks
+                    .library_numbers_action_id(&self.state.session)
+                    == Some(action_id));
         if !self.state.chrome.document_library.visible
             && self
                 .state
@@ -163,7 +174,7 @@ impl AppWorkspaceView {
                 .is_some_and(|action| action.id == action_id)
         {
             self.open_document_library(window, cx);
-        } else {
+        } else if !keep_library_open {
             self.close_backstage(window, cx);
         }
         let is_modeless = self
@@ -355,6 +366,14 @@ impl AppWorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(text) = action.copy_text.as_deref() {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_owned()));
+            self.state.chrome.last_status_banner = Some(
+                catalog(self.state.session.locale()).translate("documentLibrary.copiedNumber"),
+            );
+            cx.notify();
+            return;
+        }
         if !action.fill_form
             && action.save_as.is_none()
             && self.start_background_action(slot, Some(action), cx)
@@ -390,6 +409,28 @@ impl AppWorkspaceView {
         );
         *self.dialog_host.edition_action_state_mut(slot) = dialog_state;
         if let Ok(result) = res {
+            if let Some(text) = result.outcome.copy_to_clipboard.as_deref() {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_owned()));
+            }
+            if let Some(open_path) = result.outcome.open_document_path.clone() {
+                crate::ui::dialogs::edition_action_dialog::close_edition_action_slot(
+                    self, slot, window, cx,
+                );
+                self.open_document_path(open_path, window, cx);
+                return;
+            }
+            if self.state.chrome.document_library.visible {
+                self.refresh_library_edition_metadata();
+                self.library_model = None;
+                self.trigger_library_folder_quick_check(cx);
+            }
+            if result.outcome.close_on_success {
+                crate::ui::dialogs::edition_action_dialog::close_edition_action_slot(
+                    self, slot, window, cx,
+                );
+                cx.notify();
+                return;
+            }
             self.state.sync_chrome_from_session();
             self.set_inspector_highlights(result.highlights);
             let on_other_window = self
@@ -565,6 +606,23 @@ impl AppWorkspaceView {
                 .prune_selection_to_visible(&model.visible_paths_order);
         }
         if let Ok(outcome) = res {
+            if let Some(text) = outcome.copy_to_clipboard.as_deref() {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_owned()));
+            }
+            if let Some(open_path) = outcome.open_document_path.clone() {
+                crate::ui::dialogs::edition_action_dialog::close_edition_action_slot(
+                    self, slot, window, cx,
+                );
+                self.open_document_path(open_path, window, cx);
+                return;
+            }
+            if outcome.close_on_success {
+                crate::ui::dialogs::edition_action_dialog::close_edition_action_slot(
+                    self, slot, window, cx,
+                );
+                cx.notify();
+                return;
+            }
             if let Some(ws_path) = outcome.spawn_workspace_path.as_ref() {
                 self.spawn_workspace_window(ws_path.clone());
             }
@@ -715,19 +773,36 @@ impl AppWorkspaceView {
         self.state.chrome.document_library.selected_paths.clear();
         self.state.chrome.document_library.anchor_path = None;
         if !self.state.chrome.document_library.scanning {
-            self.trigger_library_folder_scan(cx);
+            let folders = &self.state.settings.document_library.folders;
+            let roots_match = !self.library_scanned_roots.is_empty()
+                && self.library_scanned_roots.len() == folders.len()
+                && self
+                    .library_scanned_roots
+                    .iter()
+                    .zip(folders.iter())
+                    .all(|(scanned, configured)| {
+                        crate::document_library::library_path_eq(&scanned.root_path, configured)
+                            && !scanned.unavailable
+                    });
+            if roots_match {
+                self.trigger_library_folder_quick_check(cx);
+            } else {
+                self.trigger_library_folder_scan(cx);
+            }
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
     pub(super) fn close_document_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_library_settings_persist();
         self.library_preview_cache.drain_gpu_drops(window);
         let return_to_start = self.state.chrome.document_library.return_to_start_screen;
         self.state.chrome.document_library.visible = false;
         self.state.chrome.document_library.return_to_start_screen = false;
         self.state.chrome.document_library.selected_paths.clear();
         self.state.chrome.document_library.anchor_path = None;
+        self.state.chrome.document_library.duplicate_report = None;
         if return_to_start {
             self.state.chrome.start_screen.visible = true;
             window.focus(&self.focus_handle, cx);
@@ -791,6 +866,142 @@ impl AppWorkspaceView {
             self.update_library_search_filter(cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn schedule_library_settings_persist(&mut self, cx: &mut Context<Self>) {
+        self.library_settings_dirty = true;
+        self.library_settings_persist_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            cx.update(|app| {
+                let _ = weak.update(app, |view, _| {
+                    view.flush_library_settings_persist();
+                });
+            });
+        }));
+    }
+
+    pub(super) fn flush_library_settings_persist(&mut self) {
+        self.library_settings_persist_task = None;
+        if self.library_settings_dirty {
+            self.library_settings_dirty = false;
+            let _ = self.state.sync_and_persist_settings();
+        }
+    }
+
+    pub(super) fn scanned_file_preview_key(&self, path: &Path) -> Option<TemplatePreviewKey> {
+        for root in &self.library_scanned_roots {
+            if let Some(meta) = root.document_meta.get(path)
+                && let (Some(modified_secs), Some(byte_len)) = (meta.modified_secs, meta.byte_len)
+            {
+                let mtime_secs = u64::try_from(modified_secs.max(0)).unwrap_or(0);
+                return Some(TemplatePreviewKey::new(
+                    path.to_path_buf(),
+                    mtime_secs,
+                    byte_len,
+                ));
+            }
+        }
+        None
+    }
+
+    fn prune_changed_library_previews(&mut self) {
+        let mut live: std::collections::HashMap<&Path, (u64, u64)> =
+            std::collections::HashMap::new();
+        for root in &self.library_scanned_roots {
+            for (path, meta) in &root.document_meta {
+                if let (Some(modified_secs), Some(byte_len)) = (meta.modified_secs, meta.byte_len) {
+                    let mtime_secs = u64::try_from(modified_secs.max(0)).unwrap_or(0);
+                    live.insert(path.as_path(), (mtime_secs, byte_len));
+                }
+            }
+        }
+        self.library_preview_keys.retain(|path, (_, key)| {
+            let Some(&(mtime_secs, byte_len)) = live.get(path.as_path()) else {
+                return false;
+            };
+            match key {
+                Some(cached) => cached.mtime_secs == mtime_secs && cached.byte_len == byte_len,
+                None => true,
+            }
+        });
+    }
+
+    pub(super) fn trigger_library_folder_quick_check(&mut self, cx: &mut Context<Self>) {
+        use std::sync::atomic::Ordering;
+        self.library_scan_progress
+            .cancelled
+            .store(true, Ordering::Relaxed);
+        self.library_scan_generation = self.library_scan_generation.wrapping_add(1);
+        let generation = self.library_scan_generation;
+        let folders = self.state.settings.document_library.folders.clone();
+        let excluded = self
+            .state
+            .settings
+            .document_library
+            .excluded_subfolders
+            .clone();
+        let previous = self.library_scanned_roots.clone();
+        let progress = Arc::new(LibraryScanProgress::default());
+        self.library_scan_progress = progress.clone();
+        let sandbox = self.state.session.sandbox().clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let (updated, any_changed, missing, search_paths) = cx
+                .background_executor()
+                .spawn(async move {
+                    let (mut updated, mut any_changed) =
+                        reconcile_library_roots_quick(&previous, &folders, &excluded, &sandbox, &progress);
+                    if progress.cancelled.load(Ordering::Relaxed) {
+                        return (Vec::new(), false, Vec::new(), None);
+                    }
+                    let mut missing = Vec::new();
+                    updated.retain(|root| {
+                        if root.unavailable && confirmed_missing(&root.root_path, &sandbox) {
+                            missing.push(root.root_path.clone());
+                            any_changed = true;
+                            return false;
+                        }
+                        true
+                    });
+                    let search_paths = any_changed
+                        .then(|| (updated.len() > 1).then(|| Arc::new(collect_all_scanned_paths(&updated))))
+                        .flatten();
+                    (updated, any_changed, missing, search_paths)
+                })
+                .await;
+            cx.update(|app| {
+                let _ = weak.update(app, |view, cx| {
+                    if view.library_scan_generation != generation {
+                        return;
+                    }
+                    if !missing.is_empty() {
+                        for path in missing {
+                            remove_library_folder(&mut view.state.settings.document_library, &path);
+                        }
+                        view.schedule_library_settings_persist(cx);
+                    }
+                    if any_changed {
+                        view.library_scanned_roots = updated;
+                        view.library_search_paths = search_paths;
+                        view.prune_changed_library_previews();
+                        view.refresh_library_edition_metadata();
+                        view.library_model = None;
+                        view.update_library_search_filter(cx);
+                        if !view.state.chrome.document_library.selected_paths.is_empty() {
+                            let model = view.build_projected_library_model();
+                            view.state
+                                .chrome
+                                .document_library
+                                .prune_selection_to_visible(&model.visible_paths_order);
+                        }
+                        cx.notify();
+                    }
+                });
+            });
+        })
+        .detach();
     }
 
     pub(super) fn trigger_library_folder_scan(&mut self, cx: &mut Context<Self>) {
@@ -894,6 +1105,7 @@ impl AppWorkspaceView {
                     view.state.chrome.document_library.scanning = false;
                     view.library_scanned_roots = scanned;
                     view.library_search_paths = search_paths;
+                    view.prune_changed_library_previews();
                     view.refresh_library_edition_metadata();
                     view.library_model = None;
                     view.update_library_search_filter(cx);
@@ -1094,7 +1306,6 @@ impl AppWorkspaceView {
         if self.state.settings.document_library.sort_field != field {
             self.state.settings.document_library.sort_field = field;
             self.library_model = None;
-            let _ = self.state.sync_and_persist_settings();
             if !self.state.chrome.document_library.selected_paths.is_empty() {
                 let model = self.build_projected_library_model();
                 self.state
@@ -1102,6 +1313,7 @@ impl AppWorkspaceView {
                     .document_library
                     .prune_selection_to_visible(&model.visible_paths_order);
             }
+            self.schedule_library_settings_persist(cx);
             cx.notify();
         }
     }
@@ -1110,7 +1322,7 @@ impl AppWorkspaceView {
         self.state.settings.document_library.sort_direction =
             self.state.settings.document_library.sort_direction.toggle();
         self.library_model = None;
-        let _ = self.state.sync_and_persist_settings();
+        self.schedule_library_settings_persist(cx);
         cx.notify();
     }
 
@@ -1142,15 +1354,23 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) -> Option<TemplatePreviewEntry> {
         let generation = self.library_scan_generation;
+        let scanned_key = self.scanned_file_preview_key(path);
         let mut previous = None;
         if let Some((checked, key)) = self.library_preview_keys.get(path) {
             let entry = key
                 .as_ref()
                 .and_then(|k| self.library_preview_cache.get_and_touch(k));
-            if *checked == generation && (entry.is_some() || key.is_none()) {
+            let metadata_matches = match (&scanned_key, key) {
+                (Some(expected), Some(cached)) => {
+                    expected.mtime_secs == cached.mtime_secs && expected.byte_len == cached.byte_len
+                }
+                (None, _) => *checked == generation,
+                (Some(_), None) => *checked == generation,
+            };
+            if metadata_matches && (entry.is_some() || key.is_none()) {
                 return entry.or(Some(TemplatePreviewEntry::Failed));
             }
-            // Keep the last good image on screen while the next scan checks its version.
+            // Keep the last good image on screen while checking or re-rendering a changed file.
             previous = entry;
         }
         if self.library_preview_in_flight.len() >= 4
@@ -1168,7 +1388,10 @@ impl AppWorkspaceView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let key = probe_template_preview_key(&bg_path, &sandbox)?;
+                    let key = match scanned_key {
+                        Some(k) => k,
+                        None => probe_template_preview_key(&bg_path, &sandbox)?,
+                    };
                     let (fresh_key, rgba) = load_or_render_recent_thumbnail(
                         &bg_path, &key, &cache_dir, &sandbox, &fonts,
                     )?;
@@ -1178,22 +1401,20 @@ impl AppWorkspaceView {
             cx.update(|app| {
                 let _ = weak.update(app, |view, cx| {
                     view.library_preview_in_flight.remove(&path);
-                    if generation == view.library_scan_generation {
-                        let key = result
-                            .ok()
-                            .map(|(key, img)| {
-                                view.library_preview_cache
-                                    .insert(key.clone(), TemplatePreviewEntry::Ready(img));
-                                key
-                            })
-                            .or_else(|| {
-                                let (_, key) = view.library_preview_keys.get(&path)?;
-                                key.as_ref()
-                                    .filter(|k| view.library_preview_cache.contains(k))
-                                    .cloned()
-                            });
-                        view.library_preview_keys.insert(path, (generation, key));
-                    }
+                    let key = result
+                        .ok()
+                        .map(|(key, img)| {
+                            view.library_preview_cache
+                                .insert(key.clone(), TemplatePreviewEntry::Ready(img));
+                            key
+                        })
+                        .or_else(|| {
+                            let (_, key) = view.library_preview_keys.get(&path)?;
+                            key.as_ref()
+                                .filter(|k| view.library_preview_cache.contains(k))
+                                .cloned()
+                        });
+                    view.library_preview_keys.insert(path, (generation, key));
                     cx.notify();
                 });
             });
@@ -1291,13 +1512,15 @@ impl AppWorkspaceView {
 
     pub(super) fn toggle_library_show_hidden(&mut self, folder: &Path, cx: &mut Context<Self>) {
         let _ = toggle_folder_show_hidden(&mut self.state.settings.document_library, folder);
-        let _ = self.state.sync_and_persist_settings();
         self.library_model = None;
-        let model = self.build_projected_library_model();
-        self.state
-            .chrome
-            .document_library
-            .prune_selection_to_visible(&model.visible_paths_order);
+        if !self.state.chrome.document_library.selected_paths.is_empty() {
+            let model = self.build_projected_library_model();
+            self.state
+                .chrome
+                .document_library
+                .prune_selection_to_visible(&model.visible_paths_order);
+        }
+        self.schedule_library_settings_persist(cx);
         cx.notify();
     }
 
@@ -1307,14 +1530,393 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let _ = toggle_folder_collapsed(&mut self.state.settings.document_library, folder);
-        let _ = self.state.sync_and_persist_settings();
         self.library_model = None;
-        let model = self.build_projected_library_model();
+        if !self.state.chrome.document_library.selected_paths.is_empty() {
+            let model = self.build_projected_library_model();
+            self.state
+                .chrome
+                .document_library
+                .prune_selection_to_visible(&model.visible_paths_order);
+        }
+        self.schedule_library_settings_persist(cx);
+        cx.notify();
+    }
+
+    pub(super) fn start_library_index_rebuild(&mut self, cx: &mut Context<Self>) {
+        let paths = self
+            .library_search_paths
+            .as_ref()
+            .map(|p| (**p).clone())
+            .unwrap_or_else(|| collect_all_scanned_paths(&self.library_scanned_roots));
+        let Some(task) = self.state.edition_hooks.start_library_index_rebuild(
+            &self.state.session,
+            &self.state.profile,
+            paths,
+        ) else {
+            return;
+        };
+        self.spawn_edition_library_task(task, cx);
+    }
+
+    pub(super) fn start_library_duplicate_scan(&mut self, cx: &mut Context<Self>) {
+        let paths = self
+            .library_search_paths
+            .as_ref()
+            .map(|p| (**p).clone())
+            .unwrap_or_else(|| collect_all_scanned_paths(&self.library_scanned_roots));
+        let Some(task) = self.state.edition_hooks.start_library_duplicate_scan(
+            &self.state.session,
+            &self.state.profile,
+            paths,
+        ) else {
+            return;
+        };
+        self.spawn_edition_library_task(task, cx);
+    }
+
+    fn spawn_edition_library_task(
+        &mut self,
+        task: rocx_app_core::edition::EditionLibraryTask,
+        cx: &mut Context<Self>,
+    ) {
+        use std::sync::atomic::Ordering;
+        if let Some(prev) = self.library_task_progress.take() {
+            prev.cancelled.store(true, Ordering::Relaxed);
+        }
+        self.library_task_generation = self.library_task_generation.wrapping_add(1);
+        let generation = self.library_task_generation;
+        let progress = task.progress.clone();
+        self.library_task_progress = Some(progress.clone());
+        let initial_total = progress.total.load(Ordering::Relaxed);
         self.state
             .chrome
             .document_library
-            .prune_selection_to_visible(&model.visible_paths_order);
+            .begin_library_task(task.label, initial_total);
         cx.notify();
+
+        let poll_progress = progress.clone();
+        let poll_weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let keep_polling = cx.update(|app| {
+                    poll_weak
+                        .update(app, |view, cx| {
+                            if view.library_task_generation != generation
+                                || view.library_task_progress.is_none()
+                            {
+                                return false;
+                            }
+                            let done = poll_progress.processed.load(Ordering::Relaxed);
+                            let total = poll_progress.total.load(Ordering::Relaxed);
+                            view.state
+                                .chrome
+                                .document_library
+                                .update_library_task_progress(done, total);
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false)
+                });
+                if !keep_polling {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let run_weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let outcome = cx.background_executor().spawn(async move { (task.execute)() }).await;
+            cx.update(|app| {
+                let _ = run_weak.update(app, |view, cx| {
+                    if view.library_task_generation != generation {
+                        return;
+                    }
+                    view.library_task_progress = None;
+                    view.state
+                        .chrome
+                        .document_library
+                        .reset_library_task_progress();
+                    match outcome {
+                        Ok(rocx_app_core::edition::EditionLibraryTaskResult::IndexRebuilt {
+                            message,
+                            ..
+                        }) => {
+                            view.state.chrome.last_status_banner = Some(message);
+                        }
+                        Ok(
+                            rocx_app_core::edition::EditionLibraryTaskResult::DuplicatesFound {
+                                report,
+                                message,
+                            },
+                        ) => {
+                            view.state.chrome.last_status_banner = Some(message);
+                            view.state.chrome.document_library.duplicate_report = Some(report);
+                        }
+                        Err(err) => {
+                            if !progress.cancelled.load(Ordering::Relaxed) {
+                                view.state.chrome.last_status_banner = Some(err);
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn cancel_library_task(&mut self, cx: &mut Context<Self>) {
+        use std::sync::atomic::Ordering;
+        if let Some(progress) = self.library_task_progress.take() {
+            progress.cancelled.store(true, Ordering::Relaxed);
+        }
+        self.library_task_generation = self.library_task_generation.wrapping_add(1);
+        self.state
+            .chrome
+            .document_library
+            .reset_library_task_progress();
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_library_duplicates(&mut self, cx: &mut Context<Self>) {
+        self.state.chrome.document_library.duplicate_report = None;
+        cx.notify();
+    }
+
+    pub(super) fn select_library_file_from_duplicates(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.chrome.document_library.duplicate_report = None;
+        self.state.chrome.document_library.select_single(path);
+        cx.notify();
+    }
+
+    pub(super) fn open_library_metadata_dialog(
+        &mut self,
+        action_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .state
+            .edition_hooks
+            .library_bar_labels(&self.state.session)
+            .is_none()
+        {
+            return;
+        }
+        let selected = self.state.chrome.document_library.selected_paths.clone();
+        if selected.is_empty() {
+            return;
+        }
+        let Some(mut descriptor) = self
+            .state
+            .edition_hooks
+            .ui_actions(&self.state.session, &self.state.profile)
+            .into_iter()
+            .find(|a| a.id == action_id)
+        else {
+            return;
+        };
+        let meta_map = self.state.edition_hooks.library_document_metadata(
+            &self.state.session,
+            &self.state.profile,
+            &selected,
+        );
+        self.state
+            .edition_hooks
+            .prepare_ui_action(&self.state.session, &mut descriptor);
+        let dialog = self
+            .dialog_host
+            .edition_action_state_mut(crate::ui::dialogs::EditionActionSlot::Modal);
+        dialog.open(descriptor);
+        if let [only] = selected.as_slice() {
+            if let Some(name) = only.file_name().and_then(|n| n.to_str())
+                && let Some(action) = dialog.action.as_mut()
+            {
+                action.description = name.to_owned();
+            }
+            if let Some(meta) = meta_map.get(only) {
+                dialog.values.insert("tags".to_owned(), meta.tags.join(", "));
+                dialog.values.insert("owner".to_owned(), meta.owner.clone());
+                dialog.values.insert(
+                    "status".to_owned(),
+                    meta.status.clone().unwrap_or_default(),
+                );
+                dialog.values.insert("due".to_owned(), meta.due.clone());
+            }
+            dialog
+                .values
+                .insert("replace_empty".to_owned(), "true".to_owned());
+        } else {
+            let count_str = selected.len().to_string();
+            let cat = catalog(self.state.session.locale());
+            if let Some(action) = dialog.action.as_mut() {
+                let desc = cat
+                    .format("documentLibrary.editMetadataMultiHint", &[("count", &count_str)])
+                    .unwrap_or_else(|_| {
+                        format!("Leave blank to keep existing values across {count_str} files.")
+                    });
+                action.description = desc;
+            }
+            dialog
+                .values
+                .insert("replace_empty".to_owned(), "false".to_owned());
+        }
+        self.open_dialog_for_kind(ActiveDialog::EditionAction, window, cx);
+    }
+
+    pub(super) fn open_library_batch_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .state
+            .edition_hooks
+            .library_bar_labels(&self.state.session)
+            .is_none()
+        {
+            return;
+        }
+        let selected = self.state.chrome.document_library.selected_paths.clone();
+        if selected.is_empty() {
+            return;
+        }
+        let broken_refs = self.state.edition_hooks.library_rename_broken_references(
+            &self.state.session,
+            &self.state.profile,
+            &selected,
+        );
+        let mut entries = Vec::with_capacity(selected.len());
+        for path in selected {
+            let original_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let modified_secs = self
+                .library_scanned_roots
+                .iter()
+                .find_map(|root| root.document_meta.get(&path).and_then(|m| m.modified_secs));
+            entries.push(crate::document_library::batch_rename::BatchRenameEntry {
+                path,
+                original_name,
+                modified_secs,
+                included: true,
+            });
+        }
+        self.dialog_host.library_rename =
+            crate::ui::dialogs::library_rename_dialog::LibraryRenameDialogState::open(
+                entries,
+                broken_refs,
+            );
+        self.open_dialog_for_kind(ActiveDialog::LibraryBatchRename, window, cx);
+    }
+
+    pub(super) fn apply_library_batch_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preview = self.dialog_host.library_rename.preview.clone();
+        match crate::document_library::batch_rename::execute_batch_rename(
+            &preview,
+            self.state.session.sandbox(),
+        ) {
+            Ok(renamed) => {
+                let path_map: std::collections::HashMap<&Path, &Path> = renamed
+                    .iter()
+                    .map(|(o, n)| (o.as_path(), n.as_path()))
+                    .collect();
+                let mut hidden_changed = false;
+                for hidden in &mut self.state.settings.document_library.hidden_documents {
+                    if let Some(next) = path_map.get(hidden.as_path()) {
+                        *hidden = (*next).to_path_buf();
+                        hidden_changed = true;
+                    }
+                }
+                if hidden_changed {
+                    self.schedule_library_settings_persist(cx);
+                }
+                for (old, new) in &renamed {
+                    if let Some((key_gen, mut key)) = self.library_preview_keys.remove(old) {
+                        if let Some(ref old_k) = key {
+                            let mut new_k = old_k.clone();
+                            new_k.path = new.clone();
+                            self.library_preview_cache.rename_key(old_k, new_k.clone());
+                            key = Some(new_k);
+                        }
+                        self.library_preview_keys
+                            .insert(new.clone(), (key_gen, key));
+                    }
+                }
+                let sort_asc = |paths: &mut Vec<PathBuf>| {
+                    paths.sort_by_cached_key(|p| {
+                        (
+                            p.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_lowercase(),
+                            p.clone(),
+                        )
+                    });
+                };
+                for root in &mut self.library_scanned_roots {
+                    for p in &mut root.direct_documents {
+                        if let Some(next) = path_map.get(p.as_path()) {
+                            *p = (*next).to_path_buf();
+                        }
+                    }
+                    sort_asc(&mut root.direct_documents);
+                    for sub in &mut root.subfolders {
+                        for p in &mut sub.documents {
+                            if let Some(next) = path_map.get(p.as_path()) {
+                                *p = (*next).to_path_buf();
+                            }
+                        }
+                        sort_asc(&mut sub.documents);
+                    }
+                    let old_meta = std::mem::take(&mut root.document_meta);
+                    for (p, meta) in old_meta {
+                        let key = path_map
+                            .get(p.as_path())
+                            .map_or(p, |next| (*next).to_path_buf());
+                        root.document_meta.insert(key, meta);
+                    }
+                }
+                for sel in &mut self.state.chrome.document_library.selected_paths {
+                    if let Some(next) = path_map.get(sel.as_path()) {
+                        *sel = (*next).to_path_buf();
+                    }
+                }
+                let reconcile_err = self
+                    .state
+                    .edition_hooks
+                    .on_library_files_renamed(&self.state.session, &self.state.profile, &renamed)
+                    .err();
+                self.library_search_paths = None;
+                self.library_model = None;
+                self.refresh_library_edition_metadata();
+                self.state.chrome.last_status_banner = Some(reconcile_err.unwrap_or_else(|| {
+                    let count_str = renamed.len().to_string();
+                    catalog(self.state.session.locale())
+                        .format("documentLibrary.renameDone", &[("count", &count_str)])
+                        .unwrap_or_else(|_| format!("Renamed {count_str} file(s)"))
+                }));
+                crate::ui::dialogs::close_active_modal(self, window, cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.dialog_host.library_rename.error = Some(err);
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn toggle_recent_section_collapsed(&mut self, cx: &mut Context<Self>) {

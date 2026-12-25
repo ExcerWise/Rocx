@@ -298,7 +298,7 @@ pub(super) fn is_readable_non_symlink_dir(dir: &Path, sandbox: &PathSandbox) -> 
 }
 
 pub(super) fn sort_paths_by_filename(paths: &mut [PathBuf]) {
-    paths.sort_by_cached_key(|path| lowercase_filename(path));
+    paths.sort_by_cached_key(|path| (lowercase_filename(path), path.clone()));
 }
 
 pub(super) fn lowercase_filename(path: &Path) -> String {
@@ -580,6 +580,216 @@ pub fn scan_library_folders(roots: &[PathBuf], sandbox: &PathSandbox) -> Vec<Sca
     scan_library_with_progress(roots, sandbox, &LibraryScanProgress::default())
 }
 
+/// Checks each folder's file count, immediate subdirectories, and file `(mtime, len)` metadata.
+/// Returns `(updated_roots, any_changed)` while preserving unchanged roots and folder lists verbatim.
+pub fn reconcile_library_roots_quick(
+    previous: &[ScannedLibraryRoot],
+    roots: &[PathBuf],
+    excluded: &[(PathBuf, PathBuf)],
+    sandbox: &PathSandbox,
+    progress: &LibraryScanProgress,
+) -> (Vec<ScannedLibraryRoot>, bool) {
+    let mut out = Vec::with_capacity(roots.len());
+    let mut any_changed = previous.len() != roots.len();
+    for root in roots {
+        if progress.cancelled.load(Ordering::Relaxed) {
+            return (Vec::new(), false);
+        }
+        let Some(prev) = previous
+            .iter()
+            .find(|r| library_path_eq(&r.root_path, root))
+        else {
+            any_changed = true;
+            let mut scanned = scan_library_with_exclusions(
+                std::slice::from_ref(root),
+                excluded,
+                sandbox,
+                progress,
+            );
+            if progress.cancelled.load(Ordering::Relaxed) {
+                return (Vec::new(), false);
+            }
+            if let Some(item) = scanned.pop() {
+                out.push(item);
+            }
+            continue;
+        };
+        if prev.unavailable {
+            any_changed = true;
+            let mut scanned = scan_library_with_exclusions(
+                std::slice::from_ref(root),
+                excluded,
+                sandbox,
+                progress,
+            );
+            if progress.cancelled.load(Ordering::Relaxed) {
+                return (Vec::new(), false);
+            }
+            if let Some(item) = scanned.pop() {
+                out.push(item);
+            }
+            continue;
+        }
+        let (reconciled, changed) = reconcile_single_root(prev, excluded, sandbox, progress);
+        if progress.cancelled.load(Ordering::Relaxed) {
+            return (Vec::new(), false);
+        }
+        if changed {
+            any_changed = true;
+        }
+        out.push(reconciled);
+    }
+    (out, any_changed)
+}
+
+fn reconcile_single_root(
+    prev: &ScannedLibraryRoot,
+    excluded: &[(PathBuf, PathBuf)],
+    sandbox: &PathSandbox,
+    progress: &LibraryScanProgress,
+) -> (ScannedLibraryRoot, bool) {
+    let root = &prev.root_path;
+    let skipped: HashSet<_> = excluded
+        .iter()
+        .filter(|(owner, _)| library_path_eq(owner, root))
+        .map(|(_, relative)| normalize_library_key(&root.join(relative)))
+        .collect();
+    let known_subfolders: HashMap<String, &ScannedSubfolder> = prev
+        .subfolders
+        .iter()
+        .map(|sub| (normalize_library_key(&sub.folder_path), sub))
+        .collect();
+
+    let mut result = ScannedLibraryRoot {
+        root_path: root.clone(),
+        unavailable: false,
+        direct_documents: Vec::new(),
+        subfolders: Vec::new(),
+        document_meta: BTreeMap::new(),
+    };
+    let mut pending = vec![(root.clone(), 0usize)];
+    let mut ancestors: Vec<usize> = Vec::new();
+    let mut changed = false;
+    let mut seen_non_empty_subs = 0usize;
+
+    while let Some((dir, depth)) = pending.pop() {
+        if progress.cancelled.load(Ordering::Relaxed) {
+            return (prev.clone(), false);
+        }
+        if !is_readable_non_symlink_dir(&dir, sandbox) {
+            if depth == 0 {
+                result.unavailable = true;
+                changed = true;
+            }
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            if depth == 0 {
+                result.unavailable = true;
+                changed = true;
+            }
+            continue;
+        };
+        progress.folders.fetch_add(1, Ordering::Relaxed);
+        let dir_key = normalize_library_key(&dir);
+        let known_files: &[PathBuf] = if depth == 0 {
+            prev.direct_documents.as_slice()
+        } else {
+            known_subfolders
+                .get(&dir_key)
+                .map_or(&[], |s| s.documents.as_slice())
+        };
+        let mut children = Vec::new();
+        let mut raw_files: Vec<(PathBuf, ScannedLibraryDocumentMeta)> = Vec::new();
+        let mut dir_changed = false;
+
+        for entry in entries.flatten() {
+            if progress.cancelled.load(Ordering::Relaxed) {
+                return (prev.clone(), false);
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if is_link(&meta) {
+                continue;
+            }
+            let path = entry.path();
+            if meta.is_dir() {
+                if !entry.file_name().to_string_lossy().starts_with('.')
+                    && (skipped.is_empty() || !skipped.contains(&normalize_library_key(&path)))
+                {
+                    children.push(path);
+                }
+            } else if meta.is_file()
+                && is_supported_library_document(&path)
+                && (!sandbox.is_confined() || sandbox.resolve_read_path(&path).is_ok())
+            {
+                let fs_meta = scanned_meta_from_fs(&meta);
+                if prev.document_meta.get(&path) != Some(&fs_meta) {
+                    dir_changed = true;
+                }
+                raw_files.push((path, fs_meta));
+                progress.documents.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if raw_files.len() != known_files.len() {
+            dir_changed = true;
+        }
+        let files = if !dir_changed && !known_files.is_empty() {
+            for (path, fs_meta) in raw_files {
+                result.document_meta.insert(path, fs_meta);
+            }
+            known_files.to_vec()
+        } else if !dir_changed && raw_files.is_empty() {
+            Vec::new()
+        } else {
+            changed = true;
+            let mut paths = Vec::with_capacity(raw_files.len());
+            for (path, fs_meta) in raw_files {
+                result.document_meta.insert(path.clone(), fs_meta);
+                paths.push(path);
+            }
+            sort_paths_by_filename(&mut paths);
+            paths
+        };
+        sort_paths_by_filename(&mut children);
+        pending.extend(children.into_iter().rev().map(|path| (path, depth + 1)));
+        if depth == 0 {
+            result.direct_documents = files;
+            continue;
+        }
+        ancestors.truncate(depth - 1);
+        for &index in &ancestors {
+            result.subfolders[index].total_documents += files.len();
+        }
+        ancestors.push(result.subfolders.len());
+        if !files.is_empty() {
+            seen_non_empty_subs += 1;
+        }
+        result.subfolders.push(ScannedSubfolder {
+            relative_label: dir
+                .strip_prefix(root)
+                .unwrap_or(&dir)
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/"),
+            folder_path: dir,
+            depth,
+            total_documents: files.len(),
+            documents: files,
+        });
+    }
+    result.subfolders.retain(|sub| sub.total_documents > 0);
+    if !changed
+        && (seen_non_empty_subs != prev.subfolders.len()
+            || result.subfolders.len() != prev.subfolders.len())
+    {
+        changed = true;
+    }
+    if changed {
+        (result, true)
+    } else {
+        (prev.clone(), false)
+    }
+}
+
 /// Compiles a case-insensitive literal or regex expression for Document Library filtering.
 pub fn compile_library_matcher(
     query: &str,
@@ -784,14 +994,22 @@ pub(super) fn project_folder_paths(
         (hidden_count, matches)
     };
     if !collapsed && order.len().saturating_sub(start) > 1 {
-        sort_library_paths(
-            &mut order[start..],
-            filter.sort_field,
-            filter.sort_direction,
-            filter.supports_status_tags,
-            file_meta,
-            &filter.state.edition_metadata,
-        );
+        let effective = filter
+            .sort_field
+            .effective_for_edition(filter.supports_status_tags);
+        // Scanned folder lists are already sorted case-insensitively by filename ascending.
+        if !(effective == DocumentLibrarySortField::Filename
+            && filter.sort_direction == DocumentLibrarySortDirection::Ascending)
+        {
+            sort_library_paths(
+                &mut order[start..],
+                filter.sort_field,
+                filter.sort_direction,
+                filter.supports_status_tags,
+                file_meta,
+                &filter.state.edition_metadata,
+            );
+        }
     }
     (hidden_count, start..order.len(), matches)
 }
@@ -918,6 +1136,16 @@ pub fn build_document_library_model_with_sort(
             .iter()
             .map(|p| normalize_library_key(p))
             .collect(),
+        show_hidden: settings
+            .show_hidden_folders
+            .iter()
+            .map(|p| normalize_library_key(p))
+            .collect(),
+        collapsed: settings
+            .collapsed_folders
+            .iter()
+            .map(|p| normalize_library_key(p))
+            .collect(),
         state,
         filename_matcher: compiled_filename.as_ref(),
         content_matches,
@@ -929,8 +1157,9 @@ pub fn build_document_library_model_with_sort(
     let mut sections = Vec::new();
     let mut visible_paths_order = Vec::new();
     for root in scanned {
-        let root_show_hidden = is_folder_showing_hidden(settings, &root.root_path);
-        let root_collapsed = is_folder_collapsed(settings, &root.root_path);
+        let root_key = normalize_library_key(&root.root_path);
+        let root_show_hidden = filter.show_hidden.contains(&root_key);
+        let root_collapsed = filter.collapsed.contains(&root_key);
         let (root_hidden_count, direct_items, direct_matches) = project_folder_paths(
             &root.direct_documents,
             root_show_hidden,
@@ -942,7 +1171,6 @@ pub fn build_document_library_model_with_sort(
 
         let (total_docs, subsections) = project_root_subsections(
             root,
-            settings,
             root_collapsed,
             filtered,
             &filter,
@@ -968,30 +1196,40 @@ pub fn build_document_library_model_with_sort(
     DocumentLibraryModel {
         sections,
         visible_paths_order,
+        hidden_keys: filter.hidden,
     }
 }
 
 pub(super) fn project_root_subsections(
     root: &ScannedLibraryRoot,
-    settings: &DocumentLibrarySettings,
     root_collapsed: bool,
     has_query: bool,
     filter: &ProjectionFilter<'_>,
     visible_paths_order: &mut Vec<PathBuf>,
 ) -> (usize, Vec<DocumentLibrarySubsection>) {
+    if root_collapsed && !has_query {
+        let total_docs = root.direct_documents.len()
+            + root
+                .subfolders
+                .iter()
+                .map(|sub| sub.documents.len())
+                .sum::<usize>();
+        return (total_docs, Vec::new());
+    }
     let mut subsections = Vec::new();
     let mut total_docs = root.direct_documents.len();
     let mut collapsed_depth = None;
 
     for sub in &root.subfolders {
         total_docs += sub.documents.len();
-        let sub_show_hidden = is_folder_showing_hidden(settings, &sub.folder_path);
         // Subtrees are contiguous in the depth-first scan.
         if collapsed_depth.is_some_and(|depth| sub.depth > depth) {
             continue;
         }
         collapsed_depth = None;
-        let sub_collapsed = is_folder_collapsed(settings, &sub.folder_path);
+        let sub_key = normalize_library_key(&sub.folder_path);
+        let sub_show_hidden = filter.show_hidden.contains(&sub_key);
+        let sub_collapsed = filter.collapsed.contains(&sub_key);
         let (sub_hidden_count, sub_items, matches) = project_folder_paths(
             &sub.documents,
             sub_show_hidden,

@@ -53,31 +53,151 @@ pub fn render_document_library(props: &DocumentLibraryProps<'_>, cx: &App) -> An
             props
                 .state
                 .edition_hooks
-                .library_action(&props.state.session),
-            |col, action| {
-                if let Some(chrome) = props
-                    .state
-                    .edition_hooks
-                    .action_chrome(&props.state.session, action.id)
-                {
-                    col.child(div().px_6().child(
-                        crate::ui::dialogs::edition_action_dialog::render_chrome_menu_bar(
-                            Some(action.id),
-                            &chrome,
-                            "",
-                            crate::ui::dialogs::EditionActionSlot::Modal,
-                            props.workspace_weak,
-                            cx,
-                        ),
-                    ))
-                } else {
-                    col
-                }
+                .library_bar_labels(&props.state.session),
+            |col, bar_labels| {
+                col.child(render_library_edition_action_bar(props, bar_labels, cx))
             },
         )
         .child(search_bar)
         .child(body)
         .into_any_element()
+}
+
+fn render_library_edition_action_bar(
+    props: &DocumentLibraryProps<'_>,
+    labels: rocx_app_core::edition::EditionLibraryBarLabels,
+    cx: &App,
+) -> AnyElement {
+    let has_selection = !props.state.chrome.document_library.selected_paths.is_empty();
+    let task_running = props
+        .state
+        .chrome
+        .document_library
+        .library_task_label
+        .is_some();
+    let numbers_id = props
+        .state
+        .edition_hooks
+        .library_numbers_action_id(&props.state.session);
+    let metadata_id = props
+        .state
+        .edition_hooks
+        .library_metadata_action_id(&props.state.session);
+    let w_tools = props.workspace_weak.clone();
+    let w_meta = props.workspace_weak.clone();
+    let w_rename = props.workspace_weak.clone();
+    let on_hide = Rc::clone(&props.callbacks.on_context_hide);
+    let selected_for_hide = props.state.chrome.document_library.selected_paths.clone();
+
+    let tools_trigger = {
+        use gpui_kit::component::menu::DropdownMenu as _;
+        Button::new("doc-lib-edition-tools")
+            .ghost()
+            .small()
+            .child(
+                h_flex()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .child(labels.tools_menu)
+                    .child(lucide_15_icon(IconName::ChevronDown)),
+            )
+            .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                let w_idx = w_tools.clone();
+                let w_dup = w_tools.clone();
+                menu = menu
+                    .item(
+                        PopupMenuItem::new(labels.rebuild_index)
+                            .icon(lucide_15_icon(IconName::RefreshCw))
+                            .disabled(task_running)
+                            .on_click(move |_, _, app| {
+                                let _ = w_idx.update(app, |view, cx| {
+                                    view.start_library_index_rebuild(cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(labels.review_duplicates)
+                            .icon(lucide_15_icon(IconName::Copy))
+                            .disabled(task_running)
+                            .on_click(move |_, _, app| {
+                                let _ = w_dup.update(app, |view, cx| {
+                                    view.start_library_duplicate_scan(cx);
+                                });
+                            }),
+                    );
+                if let Some(num_id) = numbers_id {
+                    let w_num = w_tools.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new(labels.reserve_number)
+                            .icon(lucide_15_icon(IconName::Hash))
+                            .on_click(move |_, window, app| {
+                                let _ = w_num.update(app, |view, cx| {
+                                    view.open_edition_action(num_id, window, cx);
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    };
+
+    let mut bar = h_flex()
+        .flex_row_dir(cx)
+        .items_center()
+        .gap_2()
+        .px_6()
+        .py_1p5()
+        .border_b_1()
+        .border_color(props.tokens.ribbon_border)
+        .child(tools_trigger)
+        .child(
+            div()
+                .w(px(1.0))
+                .h(px(16.0))
+                .bg(props.tokens.ribbon_border),
+        );
+    if let Some(meta_id) = metadata_id {
+        bar = bar.child(
+            Button::new("doc-lib-edition-edit-metadata")
+                .icon(lucide_15_icon(IconName::Pencil))
+                .label(labels.edit_metadata)
+                .small()
+                .ghost()
+                .disabled(!has_selection)
+                .on_click(move |_, window, app| {
+                    let _ = w_meta.update(app, |view, cx| {
+                        view.open_library_metadata_dialog(meta_id, window, cx);
+                    });
+                }),
+        );
+    }
+    bar.child(
+        Button::new("doc-lib-edition-rename")
+            .icon(lucide_15_icon(IconName::Pencil))
+            .label(labels.rename_selected)
+            .small()
+            .ghost()
+            .disabled(!has_selection)
+            .on_click(move |_, window, app| {
+                let _ = w_rename.update(app, |view, cx| {
+                    view.open_library_batch_rename(window, cx);
+                });
+            }),
+    )
+    .child(
+        Button::new("doc-lib-edition-hide")
+            .icon(lucide_15_icon(IconName::EyeOff))
+            .label(labels.hide_selected)
+            .small()
+            .ghost()
+            .disabled(!has_selection)
+            .on_click(move |_, window, app| {
+                on_hide(selected_for_hide.clone(), window, app);
+            }),
+    )
+    .into_any_element()
 }
 
 pub(super) fn render_library_header(
@@ -270,6 +390,8 @@ pub(super) fn render_library_sort_controls(
         .into_any_element()
 }
 
+pub(super) const LIBRARY_SCOPE_DROPDOWN_MIN_WIDTH_PX: f32 = 176.0;
+
 pub(super) fn render_library_search_bar(
     props: &DocumentLibraryProps<'_>,
     cat: &Catalog,
@@ -308,7 +430,16 @@ pub(super) fn render_library_search_bar(
         .unwrap_or_default();
     let scope_labels: Vec<_> = scopes.iter().map(|(_, label)| label.clone()).collect();
     let input = if let Some(picker) = props.due_picker {
-        crate::ui::dialogs::edition_action_dialog::date_control(picker, &scope_labels[scope_index])
+        // DatePicker renders as flex_none().w_full(); wrap in flex_1().min_w_0() so the
+        // leading search icon cannot push it into the adjacent scope dropdown.
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(crate::ui::dialogs::edition_action_dialog::date_control(
+                picker,
+                &scope_labels[scope_index],
+            ))
+            .into_any_element()
     } else if lib_state.search_scope == Scope::Status
         && let Some(opts) = options
     {
@@ -323,26 +454,32 @@ pub(super) fn render_library_search_bar(
             .position(|(value, _)| *value == lib_state.search_input_text());
         let weak = props.workspace_weak.clone();
         let entity = props.search_input.clone();
-        render_dropdown_menu_with_label(
-            "library-status",
-            labels
-                .get(selected.unwrap_or_default())
-                .cloned()
-                .unwrap_or_default(),
-            &labels,
-            selected,
-            false,
-            180.,
-            move |index, win, app| {
-                if let Some(&(value, _)) = opts.statuses.get(index) {
-                    let _ = weak.update(app, |view, cx| {
-                        entity.update(cx, |input, cx| input.set_value(value.to_owned(), win, cx));
-                        view.schedule_library_search(value.to_owned(), cx);
-                    });
-                }
-            },
-            cx,
-        )
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(render_dropdown_menu_with_label(
+                "library-status",
+                labels
+                    .get(selected.unwrap_or_default())
+                    .cloned()
+                    .unwrap_or_default(),
+                &labels,
+                selected,
+                false,
+                180.,
+                move |index, win, app| {
+                    if let Some(&(value, _)) = opts.statuses.get(index) {
+                        let _ = weak.update(app, |view, cx| {
+                            entity.update(cx, |input, cx| {
+                                input.set_value(value.to_owned(), win, cx)
+                            });
+                            view.schedule_library_search(value.to_owned(), cx);
+                        });
+                    }
+                },
+                cx,
+            ))
+            .into_any_element()
     } else {
         Input::new(props.search_input)
             .small()
@@ -368,6 +505,7 @@ pub(super) fn render_library_search_bar(
                         .flex_row_dir(cx)
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
                         .items_center()
                         .gap_1p5()
                         .child(
@@ -386,20 +524,24 @@ pub(super) fn render_library_search_bar(
                             )
                         }),
                 )
-                .child(render_dropdown_menu_with_label(
-                    "library-scope",
-                    scope_labels[scope_index].clone(),
-                    &scope_labels,
-                    Some(scope_index),
-                    false,
-                    140.,
-                    move |index, window, cx| {
-                        if let Some((scope, _)) = scopes.get(index) {
-                            on_scope(*scope, window, cx);
-                        }
-                    },
-                    cx,
-                ))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(render_dropdown_menu_with_label(
+                            "library-scope",
+                            scope_labels[scope_index].clone(),
+                            &scope_labels,
+                            Some(scope_index),
+                            false,
+                            LIBRARY_SCOPE_DROPDOWN_MIN_WIDTH_PX,
+                            move |index, window, cx| {
+                                if let Some((scope, _)) = scopes.get(index) {
+                                    on_scope(*scope, window, cx);
+                                }
+                            },
+                            cx,
+                        )),
+                )
                 .child({
                     let btn = Button::new("doc-lib-regex-toggle")
                         .label(".*")
@@ -418,7 +560,10 @@ pub(super) fn render_library_search_bar(
                 }),
         )
         .when(
-            lib_state.regex_error.is_some() || lib_state.scanning || lib_state.searching_contents,
+            lib_state.regex_error.is_some()
+                || lib_state.scanning
+                || lib_state.searching_contents
+                || lib_state.library_task_label.is_some(),
             |col| {
                 let mut status_row = h_flex().flex_row_dir(cx).items_center().gap_3();
                 if let Some(ref err) = lib_state.regex_error {
@@ -433,7 +578,15 @@ pub(super) fn render_library_search_bar(
                             )),
                     );
                 }
-                if lib_state.scanning {
+                if let Some(ref task_label) = lib_state.library_task_label {
+                    status_row = status_row.child(render_library_task_progress(
+                        task_label,
+                        lib_state,
+                        props.workspace_weak,
+                        cat,
+                        cx,
+                    ));
+                } else if lib_state.scanning {
                     status_row = status_row.child(
                         h_flex()
                             .flex_row_dir(cx)
@@ -584,7 +737,9 @@ pub(super) fn render_library_scroll_body(
         );
     }
 
-    if !has_folders {
+    if let Some(ref report) = library.duplicate_report {
+        inner = inner.child(render_duplicates_panel(report, props, cat, cx));
+    } else if !has_folders {
         inner = inner.child(render_empty_library_cta(props, cat, cx));
     } else if props.layout.model.sections.is_empty() && has_query {
         if props.state.chrome.document_library.searching_contents {
@@ -676,6 +831,319 @@ pub(super) fn render_searching_contents_placeholder(
                     .accessibility_label(label),
             ),
         )
+        .into_any_element()
+}
+
+pub(super) fn render_library_task_progress(
+    task_label: &str,
+    state: &DocumentLibraryState,
+    workspace_weak: &WeakEntity<AppWorkspaceView>,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
+    let indeterminate = state.library_task_total == 0 || state.library_task_processed == 0;
+    let pct = state
+        .library_task_progress_percent()
+        .round()
+        .clamp(0.0, 100.0) as u8;
+    let progress_text = if state.library_task_total > 0 {
+        format!(
+            "{task_label} · {} / {}",
+            state.library_task_processed.min(state.library_task_total),
+            state.library_task_total
+        )
+    } else {
+        task_label.to_owned()
+    };
+    let w_cancel = workspace_weak.clone();
+    h_flex()
+        .flex_row_dir(cx)
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap_2()
+        .child(
+            Spinner::new()
+                .icon(lucide_15_icon(IconName::Loader))
+                .small()
+                .color(cx.theme().primary),
+        )
+        .child(
+            div()
+                .text_xs()
+                .line_height(relative(1.35))
+                .text_color(cx.theme().muted_foreground)
+                .whitespace_nowrap()
+                .child(progress_text.clone()),
+        )
+        .child(
+            div().flex_1().min_w(px(100.0)).max_w(px(260.0)).child(
+                Progress::new("doc-lib-task-progress")
+                    .small()
+                    .color(cx.theme().primary)
+                    .loading(indeterminate)
+                    .value(state.library_task_progress_percent())
+                    .accessibility_label(progress_text),
+            ),
+        )
+        .when(state.library_task_total > 0, |row| {
+            row.child(
+                div()
+                    .text_xs()
+                    .line_height(relative(1.35))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_nowrap()
+                    .child(format!("{pct}%")),
+            )
+        })
+        .child(
+            Button::new("doc-lib-task-cancel")
+                .label(cat.translate("common.cancel"))
+                .xsmall()
+                .outline()
+                .on_click(move |_, _, app| {
+                    let _ = w_cancel.update(app, |view, cx| {
+                        view.cancel_library_task(cx);
+                    });
+                }),
+        )
+        .into_any_element()
+}
+
+fn render_duplicate_file_row(
+    row_id: String,
+    path: &Path,
+    props: &DocumentLibraryProps<'_>,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
+    let file_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let folder = path
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let is_hidden = props
+        .layout
+        .model
+        .hidden_keys
+        .contains(&crate::document_library::normalize_library_key(path));
+    let open_path = path.to_path_buf();
+    let select_path = path.to_path_buf();
+    let hide_path = path.to_path_buf();
+    let on_open = Rc::clone(&props.callbacks.on_context_open);
+    let on_hide = Rc::clone(&props.callbacks.on_context_hide);
+    let w_sel = props.workspace_weak.clone();
+
+    h_flex()
+        .flex_row_dir(cx)
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .rounded_sm()
+        .border_1()
+        .border_color(props.tokens.ribbon_border)
+        .bg(props.tokens.ribbon_group_bg)
+        .when(is_hidden, |r| r.opacity(0.68))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(relative(1.35))
+                        .truncate()
+                        .child(file_name),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(relative(1.35))
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate()
+                        .child(folder),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .flex_shrink_0()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    Button::new(SharedString::from(format!("{row_id}-open")))
+                        .label(cat.translate("documentLibrary.open"))
+                        .xsmall()
+                        .outline()
+                        .on_click(move |_, window, app| {
+                            on_open(vec![open_path.clone()], window, app);
+                        }),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("{row_id}-select")))
+                        .label(cat.translate("documentLibrary.showInLibrary"))
+                        .xsmall()
+                        .outline()
+                        .on_click(move |_, _, app| {
+                            let target = select_path.clone();
+                            let _ = w_sel.update(app, |view, cx| {
+                                view.select_library_file_from_duplicates(target, cx);
+                            });
+                        }),
+                )
+                .when(!is_hidden, |row| {
+                    row.child(
+                        Button::new(SharedString::from(format!("{row_id}-hide")))
+                            .label(cat.translate("documentLibrary.hide"))
+                            .xsmall()
+                            .ghost()
+                            .on_click(move |_, window, app| {
+                                on_hide(vec![hide_path.clone()], window, app);
+                            }),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+pub(super) fn render_duplicates_panel(
+    report: &rocx_app_core::edition::EditionDuplicateReport,
+    props: &DocumentLibraryProps<'_>,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
+    use gpui_kit::component::scroll::ScrollableElement as _;
+    let w_back = props.workspace_weak.clone();
+    let exact_count = report.exact.len().to_string();
+    let near_count = report.near.len().to_string();
+    let summary = cat
+        .format(
+            "documentLibrary.duplicatesSummary",
+            &[("exact", &exact_count), ("near", &near_count)],
+        )
+        .unwrap_or_else(|_| format!("Duplicates: {exact_count} exact, {near_count} near"));
+
+    let mut list = v_flex()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .gap_3()
+        .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
+        .overflow_y_scrollbar();
+
+    if report.exact.is_empty() && report.near.is_empty() {
+        list = list.child(
+            div()
+                .p_4()
+                .rounded_sm()
+                .border_1()
+                .border_color(props.tokens.ribbon_border)
+                .bg(props.tokens.ribbon_group_bg)
+                .text_xs()
+                .line_height(relative(1.35))
+                .text_color(cx.theme().muted_foreground)
+                .child(cat.translate("documentLibrary.duplicatesNone")),
+        );
+    } else {
+        for (gi, group) in report.exact.iter().enumerate() {
+            let count_str = group.paths.len().to_string();
+            let heading = cat
+                .format("documentLibrary.duplicatesExactGroup", &[("count", &count_str)])
+                .unwrap_or_else(|_| format!("Exact duplicates ({count_str} files)"));
+            let mut section = v_flex().gap_1p5().child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .line_height(relative(1.35))
+                    .child(heading),
+            );
+            for (fi, path) in group.paths.iter().enumerate() {
+                section = section.child(render_duplicate_file_row(
+                    format!("dup-exact-{gi}-{fi}"),
+                    path,
+                    props,
+                    cat,
+                    cx,
+                ));
+            }
+            list = list.child(section);
+        }
+        for (ni, pair) in report.near.iter().enumerate() {
+            let pct = format!("{:.0}", pair.similarity * 100.0);
+            let heading = cat
+                .format("documentLibrary.duplicatesNearGroup", &[("percent", &pct)])
+                .unwrap_or_else(|_| format!("Near duplicate ({pct}% match)"));
+            let section = v_flex()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .line_height(relative(1.35))
+                        .child(heading),
+                )
+                .child(render_duplicate_file_row(
+                    format!("dup-near-{ni}-l"),
+                    &pair.left,
+                    props,
+                    cat,
+                    cx,
+                ))
+                .child(render_duplicate_file_row(
+                    format!("dup-near-{ni}-r"),
+                    &pair.right,
+                    props,
+                    cat,
+                    cx,
+                ));
+            list = list.child(section);
+        }
+    }
+
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .gap_3()
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .justify_between()
+                .pb_2()
+                .border_b_1()
+                .border_color(props.tokens.ribbon_border)
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(relative(1.35))
+                        .child(summary),
+                )
+                .child(
+                    Button::new("doc-lib-dup-back")
+                        .icon(lucide_15_icon(IconName::ChevronLeft))
+                        .label(cat.translate("documentLibrary.backToLibrary"))
+                        .small()
+                        .outline()
+                        .on_click(move |_, _, app| {
+                            let _ = w_back.update(app, |view, cx| {
+                                view.dismiss_library_duplicates(cx);
+                            });
+                        }),
+                ),
+        )
+        .child(list)
         .into_any_element()
 }
 

@@ -69,6 +69,7 @@ impl EditionHooks for FakeActionHooks {
             details: vec![format!("flag={flag}")],
             updated_docx_bytes: None,
             spawn_workspace_path: None,
+            ..Default::default()
         })
     }
 }
@@ -411,6 +412,7 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
                     actions: vec![EditionResultAction {
                         fill_form: false,
                         save_as: None,
+                        copy_text: None,
                         label: "Jump to".to_owned(),
                         values: BTreeMap::from([("op".to_owned(), "jump".to_owned())]),
                         primary: false,
@@ -437,6 +439,7 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
                     details: Vec::new(),
                     updated_docx_bytes: None,
                     spawn_workspace_path: None,
+                    ..Default::default()
                 },
                 items,
                 highlights: Vec::new(),

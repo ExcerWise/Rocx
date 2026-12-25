@@ -34,6 +34,7 @@ impl WorkspaceSubmenu {
                     .disabled(self.active.is_none())
                     .on_click(move |_, win, app| {
                         let _ = close.update(app, |view, cx| {
+                            view.flush_library_settings_persist();
                             view.close_backstage(win, cx);
                             match view.state.close_workspace() {
                                 Ok(()) => {

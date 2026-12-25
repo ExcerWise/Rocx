@@ -261,13 +261,13 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if hide_documents(&mut self.state.settings.document_library, &paths) > 0 {
-            let _ = self.state.sync_and_persist_settings();
             self.library_model = None;
             let model = self.build_projected_library_model();
             self.state
                 .chrome
                 .document_library
                 .prune_selection_to_visible(&model.visible_paths_order);
+            self.schedule_library_settings_persist(cx);
             cx.notify();
         }
     }
@@ -278,8 +278,8 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if show_documents(&mut self.state.settings.document_library, &paths) > 0 {
-            let _ = self.state.sync_and_persist_settings();
             self.library_model = None;
+            self.schedule_library_settings_persist(cx);
             cx.notify();
         }
     }

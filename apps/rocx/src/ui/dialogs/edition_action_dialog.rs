@@ -3,6 +3,7 @@
 //! Generic modal dialog state and renderer for edition-supplied [`EditionActionDescriptor`] forms.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::LogicalStyledExt as _;
@@ -476,21 +477,25 @@ impl EditionActionDialogState {
             profile,
             values: &self.values,
         };
-        let res = if let Some(lib) = library
-            && hooks
-                .library_action(ctx.session)
-                .is_some_and(|action| action.id == action_id)
-        {
-            hooks
-                .execute_library_action(ctx, &lib.selected_paths, &mut lib.edition_filter)
-                .map(|outcome| EditionActionResult {
-                    outcome,
-                    items: Vec::new(),
-                    highlights: Vec::new(),
-                    open_host_target: None,
-                })
-        } else {
-            hooks.execute_ui_action_result(&action_id, ctx)
+        let res = match library {
+            Some(lib)
+                if hooks
+                    .library_action(ctx.session)
+                    .is_some_and(|action| action.id == action_id) =>
+            {
+                hooks
+                    .execute_library_action(ctx, &lib.selected_paths, &mut lib.edition_filter)
+                    .map(|outcome| EditionActionResult {
+                        outcome,
+                        items: Vec::new(),
+                        highlights: Vec::new(),
+                        open_host_target: None,
+                    })
+            }
+            Some(lib) if is_contextual_library_action(hooks, ctx.session, &action_id) => {
+                hooks.execute_library_ui_action_result(&action_id, ctx, &lib.selected_paths)
+            }
+            _ => hooks.execute_ui_action_result(&action_id, ctx),
         };
         match res {
             Ok(result) => {
@@ -514,6 +519,18 @@ impl EditionActionDialogState {
         session: &mut rocx_commands::EditorSession,
         profile: &ProfilePaths,
     ) -> Result<EditionActionResult, String> {
+        self.execute_result_action_with_library(item_id, overrides, hooks, session, profile, None)
+    }
+
+    pub(crate) fn execute_result_action_with_library(
+        &mut self,
+        item_id: &str,
+        overrides: &BTreeMap<String, String>,
+        hooks: &dyn EditionHooks,
+        session: &mut rocx_commands::EditorSession,
+        profile: &ProfilePaths,
+        library_selected: Option<&[PathBuf]>,
+    ) -> Result<EditionActionResult, String> {
         let action_id = self
             .action
             .as_ref()
@@ -529,7 +546,14 @@ impl EditionActionDialogState {
             profile,
             values: &merged_values,
         };
-        match hooks.execute_ui_action_result(&action_id, ctx) {
+        let res = if let Some(selected) = library_selected
+            && is_contextual_library_action(hooks, ctx.session, &action_id)
+        {
+            hooks.execute_library_ui_action_result(&action_id, ctx, selected)
+        } else {
+            hooks.execute_ui_action_result(&action_id, ctx)
+        };
+        match res {
             Ok(result) => {
                 self.apply_result_success(&result.outcome, result.items.clone());
                 Ok(result)
@@ -540,6 +564,15 @@ impl EditionActionDialogState {
             }
         }
     }
+}
+
+fn is_contextual_library_action(
+    hooks: &dyn EditionHooks,
+    session: &rocx_commands::EditorSession,
+    action_id: &str,
+) -> bool {
+    hooks.library_metadata_action_id(session) == Some(action_id)
+        || hooks.library_numbers_action_id(session) == Some(action_id)
 }
 
 /// Runs [`EditionActionDialogState::execute`] on `state` and populates its status banner.
@@ -610,12 +643,18 @@ pub(crate) fn execute_edition_result_action_state(
 ) -> Result<EditionActionResult, String> {
     let hooks = std::sync::Arc::clone(&state.edition_hooks);
     let profile = state.profile.clone();
-    let result = dialog.execute_result_action(
+    let library_selected = state
+        .chrome
+        .document_library
+        .visible
+        .then_some(state.chrome.document_library.selected_paths.as_slice());
+    let result = dialog.execute_result_action_with_library(
         item_id,
         overrides,
         hooks.as_ref(),
         &mut state.session,
         &profile,
+        library_selected,
     )?;
     if let Some(action) = dialog.action.as_ref() {
         let history = hooks.ui_action_history(&state.session, &profile, &action.id);
@@ -1350,7 +1389,20 @@ fn render_text_or_date_control(
     is_date: bool,
 ) -> AnyElement {
     if is_date && let Some(picker) = ws.dialog_host.date_pickers.get(field_id) {
-        return date_control(picker, placeholder);
+        let current = ws
+            .dialog_host
+            .edition_action
+            .values
+            .get(field_id)
+            .map(String::as_str)
+            .unwrap_or("")
+            .trim();
+        let display_placeholder = if !current.is_empty() {
+            current
+        } else {
+            placeholder
+        };
+        return date_control(picker, display_placeholder);
     }
     input_control_full_width(&ws.dialog_host, input_key)
 }
@@ -1648,7 +1700,7 @@ fn render_text_with_action_field(
     form_row(label, row.into_any_element(), cx)
 }
 
-fn close_edition_action_slot(
+pub(crate) fn close_edition_action_slot(
     view: &mut AppWorkspaceView,
     slot: EditionActionSlot,
     win: &mut Window,

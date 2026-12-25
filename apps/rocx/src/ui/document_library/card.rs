@@ -115,10 +115,10 @@ pub(super) fn render_virtual_grid(props: &DocumentLibraryProps<'_>) -> AnyElemen
                                     .to_string_lossy()
                                     .into_owned(),
                                 format_badge: format_badge_for_path(path),
-                                is_hidden: is_document_hidden(
-                                    &view.state.settings.document_library,
-                                    path,
-                                ),
+                                is_hidden: layout
+                                    .model
+                                    .hidden_keys
+                                    .contains(&crate::document_library::normalize_library_key(path)),
                                 is_selected: view
                                     .state
                                     .chrome
@@ -385,6 +385,27 @@ pub(super) fn build_library_card_context_menu(
                 .icon(lucide_15_icon(IconName::BookMarked))
                 .disabled(!spec.enable_create_master)
                 .on_click(move |_, window, app| master_cb(master_targets.clone(), window, app)),
+        );
+    }
+
+    if let Some(bar_labels) = ws.state.edition_hooks.library_bar_labels(&ws.state.session)
+        && let Some(meta_id) = ws
+            .state
+            .edition_hooks
+            .library_metadata_action_id(&ws.state.session)
+    {
+        let meta_targets = spec.targets.clone();
+        let w_meta = ws_weak.clone();
+        menu = menu.item(
+            PopupMenuItem::new(bar_labels.edit_metadata)
+                .icon(lucide_15_icon(IconName::Pencil))
+                .on_click(move |_, window, app| {
+                    let targets = meta_targets.clone();
+                    let _ = w_meta.update(app, |view, cx| {
+                        view.state.chrome.document_library.selected_paths = targets;
+                        view.open_library_metadata_dialog(meta_id, window, cx);
+                    });
+                }),
         );
     }
 

@@ -87,6 +87,7 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
         ActiveDialog::FontViewer => "font_viewer",
         ActiveDialog::MailMerge => "mail_merge",
         ActiveDialog::UpdateCheck => "update_check",
+        ActiveDialog::LibraryBatchRename => "library_batch_rename",
     }
 }
 
@@ -162,6 +163,7 @@ pub(super) const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32
             languages_overview_dialog::LANGUAGES_OVERVIEW_DIALOG_HEIGHT_PX
         }
         ActiveDialog::EditionAction => edition_action_dialog::EDITION_ACTION_DIALOG_HEIGHT_PX,
+        ActiveDialog::LibraryBatchRename => library_rename_dialog::LIBRARY_RENAME_DIALOG_HEIGHT_PX,
         ActiveDialog::WordCount => find_replace::WORD_COUNT_DIALOG_HEIGHT_PX,
         ActiveDialog::Language => 540.0,
         ActiveDialog::SplitCell
