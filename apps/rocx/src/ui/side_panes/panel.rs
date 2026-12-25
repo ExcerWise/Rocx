@@ -713,9 +713,12 @@ pub(super) fn render_panel_body(
         }
         ActivePanel::ImageSettings => Some(render_image_settings_pane_body(props.image_pane, cx)),
         ActivePanel::TableSettings => Some(render_table_settings_pane_body(props.table_pane, cx)),
-        ActivePanel::EditionSidePanel => Some(
-            crate::ui::edition_side_pane::render_edition_side_pane_body(props.edition_side_pane, cx),
-        ),
+        ActivePanel::EditionSidePanel => {
+            Some(crate::ui::edition_side_pane::render_edition_side_pane_body(
+                props.edition_side_pane,
+                cx,
+            ))
+        }
     }
 }
 

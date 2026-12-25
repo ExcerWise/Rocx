@@ -219,8 +219,6 @@ pub(super) use self::font_basic_tab::{build_font_dialog, font_body};
 mod font_toggle_row;
 pub(super) use self::font_toggle_row::border_style_options;
 use self::font_toggle_row::render_border_style_pills;
-#[cfg(test)]
-pub(crate) use self::font_toggle_row::{line_stroke_geometry, underline_stroke_pattern};
 pub(in crate::ui) use self::font_toggle_row::{
     border_style_stroke_pattern, painted_stroke_option_pill,
 };
@@ -232,6 +230,8 @@ use self::font_toggle_row::{
 pub(crate) use self::font_toggle_row::{
     insert_table_border_preset_icon, shape_dash_stroke_pattern, tab_leader_stroke_pattern,
 };
+#[cfg(test)]
+pub(crate) use self::font_toggle_row::{line_stroke_geometry, underline_stroke_pattern};
 
 mod paragraph;
 pub(super) use self::paragraph::build_paragraph_dialog;

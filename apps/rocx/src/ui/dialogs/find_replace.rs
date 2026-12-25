@@ -284,16 +284,16 @@ pub(super) fn record_find_replace_history(ws: &mut AppWorkspaceView, include_rep
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum HistoryTarget {
     Find,
     Replace,
-    Edition(super::EditionActionSlot, &'static str),
+    Edition(super::EditionActionSlot, String),
 }
 
 struct HistoryInputSpec<'a> {
     input_key: &'static str,
-    dropdown_id: &'static str,
+    dropdown_id: String,
     entries: &'a [String],
     current_value: &'a str,
     target: HistoryTarget,
@@ -304,32 +304,23 @@ pub(super) fn edition_history_input(
     weak: WeakEntity<AppWorkspaceView>,
     slot: super::EditionActionSlot,
     input_key: &'static str,
-    field: &'static str,
+    field: &str,
     cat: &Catalog,
     cx: &App,
 ) -> AnyElement {
-    let replace = field == "replace_text";
+    let dialog = ws.dialog_host.edition_action_state(slot);
     let settings = &ws.state.settings;
     replace_dialog::build_history_input_row(
         HistoryInputSpec {
             input_key,
-            dropdown_id: if replace {
-                "ed-replace-history"
-            } else {
-                "ed-find-history"
+            dropdown_id: format!("ed-history-{input_key}"),
+            entries: match field {
+                "find_text" => &settings.recent_find_queries,
+                "replace_text" => &settings.recent_replace_values,
+                _ => dialog.history.get(field).map_or(&[], Vec::as_slice),
             },
-            entries: if replace {
-                &settings.recent_replace_values
-            } else {
-                &settings.recent_find_queries
-            },
-            current_value: ws
-                .dialog_host
-                .edition_action_state(slot)
-                .values
-                .get(field)
-                .map_or("", String::as_str),
-            target: HistoryTarget::Edition(slot, field),
+            current_value: dialog.values.get(field).map_or("", String::as_str),
+            target: HistoryTarget::Edition(slot, field.to_owned()),
         },
         ws,
         weak,

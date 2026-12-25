@@ -31,9 +31,7 @@ use crate::document_library::{
     context_menu_visibility_actions, is_document_hidden, library_path_eq,
 };
 use crate::feature_groups::FeatureGroup;
-use crate::profile::{
-    DocumentLibrarySortDirection, DocumentLibrarySortField, DocumentPreviewSize,
-};
+use crate::profile::{DocumentLibrarySortDirection, DocumentLibrarySortField, DocumentPreviewSize};
 use crate::state::DocumentWindowState;
 use crate::ui::AppWorkspaceView;
 use crate::ui::dialogs::{DIALOG_SCROLLBAR_GUTTER_PX, render_dropdown_menu_with_label};

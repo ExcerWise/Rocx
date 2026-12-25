@@ -49,13 +49,8 @@ pub(super) fn append_customizable_toolbar_slots(
         row = row.child(render_toolbar_drop_bar(cx));
     }
     if let Some(custom) = toolbar_custom {
-        let customize_btn = render_toolbar_customize_button(
-            toolbar_id,
-            enabled_ids,
-            tb_ctx.locale,
-            vis,
-            custom,
-        );
+        let customize_btn =
+            render_toolbar_customize_button(toolbar_id, enabled_ids, tb_ctx.locale, vis, custom);
         row = row.child(
             div()
                 .flex_none()
@@ -69,13 +64,7 @@ pub(super) fn append_customizable_toolbar_slots(
 }
 
 fn render_classic_toolbar_grip(color: gpui_kit::Hsla) -> AnyElement {
-    let dot = move || {
-        div()
-            .w(px(2.0))
-            .h(px(2.0))
-            .rounded_full()
-            .bg(color)
-    };
+    let dot = move || div().w(px(2.0)).h(px(2.0)).rounded_full().bg(color);
     let col = move || v_flex().gap(px(2.0)).child(dot()).child(dot()).child(dot());
     h_flex()
         .flex_none()
@@ -144,7 +133,9 @@ pub(super) fn render_classic_toolbar_segment(
                 },
             )
         })
-        .child(render_classic_toolbar_grip(cx.theme().muted_foreground.opacity(0.65)));
+        .child(render_classic_toolbar_grip(
+            cx.theme().muted_foreground.opacity(0.65),
+        ));
 
     seg = append_customizable_toolbar_slots(
         seg,
@@ -194,7 +185,10 @@ pub fn render_classic_toolbar_drag_badge(
         .unwrap_or_else(|| drag.toolbar_id.to_owned());
     deferred(
         anchored()
-            .position(point(drag.current_pos.x + px(12.0), drag.current_pos.y + px(12.0)))
+            .position(point(
+                drag.current_pos.x + px(12.0),
+                drag.current_pos.y + px(12.0),
+            ))
             .anchor(Anchor::TopLeft)
             .snap_to_window()
             .child(

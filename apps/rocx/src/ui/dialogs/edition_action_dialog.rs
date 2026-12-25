@@ -62,13 +62,23 @@ pub(crate) const EDITION_ACTION_INPUT_KEYS: [&str; MAX_EDITION_ACTION_TEXT_FIELD
     "edition.field.15",
 ];
 
+mod batch;
+mod sequence;
+mod thumbnails;
+
 /// Modal form state backing [`crate::state::ActiveDialog::EditionAction`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EditionActionDialogState {
+    running: Option<batch::Running>,
+    batch_report: bool,
     /// Active action descriptor supplied by [`EditionHooks::ui_actions`].
     pub action: Option<EditionActionDescriptor>,
     /// Current field values keyed by [`crate::launcher::EditionActionField::id`].
     pub values: BTreeMap<String, String>,
+    /// Optional recent entries for explicitly enabled text and source path fields.
+    pub(crate) history: BTreeMap<String, Vec<String>>,
+    thumbnails: thumbnails::State,
+    sequence_drafts: BTreeMap<(String, String), String>,
     /// Validation or execution error rendered in the modal banner.
     pub validation_error: Option<String>,
     /// Last successful execution status message.
@@ -90,14 +100,103 @@ impl EditionActionDialogState {
         for field in &descriptor.fields {
             values.insert(field.id.clone(), field.default_value.clone());
         }
+        self.forget_thumbnails();
+        self.running = None;
+        self.sequence_drafts.clear();
         self.action = Some(descriptor);
         self.values = values;
+        self.history.clear();
         self.validation_error = None;
-        self.result_message = None;
-        self.result_details.clear();
-        self.result_items.clear();
-        self.selected_result_id = None;
-        self.selected_result_category = None;
+        self.clear_results();
+    }
+
+    pub(crate) fn update_history(
+        &mut self,
+        mut history: BTreeMap<String, Vec<String>>,
+        restore: bool,
+    ) {
+        self.history.clear();
+        let Some(action) = &self.action else { return };
+        for field in &action.fields {
+            let Some(entries) = history.remove(&field.id) else {
+                continue;
+            };
+            if let EditionFieldKind::Sequence(list) = &field.kind {
+                if restore {
+                    let mut first = true;
+                    for value in entries {
+                        if let Some((preset, steps)) = list.decode(&value)
+                            && !steps.is_empty()
+                        {
+                            if first {
+                                self.values.insert(field.id.clone(), value.clone());
+                                first = false;
+                            }
+                            self.sequence_drafts
+                                .entry((field.id.clone(), list.presets[preset].value.clone()))
+                                .or_insert(value);
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(last) = entries.first() else {
+                continue;
+            };
+            let restore_last = match &field.kind {
+                EditionFieldKind::Radio { options } => options.iter().any(|o| o.value == *last),
+                EditionFieldKind::Select { options } => options.iter().any(|o| o.value == *last),
+                EditionFieldKind::Checkbox => matches!(last.as_str(), "true" | "false"),
+                EditionFieldKind::FileSet { .. }
+                | EditionFieldKind::FilePath {
+                    save_mode: false, ..
+                }
+                | EditionFieldKind::DirectoryPath => true,
+                _ => false,
+            };
+            if restore && restore_last {
+                self.values.insert(field.id.clone(), last.clone());
+            }
+            // Text entries are suggestions only. Never assign a person automatically.
+            if matches!(
+                field.kind,
+                EditionFieldKind::Text
+                    | EditionFieldKind::FileSet { .. }
+                    | EditionFieldKind::DirectoryPath
+                    | EditionFieldKind::FilePath {
+                        save_mode: false,
+                        ..
+                    }
+            ) {
+                self.history.insert(field.id.clone(), entries);
+            }
+        }
+    }
+
+    fn selected_operation_label(&self) -> Option<&str> {
+        let field = self
+            .action
+            .as_ref()?
+            .fields
+            .iter()
+            .find(|f| f.id == "operation")?;
+        let EditionFieldKind::Radio { options } = &field.kind else {
+            return None;
+        };
+        let value = self.values.get(&field.id)?;
+        options
+            .iter()
+            .find(|o| &o.value == value)
+            .map(|o| o.label.as_str())
+    }
+
+    fn first_visible_input(&self, chrome: Option<&EditionActionChrome>) -> Option<&'static str> {
+        let action = self.action.as_ref()?;
+        let cmd = chrome.and_then(|c| c.find_command(active_operation_value(c, self)));
+        self.text_slot_bindings()
+            .into_iter()
+            .find(|(_, id, _, _)| is_field_visible_in_dialog(action, &self.values, id, chrome, cmd))
+            .map(|(key, _, _, _)| key)
     }
 
     /// Selects a row in [`Self::result_items`] if its ID is present.
@@ -159,6 +258,12 @@ impl EditionActionDialogState {
     /// Records `err` and clears any stale result banner, detail lines, or selectable rows.
     pub fn clear_results_on_error(&mut self, err: String) {
         self.validation_error = Some(err);
+        self.clear_results();
+        self.forget_thumbnails();
+    }
+
+    fn clear_results(&mut self) {
+        self.batch_report = false;
         self.result_message = None;
         self.result_details.clear();
         self.result_items.clear();
@@ -194,6 +299,10 @@ impl EditionActionDialogState {
     pub fn refresh_descriptor(&mut self, descriptor: EditionActionDescriptor) {
         for field in &descriptor.fields {
             let stale_choice = match &field.kind {
+                EditionFieldKind::Sequence(list) => self
+                    .values
+                    .get(&field.id)
+                    .is_some_and(|v| list.decode(v).is_none()),
                 EditionFieldKind::Select { options } => self
                     .values
                     .get(&field.id)
@@ -205,6 +314,9 @@ impl EditionActionDialogState {
                 _ => false,
             };
             if stale_choice {
+                if self.sequence_action().is_some() {
+                    self.clear_results();
+                }
                 self.values
                     .insert(field.id.clone(), field.default_value.clone());
             } else {
@@ -216,10 +328,50 @@ impl EditionActionDialogState {
         self.action = Some(descriptor);
     }
 
+    /// Populate a draft only from a currently visible, edition-supplied action.
+    pub(crate) fn fill_from_result(&mut self, item_id: &str, action: &EditionResultAction) -> bool {
+        if !action.fill_form
+            || !self
+                .result_items
+                .iter()
+                .any(|item| item.id == item_id && item.actions.contains(action))
+        {
+            return false;
+        }
+        for (key, value) in &action.values {
+            self.set_value(key, value.clone());
+        }
+        self.clear_results();
+        true
+    }
+
     /// Updates the field identified by `field_id` and clears stale errors.
     pub fn set_value(&mut self, field_id: &str, value: String) {
+        // A previous file's inspection or another mode's results would be misleading.
+        if self.values.get(field_id) != Some(&value)
+            && (self.history.contains_key(field_id)
+                || self.selected_operation_label().is_some()
+                || self.sequence_action().is_some())
+        {
+            self.clear_results();
+        }
+        if self.values.get(field_id) != Some(&value) && self.thumbnails.invalidated_by(field_id) {
+            self.forget_thumbnails();
+        }
         self.values.insert(field_id.to_owned(), value);
         self.validation_error = None;
+    }
+
+    pub(super) fn forget_thumbnails(&mut self) {
+        self.thumbnails.clear();
+        self.values.remove("thumbnail_revision");
+    }
+
+    pub(super) fn drain_thumbnails(
+        &mut self,
+        drops: &mut Vec<std::sync::Arc<gpui_kit::RenderImage>>,
+    ) {
+        drops.append(&mut self.thumbnails.retired);
     }
 
     fn is_text_like(kind: &EditionFieldKind) -> bool {
@@ -287,7 +439,8 @@ impl EditionActionDialogState {
         for field in &action.fields {
             if field.required
                 && is_field_visible_for_radios(action, &self.values, &field.id)
-                && chrome.is_none_or(|c| c.is_field_visible_for_rules(action, &self.values, &field.id))
+                && chrome
+                    .is_none_or(|c| c.is_field_visible_for_rules(action, &self.values, &field.id))
                 && self
                     .values
                     .get(&field.id)
@@ -403,6 +556,10 @@ pub(crate) fn execute_edition_action_state(
         &profile,
         lib.visible.then_some(lib),
     )?;
+    if let Some(action) = &dialog.action {
+        let history = hooks.ui_action_history(&state.session, &profile, &action.id);
+        dialog.update_history(history, false);
+    }
     // Only remember visible, non-secret search fields after successful execution.
     if let Some(action) = &dialog.action
         && let Some(chrome) = hooks.action_chrome(&state.session, &action.id)
@@ -460,6 +617,10 @@ pub(crate) fn execute_edition_result_action_state(
         &mut state.session,
         &profile,
     )?;
+    if let Some(action) = dialog.action.as_ref() {
+        let history = hooks.ui_action_history(&state.session, &profile, &action.id);
+        dialog.update_history(history, false);
+    }
     state.chrome.last_status_banner = Some(result.outcome.status_message.clone());
     Ok(result)
 }
@@ -517,6 +678,18 @@ pub(crate) fn is_field_visible_for_radios(
     field_id: &str,
 ) -> bool {
     for field in &action.fields {
+        if let EditionFieldKind::Sequence(sequence) = &field.kind {
+            let controls = |step: &rocx_app_core::edition::EditionStep| {
+                step.fields.iter().any(|id| id == field_id)
+            };
+            if sequence.steps.iter().any(controls)
+                && !sequence
+                    .decode(values.get(&field.id).unwrap_or(&field.default_value))
+                    .is_some_and(|(_, steps)| steps.into_iter().any(controls))
+            {
+                return false;
+            }
+        }
         let EditionFieldKind::Radio { options } = &field.kind else {
             continue;
         };
@@ -927,11 +1100,7 @@ fn render_result_item_row(
         });
     });
 
-    let mut header_left = h_flex()
-        .flex_row_dir(cx)
-        .items_center()
-        .gap_1p5()
-        .min_w_0();
+    let mut header_left = h_flex().flex_row_dir(cx).items_center().gap_1p5().min_w_0();
     if !item.badge.is_empty() {
         header_left = header_left.child(
             div()
@@ -1029,6 +1198,13 @@ fn render_result_items_section(
     weak: &WeakEntity<AppWorkspaceView>,
     cx: &App,
 ) -> Vec<AnyElement> {
+    // A single confirmation needs neither a filter bar nor its own scrollbar.
+    if let [item] = st.result_items.as_slice()
+        && item.category.is_none()
+        && !item.actions.is_empty()
+    {
+        return vec![render_result_item_row(0, item, true, slot, weak, cx)];
+    }
     let visible = st.visible_result_items();
     let header = render_result_summary_header(st, heading, visible.len(), slot, weak, cx);
     let mut list_inner = v_flex()
@@ -1051,8 +1227,14 @@ fn render_result_items_section(
     } else {
         for (idx, item) in visible.iter().enumerate() {
             let is_selected = st.selected_result_id.as_deref() == Some(item.id.as_str());
-            list_inner =
-                list_inner.child(render_result_item_row(idx, item, is_selected, slot, weak, cx));
+            list_inner = list_inner.child(render_result_item_row(
+                idx,
+                item,
+                is_selected,
+                slot,
+                weak,
+                cx,
+            ));
         }
     }
     let list_box = div()
@@ -1193,24 +1375,19 @@ fn render_text_field_row(
     };
     let is_date = chrome.is_some_and(|c| c.is_date_field(&field.id));
     let input_ctrl = match (&field.kind, field.id.as_str()) {
-        (EditionFieldKind::Text, "find_text") => super::find_replace::edition_history_input(
-            ws,
-            weak.clone(),
-            slot,
-            input_key,
-            "find_text",
-            cat,
-            cx,
-        ),
-        (EditionFieldKind::Text, "replace_text") => super::find_replace::edition_history_input(
-            ws,
-            weak.clone(),
-            slot,
-            input_key,
-            "replace_text",
-            cat,
-            cx,
-        ),
+        (EditionFieldKind::Text, id)
+            if matches!(id, "find_text" | "replace_text") || st.history.contains_key(id) =>
+        {
+            super::find_replace::edition_history_input(
+                ws,
+                weak.clone(),
+                slot,
+                input_key,
+                id,
+                cat,
+                cx,
+            )
+        }
         _ => render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, is_date),
     };
     let show_regex_help = matches!(field.kind, EditionFieldKind::Text)
@@ -1260,7 +1437,8 @@ fn render_file_or_directory_field(
     } else {
         field.label.clone()
     };
-    let input_ctrl = render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, false);
+    let input_ctrl =
+        render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, false);
     let w_file = weak.clone();
     let fid_f = field.id.clone();
     let filters_f = filters.to_vec();
@@ -1447,7 +1625,8 @@ fn render_text_with_action_field(
     } else {
         field.label.clone()
     };
-    let input_ctrl = render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, false);
+    let input_ctrl =
+        render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, false);
     let cb = callback_cmd_id.to_owned();
     let w_btn = weak.clone();
     let btn = Button::new(SharedString::from(format!("ed-act-{}", field.id)))
@@ -1460,7 +1639,12 @@ fn render_text_with_action_field(
                 view.execute_edition_field_action(&cb_inner, app_cx);
             });
         });
-    let row = h_flex().w_full().gap_1().items_center().child(input_ctrl).child(btn);
+    let row = h_flex()
+        .w_full()
+        .gap_1()
+        .items_center()
+        .child(input_ctrl)
+        .child(btn);
     form_row(label, row.into_any_element(), cx)
 }
 
@@ -1493,6 +1677,9 @@ pub(super) fn build_edition_action_dialog_for_slot(
     cx: &App,
 ) -> (Vec<AnyElement>, AnyElement) {
     let st = ws.dialog_host.edition_action_state(slot);
+    if let Some(page) = batch::active_page(st, slot, &weak, cat, cx) {
+        return page;
+    }
     let mut body = Vec::new();
     body.extend(error_banner(st.validation_error.as_deref(), cx));
     body.extend(info_banner(st.result_message.as_deref(), cx));
@@ -1524,12 +1711,14 @@ pub(super) fn build_edition_action_dialog_for_slot(
         .unwrap_or("");
     let active_cmd = chrome.as_ref().and_then(|c| c.find_command(active_op));
 
-    if let Some(chrome_cfg) = chrome.as_ref() {
+    if let Some(chrome_cfg) = chrome.as_ref().filter(|c| !c.menus.is_empty()) {
         body.push(render_chrome_menu_bar(
             None, chrome_cfg, active_op, slot, &weak, cx,
         ));
         if !chrome_cfg.toolbar_commands().is_empty() {
-            body.push(render_chrome_toolbar(chrome_cfg, active_op, slot, &weak, cx));
+            body.push(render_chrome_toolbar(
+                chrome_cfg, active_op, slot, &weak, cx,
+            ));
         }
     }
 
@@ -1548,6 +1737,21 @@ pub(super) fn build_edition_action_dialog_for_slot(
     if let Some(cmd) = active_cmd {
         fields_col = fields_col.child(section_heading(cmd.label.clone(), cx));
     }
+    let path_input = |field: &crate::launcher::EditionActionField, input_key: &'static str| {
+        if st.history.contains_key(&field.id) {
+            super::find_replace::edition_history_input(
+                ws,
+                weak.clone(),
+                slot,
+                input_key,
+                &field.id,
+                cat,
+                cx,
+            )
+        } else {
+            render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, false)
+        }
+    };
     let mut text_slot = 0usize;
     let mut visible_count = 0usize;
     for field in &action.fields {
@@ -1559,13 +1763,7 @@ pub(super) fn build_edition_action_dialog_for_slot(
         } else {
             None
         };
-        if !is_field_visible_in_dialog(
-            action,
-            &st.values,
-            &field.id,
-            chrome.as_ref(),
-            active_cmd,
-        ) {
+        if !is_field_visible_in_dialog(action, &st.values, &field.id, chrome.as_ref(), active_cmd) {
             continue;
         }
         let field_id = field.id.clone();
@@ -1599,65 +1797,60 @@ pub(super) fn build_edition_action_dialog_for_slot(
                     } else {
                         field.label.clone()
                     };
-                    let input_ctrl = render_text_or_date_control(
-                        ws,
-                        &field.id,
-                        &field.placeholder,
-                        input_key,
-                        false,
-                    );
+                    let input_ctrl = path_input(field, input_key);
                     let w_browse = weak.clone();
                     let fid_b = field.id.clone();
                     let filters_b = filters.clone();
                     let def_b = default_filename.clone();
                     let save_b = *save_mode;
-                    let browse_btn = Button::new(SharedString::from(format!(
-                        "ed-browse-{}",
-                        field.id
-                    )))
-                    .label("Browse...")
-                    .small()
-                    .outline()
-                    .on_click(move |_, win, app| {
-                        let _ = w_browse.update(app, |view, cx| {
-                            view.open_native_edition_field_path_dialog(
-                                fid_b.clone(),
-                                input_key,
-                                filters_b.clone(),
-                                save_b,
-                                false,
-                                def_b.clone(),
-                                win,
-                                cx,
-                            );
-                        });
-                    });
-                    let mut row = h_flex().w_full().gap_1().items_center().child(input_ctrl).child(browse_btn);
+                    let browse_btn =
+                        Button::new(SharedString::from(format!("ed-browse-{}", field.id)))
+                            .label(cat.translate("desktop.browse"))
+                            .small()
+                            .outline()
+                            .on_click(move |_, win, app| {
+                                let _ = w_browse.update(app, |view, cx| {
+                                    view.open_native_edition_field_path_dialog(
+                                        fid_b.clone(),
+                                        input_key,
+                                        filters_b.clone(),
+                                        save_b,
+                                        false,
+                                        def_b.clone(),
+                                        win,
+                                        cx,
+                                    );
+                                });
+                            });
+                    let mut row = h_flex()
+                        .w_full()
+                        .gap_1()
+                        .items_center()
+                        .child(input_ctrl)
+                        .child(browse_btn);
                     if *save_mode {
                         let w_dir = weak.clone();
                         let fid_d = field.id.clone();
                         let def_d = default_filename.clone();
-                        let dir_btn = Button::new(SharedString::from(format!(
-                            "ed-folder-{}",
-                            field.id
-                        )))
-                        .label("Folder...")
-                        .small()
-                        .outline()
-                        .on_click(move |_, win, app| {
-                            let _ = w_dir.update(app, |view, cx| {
-                                view.open_native_edition_field_path_dialog(
-                                    fid_d.clone(),
-                                    input_key,
-                                    Vec::new(),
-                                    false,
-                                    true,
-                                    def_d.clone(),
-                                    win,
-                                    cx,
-                                );
-                            });
-                        });
+                        let dir_btn =
+                            Button::new(SharedString::from(format!("ed-folder-{}", field.id)))
+                                .label("Folder...")
+                                .small()
+                                .outline()
+                                .on_click(move |_, win, app| {
+                                    let _ = w_dir.update(app, |view, cx| {
+                                        view.open_native_edition_field_path_dialog(
+                                            fid_d.clone(),
+                                            input_key,
+                                            Vec::new(),
+                                            false,
+                                            true,
+                                            def_d.clone(),
+                                            win,
+                                            cx,
+                                        );
+                                    });
+                                });
                         row = row.child(dir_btn);
                     }
                     fields_col = fields_col.child(form_row(label, row.into_any_element(), cx));
@@ -1671,37 +1864,33 @@ pub(super) fn build_edition_action_dialog_for_slot(
                     } else {
                         field.label.clone()
                     };
-                    let input_ctrl = render_text_or_date_control(
-                        ws,
-                        &field.id,
-                        &field.placeholder,
-                        input_key,
-                        false,
-                    );
+                    let input_ctrl = path_input(field, input_key);
                     let w_dir = weak.clone();
                     let fid_d = field.id.clone();
-                    let dir_btn = Button::new(SharedString::from(format!(
-                        "ed-dir-{}",
-                        field.id
-                    )))
-                    .label("Folder...")
-                    .small()
-                    .outline()
-                    .on_click(move |_, win, app| {
-                        let _ = w_dir.update(app, |view, cx| {
-                            view.open_native_edition_field_path_dialog(
-                                fid_d.clone(),
-                                input_key,
-                                Vec::new(),
-                                false,
-                                true,
-                                None,
-                                win,
-                                cx,
-                            );
+                    let dir_btn = Button::new(SharedString::from(format!("ed-dir-{}", field.id)))
+                        .label(cat.translate("desktop.browse"))
+                        .small()
+                        .outline()
+                        .on_click(move |_, win, app| {
+                            let _ = w_dir.update(app, |view, cx| {
+                                view.open_native_edition_field_path_dialog(
+                                    fid_d.clone(),
+                                    input_key,
+                                    Vec::new(),
+                                    false,
+                                    true,
+                                    None,
+                                    win,
+                                    cx,
+                                );
+                            });
                         });
-                    });
-                    let row = h_flex().w_full().gap_1().items_center().child(input_ctrl).child(dir_btn);
+                    let row = h_flex()
+                        .w_full()
+                        .gap_1()
+                        .items_center()
+                        .child(input_ctrl)
+                        .child(dir_btn);
                     fields_col = fields_col.child(form_row(label, row.into_any_element(), cx));
                 }
             }
@@ -1709,12 +1898,7 @@ pub(super) fn build_edition_action_dialog_for_slot(
                 if let Some(input_key) = slot_key {
                     visible_count += 1;
                     fields_col = fields_col.child(render_file_or_directory_field(
-                        ws,
-                        field,
-                        input_key,
-                        filters,
-                        &weak,
-                        cx,
+                        ws, field, input_key, filters, &weak, cx,
                     ));
                 }
             }
@@ -1734,6 +1918,15 @@ pub(super) fn build_edition_action_dialog_for_slot(
                         cx,
                     ));
                 }
+            }
+            EditionFieldKind::FileSet { .. } => {
+                visible_count += 1;
+                fields_col = fields_col.child(batch::file_set(field, st, slot, &weak, cx));
+            }
+            EditionFieldKind::Sequence(list) => {
+                visible_count += 1;
+                fields_col =
+                    fields_col.child(sequence::render(field, list, st, slot, &weak, cat, cx));
             }
             EditionFieldKind::Radio { options } => {
                 visible_count += 1;
@@ -1785,7 +1978,7 @@ pub(super) fn build_edition_action_dialog_for_slot(
         }
     }
 
-    if chrome.is_some()
+    if chrome.as_ref().is_some_and(|c| !c.menus.is_empty())
         && visible_count == 0
         && st.result_details.is_empty()
         && st.result_message.is_none()
@@ -1798,7 +1991,8 @@ pub(super) fn build_edition_action_dialog_for_slot(
         );
     }
 
-    let has_result_items = !st.result_items.is_empty();
+    let next_step = st.sequence_action();
+    let has_result_items = !st.result_items.is_empty() && next_step.is_none();
     let details_heading = if has_result_items || !st.result_details.is_empty() {
         Some(
             ws.state
@@ -1831,10 +2025,8 @@ pub(super) fn build_edition_action_dialog_for_slot(
                 fields_col = fields_col.child(el);
             }
         } else if !st.result_details.is_empty() {
-            fields_col = fields_col.child(section_heading(
-                details_heading.unwrap_or("Details"),
-                cx,
-            ));
+            fields_col =
+                fields_col.child(section_heading(details_heading.unwrap_or("Details"), cx));
             let mut details_box = v_flex()
                 .w_full()
                 .p_2()
@@ -1849,6 +2041,7 @@ pub(super) fn build_edition_action_dialog_for_slot(
             fields_col = fields_col.child(details_box);
         }
 
+        fields_col = fields_col.children(thumbnails::render(ws, slot, &weak, cat, cx));
         if visible_count > 0 || !st.result_details.is_empty() || has_result_items {
             body.push(
                 div()
@@ -1863,8 +2056,19 @@ pub(super) fn build_edition_action_dialog_for_slot(
         }
     }
 
-    let submit_text = active_cmd
-        .and_then(|c| c.submit_label.as_deref())
+    let submit_text = next_step
+        .map(|(_, button)| button.label.as_str())
+        .or_else(|| active_cmd.and_then(|c| c.submit_label.as_deref()))
+        .or_else(|| {
+            let first_mode = action.fields.iter().find(|f| f.id == "operation")?;
+            (st.values.get("operation") == Some(&first_mode.default_value)
+                && action
+                    .fields
+                    .iter()
+                    .any(|f| matches!(f.kind, EditionFieldKind::Sequence(_))))
+            .then_some(action.submit_label.as_str())
+        })
+        .or_else(|| st.selected_operation_label())
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| {
@@ -1924,21 +2128,17 @@ pub(super) fn sync_edition_action_inputs(
         .into_iter()
         .map(|(key, _, val, ph)| (key, val.to_owned(), ph.to_owned()))
         .collect();
-    let first_key = bindings.first().map(|(k, _, _)| *k);
+    let dialog = &ws.dialog_host.edition_action;
+    let chrome = dialog.action.as_ref().and_then(|action| {
+        ws.state
+            .edition_hooks
+            .action_chrome(&ws.state.session, &action.id)
+    });
+    let first_key = dialog.first_visible_input(chrome.as_ref());
     for (key, val, ph) in bindings {
         super::sync_input_pair(ws, key, &val, &ph, window, cx);
     }
-    if let Some(action_id) = ws
-        .dialog_host
-        .edition_action
-        .action
-        .as_ref()
-        .map(|a| a.id.clone())
-        && let Some(chrome) = ws
-            .state
-            .edition_hooks
-            .action_chrome(&ws.state.session, &action_id)
-    {
+    if let Some(chrome) = chrome {
         for field_id in chrome.date_fields {
             let initial = ws
                 .dialog_host

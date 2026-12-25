@@ -207,10 +207,7 @@ impl Render for AppWorkspaceView {
                     )
             })
             .when(self.classic_toolbar_drag.is_some(), |root| {
-                let active = self
-                    .classic_toolbar_drag
-                    .as_ref()
-                    .is_some_and(|d| d.active);
+                let active = self.classic_toolbar_drag.as_ref().is_some_and(|d| d.active);
                 root.when(active, |r| r.cursor(CursorStyle::ClosedHand))
                     .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _window, cx| {
                         view.update_classic_toolbar_drag(event.position, cx);

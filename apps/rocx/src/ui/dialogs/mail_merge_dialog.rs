@@ -171,9 +171,10 @@ pub(crate) fn switch_output_mode_path(current_path: &str, new_mode_id: &str) -> 
         return default_output_path_for_mode_id(new_mode_id);
     }
     let path = Path::new(trimmed);
-    let is_output_file = path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-        ext.eq_ignore_ascii_case("docx") || ext.eq_ignore_ascii_case("pdf")
-    });
+    let is_output_file = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("docx") || ext.eq_ignore_ascii_case("pdf"));
     let is_mode_subfolder = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -618,11 +619,16 @@ fn build_data_section(
             .min_w_0()
             .items_center()
             .gap_2()
-            .child(div().flex_1().min_w_0().child(input_control_full_width_disabled(
-                &ws.dialog_host,
-                "mail_merge.odbc_conn",
-                !odbc_available,
-            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(input_control_full_width_disabled(
+                        &ws.dialog_host,
+                        "mail_merge.odbc_conn",
+                        !odbc_available,
+                    )),
+            )
             .child(
                 Button::new("mm-odbc-test")
                     .outline()
@@ -1061,15 +1067,10 @@ fn build_execute_section(
         .min_w_0()
         .items_center()
         .gap_2()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(input_control_full_width(
-                    &ws.dialog_host,
-                    "mail_merge.output_path",
-                )),
-        )
+        .child(div().flex_1().min_w_0().child(input_control_full_width(
+            &ws.dialog_host,
+            "mail_merge.output_path",
+        )))
         .child(
             Button::new("mm-browse-output")
                 .small()
@@ -1323,7 +1324,10 @@ mod output_path_tests {
             switch_output_mode_path(&dir_str, "separatePdf"),
             dir.join("separate_pdf").to_string_lossy()
         );
-        assert_eq!(switch_output_mode_path("report.docx", "singlePdf"), "merged.pdf");
+        assert_eq!(
+            switch_output_mode_path("report.docx", "singlePdf"),
+            "merged.pdf"
+        );
     }
 
     #[test]

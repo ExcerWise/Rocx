@@ -511,9 +511,7 @@ pub fn feature_group_for_slot(slot_id: &str) -> Option<FeatureGroup> {
         | "tools.dictionaries"
         | "view.languageTags"
         | "view.direction"
-        | "view.setLocale" => {
-            Some(FeatureGroup::MultiLanguage)
-        }
+        | "view.setLocale" => Some(FeatureGroup::MultiLanguage),
 
         // 4. Advanced table features
         "table.editTableStyle"

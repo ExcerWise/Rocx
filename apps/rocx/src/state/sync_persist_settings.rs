@@ -74,17 +74,15 @@ impl DocumentWindowState {
     /// workspace when bound to one.
     #[must_use]
     pub fn effective_library_thumbnails_dir(&self) -> PathBuf {
-        self.active_workspace
-            .as_ref()
-            .map_or_else(|| self.profile.recent_thumbnails_dir(), |ws| ws.thumbnails_dir.clone())
+        self.active_workspace.as_ref().map_or_else(
+            || self.profile.recent_thumbnails_dir(),
+            |ws| ws.thumbnails_dir.clone(),
+        )
     }
 
     /// Attaches an active workspace context and its global baseline settings to this window.
     #[must_use]
-    pub fn with_active_workspace(
-        mut self,
-        ws: super::ActiveWorkspaceState,
-    ) -> Self {
+    pub fn with_active_workspace(mut self, ws: super::ActiveWorkspaceState) -> Self {
         self.active_workspace = Some(ws);
         self
     }

@@ -321,7 +321,8 @@ pub(super) fn persist_and_close_modeless_edition_window(
     cx: &mut App,
 ) {
     ws.dialog_host.cancel_pending_modeless_edition_mount();
-    ws.dialog_host.clear_restore_modeless_edition_on_modal_close();
+    ws.dialog_host
+        .clear_restore_modeless_edition_on_modal_close();
     if let Some(handle) = ws.dialog_host.modeless_edition_window_handle.take() {
         if handle == current_window.window_handle() {
             capture_modeless_edition_placement_from_window(ws, current_window, cx);
@@ -376,7 +377,9 @@ pub(super) fn focus_after_modal_dialog_close(
     if ws.state.chrome.active_dialog != ActiveDialog::None {
         return;
     }
-    if ws.dialog_host.take_restore_modeless_edition_on_modal_close()
+    if ws
+        .dialog_host
+        .take_restore_modeless_edition_on_modal_close()
         && let Some(inspector_handle) = ws.dialog_host.modeless_edition_window_handle
         && inspector_handle != current_window.window_handle()
     {
@@ -634,7 +637,8 @@ pub(super) fn open_deferred_modeless_edition_window(
                     ws.dialog_host.modeless_edition_window_handle = None;
                 }
                 ws.dialog_host.cancel_pending_modeless_edition_mount();
-                ws.dialog_host.clear_restore_modeless_edition_on_modal_close();
+                ws.dialog_host
+                    .clear_restore_modeless_edition_on_modal_close();
                 if ws.dialog_host.dialog_window_handle.is_none() {
                     focus_workspace_canvas_deferred(ws, win, ws_cx);
                 }

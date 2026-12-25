@@ -763,8 +763,10 @@ impl AppWorkspaceView {
                     target
                 } else {
                     self.invalidate_document_caches();
-                    if matches!(kind, FileDialogKind::InsertImage | FileDialogKind::ReplaceImage)
-                        && self.state.chrome.active_dialog == ActiveDialog::None
+                    if matches!(
+                        kind,
+                        FileDialogKind::InsertImage | FileDialogKind::ReplaceImage
+                    ) && self.state.chrome.active_dialog == ActiveDialog::None
                     {
                         Some(BackstageFocusTarget::Canvas)
                     } else {
@@ -939,15 +941,31 @@ impl AppWorkspaceView {
         } else {
             None
         };
-        if let Some(dir) = template_dir.as_deref().filter(|p| p.is_dir()).or_else(|| {
-            self.state
-                .session
-                .lifecycle()
-                .source_path
-                .as_deref()
-                .and_then(Path::parent)
-                .filter(|p| p.is_dir())
-        }) {
+        let selected_dir = self
+            .dialog_host
+            .edition_action
+            .values
+            .get(&field_id)
+            .filter(|value| !save_mode && !value.is_empty())
+            .map(Path::new)
+            .and_then(|p| if directory_only { Some(p) } else { p.parent() })
+            .filter(|p| p.is_absolute())
+            .and_then(|p| self.state.session.sandbox().resolve_read_dir(p).ok())
+            .filter(|p| p.is_dir());
+        if let Some(dir) = template_dir
+            .as_deref()
+            .filter(|p| p.is_dir())
+            .or(selected_dir.as_deref())
+            .or_else(|| {
+                self.state
+                    .session
+                    .lifecycle()
+                    .source_path
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .filter(|p| p.is_dir())
+            })
+        {
             dialog = dialog.set_directory(dir);
         }
         if !directory_only {
@@ -990,10 +1008,8 @@ impl AppWorkspaceView {
                             .edition_action
                             .set_value(&field_id, value.clone());
                         if let Some(input) = view.dialog_host.inputs.get(input_key).cloned() {
-                            let target_win = view
-                                .dialog_host
-                                .dialog_window_handle
-                                .unwrap_or(win_handle);
+                            let target_win =
+                                view.dialog_host.dialog_window_handle.unwrap_or(win_handle);
                             input_update = Some((target_win, input, value));
                         }
                     }

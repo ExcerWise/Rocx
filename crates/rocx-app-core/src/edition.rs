@@ -14,6 +14,38 @@ use rocx_sandbox::SandboxedDocumentLoader;
 
 use crate::profile::ProfilePaths;
 
+pub use rocx_render::RgbaTile as EditionThumbnail;
+
+/// A background operation on independent documents, never the active editor.
+/// Stop between files when the caller drops the lifetime token.
+pub struct EditionJob {
+    pub label: String,
+    pub execute: Box<dyn FnOnce(std::sync::Weak<()>) -> Result<EditionActionResult, String> + Send>,
+}
+
+/// A short run of consecutive page previews. A missing image retains its page number.
+pub struct EditionThumbnails {
+    /// Number of pages in the source.
+    pub total: usize,
+    /// Content identifier passed back on submission to reject outdated selections.
+    pub revision: String,
+    /// Straight RGBA pixels for the requested pages.
+    pub tiles: Vec<Option<EditionThumbnail>>,
+}
+
+/// Background page preview provider for a range field.
+pub struct EditionThumbnailSource {
+    /// Form field identifying the source.
+    pub source: &'static str,
+    /// Form field holding the ordered, one-based page range.
+    pub range: &'static str,
+    /// Parse a range using exactly the same rules as the operation.
+    pub parse: fn(&str, usize) -> Option<Vec<usize>>,
+    /// Render a batch at a zero-based offset. Stop when the request is dropped.
+    pub load:
+        Box<dyn FnOnce(usize, std::sync::Weak<()>) -> Result<EditionThumbnails, String> + Send>,
+}
+
 /// A shortcut to an edition action that uses the current library selection.
 pub struct EditionLibraryAction {
     /// Corresponding action in the edition menu.
@@ -87,9 +119,66 @@ pub struct EditionRadioOption {
     pub visible_fields: Vec<String>,
 }
 
+/// A single item available in a preset-based sequence editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionStep {
+    /// Stable identifier without colons or commas.
+    pub key: String,
+    pub label: String,
+    /// Localized summary of the input and result.
+    pub detail: String,
+    /// At most one terminal item can appear, always at the end.
+    pub terminal: bool,
+    /// Optional parameters shown when this step is part of the selection.
+    pub fields: Vec<String>,
+}
+
+/// Starter choices and available steps for an ordered sequence field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSequence {
+    /// Each option value is a preset key, a colon and ordered comma-separated step keys.
+    pub presets: Vec<EditionSelectOption>,
+    pub steps: Vec<EditionStep>,
+    pub input_label: String,
+    pub reset_label: String,
+    pub add_label: String,
+}
+
+impl EditionSequence {
+    /// Reject obsolete or malformed preferences before exposing any step controls.
+    pub fn decode<'a>(&'a self, raw: &str) -> Option<(usize, Vec<&'a EditionStep>)> {
+        let (preset, keys) = raw.split_once(':')?;
+        let index = self.presets.iter().position(|p| {
+            p.value
+                .split_once(':')
+                .is_some_and(|(key, _)| key == preset)
+        })?;
+        let mut selected: Vec<&EditionStep> = Vec::new();
+        if !keys.is_empty() {
+            for key in keys.split(',') {
+                if selected.iter().any(|s| s.key == key)
+                    || selected.last().is_some_and(|s| s.terminal)
+                {
+                    return None;
+                }
+                selected.push(self.steps.iter().find(|s| s.key == key)?);
+            }
+        }
+        Some((index, selected))
+    }
+}
+
 /// Visual control variant for an [`EditionActionField`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditionFieldKind {
+    /// Choose a preset and edit the resulting ordered list.
+    Sequence(EditionSequence),
+    /// A native multiple-file picker or a single folder. Multiple paths use a JSON array.
+    FileSet {
+        files_label: String,
+        folder_label: String,
+        filters: Vec<(String, Vec<String>)>,
+    },
     /// Single-line text entry field.
     Text,
     /// Single-line secret/passphrase entry field.
@@ -366,6 +455,11 @@ pub struct EditionWorkspaceContext {
 /// Optional row-level follow-up action rendered on an [`EditionActionResultItem`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EditionResultAction {
+    /// Apply these values to the current form locally, without executing the action.
+    pub fill_form: bool,
+    /// Prompt before running this action. The chosen destination is passed as `save_path`.
+    /// Cancelling leaves the preview and field values intact.
+    pub save_as: Option<PathBuf>,
     /// Button label (for example `"Jump to"` or `"Apply Heading1"`).
     pub label: String,
     /// Field overrides merged into dialog values when executing this action.
@@ -485,8 +579,7 @@ impl EditionHighlightRange {
     /// Returns the explicit highlight rectangle in points, if present.
     #[must_use]
     pub fn rect_pt(&self) -> Option<[f64; 4]> {
-        self.rect_milli_pt
-            .map(|r| r.map(|v| f64::from(v) / 1000.0))
+        self.rect_milli_pt.map(|r| r.map(|v| f64::from(v) / 1000.0))
     }
 }
 
@@ -611,9 +704,7 @@ pub enum EditionSidePanelEffect {
         callback_cmd_id: String,
     },
     /// Open the Document Properties dialog for the active document (`None`) or an external `.docx`.
-    OpenDocumentProperties {
-        target_path: Option<PathBuf>,
-    },
+    OpenDocumentProperties { target_path: Option<PathBuf> },
     /// Refresh the active editor canvas selection/IME state after session mutations.
     RefreshSession,
 }
@@ -664,7 +755,11 @@ pub trait EditionHooks: Send + Sync + 'static {
 
     /// Validates and installs raw license file contents into the writable application profile
     /// folder, returning a user-facing confirmation message on success.
-    fn install_license_bytes(&self, _profile: &ProfilePaths, _bytes: &[u8]) -> Result<String, String> {
+    fn install_license_bytes(
+        &self,
+        _profile: &ProfilePaths,
+        _bytes: &[u8],
+    ) -> Result<String, String> {
         Err("license import is not supported in this build".to_owned())
     }
 
@@ -716,6 +811,53 @@ pub trait EditionHooks: Send + Sync + 'static {
         _profile: &ProfilePaths,
     ) -> Vec<EditionActionDescriptor> {
         Vec::new()
+    }
+
+    /// Optionally run an action off the UI thread, including a confirmed follow-up.
+    fn background_action(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+        _id: &str,
+        _values: &BTreeMap<String, String>,
+    ) -> Option<EditionJob> {
+        None
+    }
+
+    /// Optional periodic background maintenance job (for example scheduled tasks
+    /// or automatic recovery). Never mutates the active editor document.
+    fn scheduled_background_task(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+    ) -> Option<EditionJob> {
+        None
+    }
+
+    /// Optional visual page selector. Defer I/O and decoding to the returned job.
+    fn ui_action_thumbnails(
+        &self,
+        _session: &EditorSession,
+        _action_id: &str,
+        _values: &BTreeMap<String, String>,
+    ) -> Option<EditionThumbnailSource> {
+        None
+    }
+
+    /// Opt-in recent field values, newest first. Called on open and after success,
+    /// never when building menus or rendering a frame.
+    fn ui_action_history(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+        _action_id: &str,
+    ) -> BTreeMap<String, Vec<String>> {
+        BTreeMap::new()
+    }
+
+    /// Contextual forms may be callable without being standalone ribbon tools.
+    fn show_in_ribbon_tools(&self, _action_id: &str) -> bool {
+        true
     }
 
     /// Populate document-specific fields once, when the desktop opens the form.
@@ -966,7 +1108,16 @@ mod library_meta_tests {
 
         assert!(!hooks.supports_library_status_tags_sort(&session));
         assert!(!hooks.action_uses_modeless_window(&session, "any.action"));
-        assert!(hooks.library_document_metadata(&session, &profile, &paths).is_empty());
+        assert!(
+            hooks
+                .scheduled_background_task(&session, &profile)
+                .is_none()
+        );
+        assert!(
+            hooks
+                .library_document_metadata(&session, &profile, &paths)
+                .is_empty()
+        );
         assert_eq!(
             EditionLibraryDocumentMeta::default(),
             EditionLibraryDocumentMeta {

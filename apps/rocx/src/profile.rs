@@ -886,9 +886,9 @@ pub fn merge_workspace_settings(
             base.insert(key.clone(), value.clone());
         }
     }
-    let library_value = doc_library
-        .cloned()
-        .unwrap_or_else(|| serde_json::to_value(DocumentLibrarySettings::default()).unwrap_or_default());
+    let library_value = doc_library.cloned().unwrap_or_else(|| {
+        serde_json::to_value(DocumentLibrarySettings::default()).unwrap_or_default()
+    });
     base.insert("document_library".to_owned(), library_value);
 
     let mut merged: DesktopSettings = serde_json::from_value(serde_json::Value::Object(base))

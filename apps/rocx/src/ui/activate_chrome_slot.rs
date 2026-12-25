@@ -721,8 +721,7 @@ impl AppWorkspaceView {
             let geom = DocumentViewportGeometry::from_layout_with_config(
                 &layout, vp_size.0, zoom, scale, config,
             );
-            let (sx, sy) =
-                crate::ui::canvas::solve_centered_scroll_offset(&geom, &anchor, vp_size);
+            let (sx, sy) = crate::ui::canvas::solve_centered_scroll_offset(&geom, &anchor, vp_size);
             self.scroll_handle
                 .set_offset(point(px(-(sx as f32)), px(-(sy as f32))));
         }
@@ -734,8 +733,7 @@ impl AppWorkspaceView {
             let geom = DocumentViewportGeometry::from_layout_with_config(
                 &layout, vp_size.0, zoom, scale, config,
             );
-            let (sx, sy) =
-                crate::ui::canvas::solve_centered_scroll_offset(&geom, &anchor, vp_size);
+            let (sx, sy) = crate::ui::canvas::solve_centered_scroll_offset(&geom, &anchor, vp_size);
             self.split_scroll_handle
                 .set_offset(point(px(-(sx as f32)), px(-(sy as f32))));
         }

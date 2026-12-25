@@ -33,7 +33,9 @@ pub fn sanitize_classic_toolbar_rows(rows: &[Vec<String>]) -> Vec<Vec<String>> {
     for row in rows {
         let mut clean_row = Vec::new();
         for id in row {
-            if let Some(&known) = DEFAULT_CLASSIC_TOOLBAR_IDS.iter().find(|&&k| k == id.as_str())
+            if let Some(&known) = DEFAULT_CLASSIC_TOOLBAR_IDS
+                .iter()
+                .find(|&&k| k == id.as_str())
                 && !seen.contains(&known)
             {
                 seen.push(known);
@@ -108,11 +110,11 @@ pub fn apply_toolbar_move(
     target: ToolbarDropTarget,
 ) -> Vec<Vec<String>> {
     let mut sanitized = sanitize_classic_toolbar_rows(rows);
-    let Some((src_row, src_col)) = sanitized.iter().enumerate().find_map(|(r, row)| {
-        row.iter()
-            .position(|id| id == toolbar_id)
-            .map(|c| (r, c))
-    }) else {
+    let Some((src_row, src_col)) = sanitized
+        .iter()
+        .enumerate()
+        .find_map(|(r, row)| row.iter().position(|id| id == toolbar_id).map(|c| (r, c)))
+    else {
         return sanitized;
     };
 
@@ -196,8 +198,7 @@ pub fn compute_toolbar_drop_target(
             .iter()
             .filter(|(r, _, _, _)| *r == row_idx)
             .collect();
-        let solo_dragged_row =
-            row_toolbars.len() == 1 && row_toolbars[0].2 == dragged_id;
+        let solo_dragged_row = row_toolbars.len() == 1 && row_toolbars[0].2 == dragged_id;
 
         if rel_y < NEW_ROW_EDGE_BAND_FRACTION {
             return Some(ToolbarDropTarget::InsertNewRow { row_idx });
@@ -229,9 +230,7 @@ pub fn compute_toolbar_drop_target(
         let prev_bottom = f32::from(pair[0].1.origin.y + pair[0].1.size.height);
         let next_top = f32::from(pair[1].1.origin.y);
         if cy >= prev_bottom && cy <= next_top {
-            return Some(ToolbarDropTarget::InsertNewRow {
-                row_idx: pair[1].0,
-            });
+            return Some(ToolbarDropTarget::InsertNewRow { row_idx: pair[1].0 });
         }
     }
 
@@ -255,11 +254,7 @@ mod tests {
 
     #[test]
     fn sanitize_deduplicates_drops_unknowns_and_appends_missing() {
-        let raw = rows(&[
-            &["formatting", "unknown", "formatting"],
-            &[],
-            &["standard"],
-        ]);
+        let raw = rows(&[&["formatting", "unknown", "formatting"], &[], &["standard"]]);
         assert_eq!(
             sanitize_classic_toolbar_rows(&raw),
             rows(&[&["formatting"], &["standard"], &["reviewing"]])
@@ -318,10 +313,7 @@ mod tests {
                 col_idx: 3,
             },
         );
-        assert_eq!(
-            reordered,
-            rows(&[&["formatting", "reviewing", "standard"]])
-        );
+        assert_eq!(reordered, rows(&[&["formatting", "reviewing", "standard"]]));
 
         // Split formatting back to a new row below.
         let split_below = apply_toolbar_move(
@@ -366,7 +358,12 @@ mod tests {
             (1, make_bounds(0.0, 140.0, 800.0, 40.0)),
         ];
         let tb_bounds = vec![
-            (0, 0, "standard".to_owned(), make_bounds(0.0, 100.0, 300.0, 40.0)),
+            (
+                0,
+                0,
+                "standard".to_owned(),
+                make_bounds(0.0, 100.0, 300.0, 40.0),
+            ),
             (
                 0,
                 1,
@@ -382,21 +379,41 @@ mod tests {
         ];
 
         assert_eq!(
-            compute_toolbar_drop_target(&row_bounds, &tb_bounds, point(px(100.0), px(80.0)), "formatting"),
+            compute_toolbar_drop_target(
+                &row_bounds,
+                &tb_bounds,
+                point(px(100.0), px(80.0)),
+                "formatting"
+            ),
             Some(ToolbarDropTarget::InsertNewRow { row_idx: 0 })
         );
         assert_eq!(
-            compute_toolbar_drop_target(&row_bounds, &tb_bounds, point(px(100.0), px(200.0)), "standard"),
+            compute_toolbar_drop_target(
+                &row_bounds,
+                &tb_bounds,
+                point(px(100.0), px(200.0)),
+                "standard"
+            ),
             Some(ToolbarDropTarget::InsertNewRow { row_idx: 2 })
         );
         // Top edge band of row 0 -> new row 0
         assert_eq!(
-            compute_toolbar_drop_target(&row_bounds, &tb_bounds, point(px(100.0), px(104.0)), "formatting"),
+            compute_toolbar_drop_target(
+                &row_bounds,
+                &tb_bounds,
+                point(px(100.0), px(104.0)),
+                "formatting"
+            ),
             Some(ToolbarDropTarget::InsertNewRow { row_idx: 0 })
         );
         // Middle of row 0 before midpoint of standard -> col 0
         assert_eq!(
-            compute_toolbar_drop_target(&row_bounds, &tb_bounds, point(px(50.0), px(120.0)), "formatting"),
+            compute_toolbar_drop_target(
+                &row_bounds,
+                &tb_bounds,
+                point(px(50.0), px(120.0)),
+                "formatting"
+            ),
             Some(ToolbarDropTarget::InsertInRow {
                 row_idx: 0,
                 col_idx: 0
@@ -404,7 +421,12 @@ mod tests {
         );
         // Middle of row 0 between standard (mid 150) and reviewing (mid 400) -> col 1
         assert_eq!(
-            compute_toolbar_drop_target(&row_bounds, &tb_bounds, point(px(250.0), px(120.0)), "formatting"),
+            compute_toolbar_drop_target(
+                &row_bounds,
+                &tb_bounds,
+                point(px(250.0), px(120.0)),
+                "formatting"
+            ),
             Some(ToolbarDropTarget::InsertInRow {
                 row_idx: 0,
                 col_idx: 1
@@ -412,7 +434,12 @@ mod tests {
         );
         // Middle of row 0 past reviewing midpoint -> col 2
         assert_eq!(
-            compute_toolbar_drop_target(&row_bounds, &tb_bounds, point(px(600.0), px(120.0)), "formatting"),
+            compute_toolbar_drop_target(
+                &row_bounds,
+                &tb_bounds,
+                point(px(600.0), px(120.0)),
+                "formatting"
+            ),
             Some(ToolbarDropTarget::InsertInRow {
                 row_idx: 0,
                 col_idx: 2

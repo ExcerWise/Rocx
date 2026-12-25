@@ -920,7 +920,11 @@ fn borders_menu_targets_and_payloads_match_context_and_styles() {
     let t_none = border_target_payload(BorderTargetIcon::None, true, "thick");
     let t_none_borders = t_none["borders"].as_array().unwrap();
     assert_eq!(t_none_borders.len(), 6);
-    assert!(t_none_borders.iter().all(|b| b["val"] == "none" && b["sizeEighthsPt"] == 0));
+    assert!(
+        t_none_borders
+            .iter()
+            .all(|b| b["val"] == "none" && b["sizeEighthsPt"] == 0)
+    );
 
     let t_top = border_target_payload(BorderTargetIcon::Top, true, "thick");
     assert_eq!(t_top["borders"][0]["edge"], "top");

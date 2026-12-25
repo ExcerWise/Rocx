@@ -73,7 +73,7 @@ impl EditionHooks for FakeActionHooks {
     }
 }
 
-fn sample_descriptor() -> EditionActionDescriptor {
+pub(super) fn sample_descriptor() -> EditionActionDescriptor {
     EditionActionDescriptor {
         id: "test.action".to_owned(),
         label: "Test Action".to_owned(),
@@ -409,6 +409,8 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
                     category: Some("style".to_owned()),
                     category_label: Some("Styles".to_owned()),
                     actions: vec![EditionResultAction {
+                        fill_form: false,
+                        save_as: None,
                         label: "Jump to".to_owned(),
                         values: BTreeMap::from([("op".to_owned(), "jump".to_owned())]),
                         primary: false,
@@ -449,7 +451,9 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
     let mut desc = sample_descriptor();
     desc.fields.clear();
     dialog.open(desc);
-    dialog.execute(&RichHooks { fail_row: false }, &mut session, &profile, None).unwrap();
+    dialog
+        .execute(&RichHooks { fail_row: false }, &mut session, &profile, None)
+        .unwrap();
     assert_eq!(dialog.result_items.len(), 2);
     assert_eq!(
         dialog.result_category_summaries(),
@@ -470,7 +474,13 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
     // Row action merges overrides without mutating base dialog values.
     let overrides = BTreeMap::from([("op".to_owned(), "jump".to_owned())]);
     let out = dialog
-        .execute_result_action("0-2", &overrides, &RichHooks { fail_row: false }, &mut session, &profile)
+        .execute_result_action(
+            "0-2",
+            &overrides,
+            &RichHooks { fail_row: false },
+            &mut session,
+            &profile,
+        )
         .unwrap();
     assert_eq!(out.outcome.status_message, "ok:jump");
     assert_eq!(dialog.selected_result_id.as_deref(), Some("0-2"));
@@ -479,7 +489,13 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
     // Row action error keeps existing list visible so user can inspect again or pick another item.
     assert!(
         dialog
-            .execute_result_action("0-1", &overrides, &RichHooks { fail_row: true }, &mut session, &profile)
+            .execute_result_action(
+                "0-1",
+                &overrides,
+                &RichHooks { fail_row: true },
+                &mut session,
+                &profile
+            )
             .is_err()
     );
     assert_eq!(dialog.validation_error.as_deref(), Some("outdated finding"));
@@ -528,7 +544,10 @@ fn file_and_directory_path_fields_bind_text_slots_and_window_title_hint() {
     assert_eq!(dialog.text_slot_bindings().len(), 2);
     dialog.set_text_slot(0, "C:/docs/a.docx".to_owned());
     dialog.set_text_slot(1, "C:/out/result.docx".to_owned());
-    assert_eq!(dialog.values.get("tpl").map(String::as_str), Some("C:/docs/a.docx"));
+    assert_eq!(
+        dialog.values.get("tpl").map(String::as_str),
+        Some("C:/docs/a.docx")
+    );
     assert_eq!(
         dialog.values.get("out_dir").map(String::as_str),
         Some("C:/out/result.docx")
@@ -610,9 +629,21 @@ fn radio_field_controls_visibility_validation_and_keeps_text_slots_stable() {
     let mut dialog = EditionActionDialogState::default();
     dialog.open(desc);
     let action = dialog.action.as_ref().unwrap();
-    assert!(is_field_visible_for_radios(action, &dialog.values, "data_file"));
-    assert!(!is_field_visible_for_radios(action, &dialog.values, "odbc_conn"));
-    assert!(!is_field_visible_for_radios(action, &dialog.values, "odbc_query"));
+    assert!(is_field_visible_for_radios(
+        action,
+        &dialog.values,
+        "data_file"
+    ));
+    assert!(!is_field_visible_for_radios(
+        action,
+        &dialog.values,
+        "odbc_conn"
+    ));
+    assert!(!is_field_visible_for_radios(
+        action,
+        &dialog.values,
+        "odbc_query"
+    ));
     assert_eq!(dialog.text_slot_bindings().len(), 3);
     assert_eq!(dialog.text_slot_bindings()[1].1, "odbc_conn");
 
@@ -624,8 +655,16 @@ fn radio_field_controls_visibility_validation_and_keeps_text_slots_stable() {
     dialog.set_value("source_kind", "odbc".to_owned());
     dialog.set_value("data_file", String::new());
     let action = dialog.action.as_ref().unwrap();
-    assert!(!is_field_visible_for_radios(action, &dialog.values, "data_file"));
-    assert!(is_field_visible_for_radios(action, &dialog.values, "odbc_conn"));
+    assert!(!is_field_visible_for_radios(
+        action,
+        &dialog.values,
+        "data_file"
+    ));
+    assert!(is_field_visible_for_radios(
+        action,
+        &dialog.values,
+        "odbc_conn"
+    ));
     assert!(dialog.validate().is_err());
     dialog.set_value("odbc_conn", "DSN=quotes".to_owned());
     dialog.set_value("odbc_query", "SELECT a FROM t".to_owned());
@@ -655,11 +694,7 @@ fn highlight_range_roundtrips_millipoints_and_propagates_through_result_action()
 
     struct HighlightHooks;
     impl EditionHooks for HighlightHooks {
-        fn ui_actions(
-            &self,
-            _: &EditorSession,
-            _: &ProfilePaths,
-        ) -> Vec<EditionActionDescriptor> {
+        fn ui_actions(&self, _: &EditorSession, _: &ProfilePaths) -> Vec<EditionActionDescriptor> {
             vec![sample_descriptor()]
         }
 
@@ -694,7 +729,13 @@ fn highlight_range_roundtrips_millipoints_and_propagates_through_result_action()
     let mut dialog = EditionActionDialogState::default();
     dialog.open(sample_descriptor());
     let res = dialog
-        .execute_result_action("item-1", &BTreeMap::new(), &HighlightHooks, &mut session, &profile)
+        .execute_result_action(
+            "item-1",
+            &BTreeMap::new(),
+            &HighlightHooks,
+            &mut session,
+            &profile,
+        )
         .expect("result action ok");
     assert_eq!(res.highlights.len(), 1);
     assert_eq!(
@@ -718,8 +759,7 @@ fn highlight_range_roundtrips_millipoints_and_propagates_through_result_action()
         primary: true,
         ..EditionHighlightRange::default()
     };
-    let resolved_para =
-        crate::ui::ruler::resolve_inspector_highlights(&layout, &[empty_para_hl]);
+    let resolved_para = crate::ui::ruler::resolve_inspector_highlights(&layout, &[empty_para_hl]);
     assert_eq!(resolved_para.len(), 1);
     assert!(resolved_para[0].rects_pt[0].width() >= 28.0);
     assert!(resolved_para[0].rects_pt[0].height() >= 14.0);
@@ -729,8 +769,7 @@ fn highlight_range_roundtrips_millipoints_and_propagates_through_result_action()
 fn visibility_rules_validation_regex_help_and_file_or_dir_slot() {
     use super::is_field_visible_in_dialog;
     use crate::launcher::{
-        EditionActionChrome, EditionActionField, EditionFieldRegexHelp,
-        EditionFieldVisibilityRule,
+        EditionActionChrome, EditionActionField, EditionFieldRegexHelp, EditionFieldVisibilityRule,
     };
 
     let descriptor = EditionActionDescriptor {
@@ -839,4 +878,93 @@ fn visibility_rules_validation_regex_help_and_file_or_dir_slot() {
     ));
     assert!(chrome.shows_regex_help(&descriptor, &dialog.values, "query"));
     assert!(dialog.validate_with_chrome(Some(&chrome)).is_err());
+}
+
+#[test]
+fn history_restores_safe_inputs_but_never_secrets_destinations_or_stale_options() {
+    let mut descriptor = sample_descriptor();
+    for (id, save_mode) in [("read", false), ("save", true)] {
+        descriptor.fields.push(EditionActionField {
+            id: id.into(),
+            label: id.into(),
+            placeholder: String::new(),
+            kind: EditionFieldKind::FilePath {
+                filters: Vec::new(),
+                save_mode,
+                default_filename: None,
+            },
+            default_value: String::new(),
+            required: false,
+        });
+    }
+    let mut state = EditionActionDialogState::default();
+    state.open(descriptor.clone());
+    let history = BTreeMap::from([
+        ("secret".into(), vec!["other".into()]),
+        ("mode".into(), vec!["removed".into()]),
+        ("output".into(), vec!["suggestion".into()]),
+        ("read".into(), vec!["source".into()]),
+        ("save".into(), vec!["destination".into()]),
+    ]);
+    state.update_history(history.clone(), true);
+    assert_eq!(state.values["secret"], "pw");
+    assert_eq!(state.values["mode"], descriptor.fields[3].default_value);
+    assert_eq!(state.values["output"], "");
+    assert_eq!(state.values["save"], "");
+    assert_eq!(state.values["read"], "source");
+    assert_eq!(state.history.len(), 2);
+    assert_eq!(state.history["output"], ["suggestion"]);
+    state.result_message = Some("old source".into());
+    state.result_details.push("old result".into());
+    state.set_value("read", "edited".into());
+    assert!(state.result_details.is_empty());
+    assert!(state.result_message.is_none());
+    state.update_history(history, false);
+    assert_eq!(state.values["read"], "edited");
+    state.open(descriptor);
+    assert!(state.history.is_empty());
+    assert_eq!(state.values["read"], "");
+}
+
+#[test]
+fn restored_radio_controls_required_fields_before_input_binding() {
+    let mut descriptor = sample_descriptor();
+    descriptor.fields[3].id = "operation".into();
+    descriptor.fields[3].kind = EditionFieldKind::Radio {
+        options: vec![
+            crate::launcher::EditionRadioOption {
+                value: "a".into(),
+                label: "A".into(),
+                visible_fields: vec!["output".into()],
+            },
+            crate::launcher::EditionRadioOption {
+                value: "b".into(),
+                label: "B".into(),
+                visible_fields: vec![],
+            },
+        ],
+    };
+    descriptor.fields[3].default_value = "a".into();
+    let mut state = EditionActionDialogState::default();
+    state.open(descriptor);
+    assert!(state.validate().is_err());
+    assert_eq!(state.selected_operation_label(), Some("A"));
+    assert_eq!(
+        state.first_visible_input(None),
+        Some(EDITION_ACTION_INPUT_KEYS[0])
+    );
+    state.update_history(
+        BTreeMap::from([("operation".into(), vec!["b".into()])]),
+        true,
+    );
+    assert!(state.validate().is_ok());
+    assert_eq!(state.selected_operation_label(), Some("B"));
+    assert_eq!(
+        state.first_visible_input(None),
+        Some(EDITION_ACTION_INPUT_KEYS[1])
+    );
+    state.result_details.push("previous mode".into());
+    state.set_value("operation", "a".into());
+    assert!(state.result_details.is_empty());
+    assert!(state.validate().is_err());
 }

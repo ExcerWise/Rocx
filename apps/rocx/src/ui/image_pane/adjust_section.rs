@@ -152,7 +152,9 @@ pub(crate) fn render_image_settings_pane_body(props: &ImagePaneProps<'_>, cx: &A
         .overflow_y_scrollbar()
         .py_3()
         .pl_3()
-        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(12.0)))
+        .pr(px(
+            crate::ui::side_panes::side_pane_scroll_padding_right_px(12.0),
+        ))
         .gap_3()
         .child(render_size_section(props, cat, cx))
         .child(section_divider(props.tokens))

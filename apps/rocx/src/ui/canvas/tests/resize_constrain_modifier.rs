@@ -1,12 +1,12 @@
 use gpui_kit::Modifiers;
 
+use super::super::paint::format_rotation_readout;
+use super::super::{CanvasRenderFrame, DocumentViewportGeometry, RulerUnit};
 use super::super::{
     DrawingHandleKind, DrawingSnapGrid, is_drawing_resize_constrain_modifier,
     is_drawing_rotation_snap_modifier, preview_drawing_drag_constrained,
     snap_drawing_drag_delta_with_origin,
 };
-use super::super::paint::format_rotation_readout;
-use super::super::{CanvasRenderFrame, DocumentViewportGeometry, RulerUnit};
 use crate::ui::canvas_interaction::DrawingHandleCursorExt;
 use gpui_kit::CursorStyle;
 use rocx_commands::{EditorSession, SessionConfig};
@@ -57,12 +57,8 @@ fn snapped_drag_delta_with_constrained_preview_preserves_aspect_ratio() {
             alt_bypass: false,
         },
     );
-    let preview = preview_drawing_drag_constrained(
-        init,
-        DrawingHandleKind::BottomRight,
-        snapped,
-        true,
-    );
+    let preview =
+        preview_drawing_drag_constrained(init, DrawingHandleKind::BottomRight, snapped, true);
     assert!((preview.width() / preview.height() - 2.0).abs() < 1e-9);
     assert!((preview.width() - 240.0).abs() < 1e-9);
     assert!((preview.height() - 120.0).abs() < 1e-9);
@@ -82,7 +78,12 @@ fn canvas_render_frame_hit_tests_and_reports_rotated_handle_cursors() {
         selection_rects: Vec::new(),
         caret_rect: None,
         ime_rects: Vec::new(),
-        selected_drawing: Some((NodeId(42), 0, kurbo::Rect::new(150.0, 50.0, 250.0, 250.0), true)),
+        selected_drawing: Some((
+            NodeId(42),
+            0,
+            kurbo::Rect::new(150.0, 50.0, 250.0, 250.0),
+            true,
+        )),
         selected_drawing_is_shape: false,
         selected_drawing_is_embedded_object: false,
         selected_drawing_crop: rocx_layout::CropRectFraction::default(),

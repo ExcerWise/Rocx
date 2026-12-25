@@ -294,10 +294,7 @@ fn free_rotation_parse_format_command_and_ctrl_5_deg_step() {
         ImageSidebarModel::parse_rotation_input("45 deg"),
         Some(45.0)
     );
-    assert_eq!(
-        ImageSidebarModel::parse_rotation_input("-15"),
-        Some(345.0)
-    );
+    assert_eq!(ImageSidebarModel::parse_rotation_input("-15"), Some(345.0));
     assert_eq!(ImageSidebarModel::parse_rotation_input("360"), Some(0.0));
     assert_eq!(ImageSidebarModel::parse_rotation_input("4000"), None);
     assert_eq!(ImageSidebarModel::parse_rotation_input("NaN"), None);

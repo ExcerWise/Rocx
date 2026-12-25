@@ -543,7 +543,10 @@ impl RotatedViewport<'_> {
         point(
             self.bounds.origin.x + px((self.page.screen_x_px + pt.0 * self.zoom) as f32),
             self.bounds.origin.y
-                + px((self.page.screen_y_px + (pt.1 - self.page.visible_y_min_pt) * self.zoom) as f32),
+                + px(
+                    (self.page.screen_y_px + (pt.1 - self.page.visible_y_min_pt) * self.zoom)
+                        as f32,
+                ),
         )
     }
 
@@ -749,11 +752,9 @@ pub(super) fn paint_drawing_overlay_quads(
         let top_x = box_bounds.origin.x + box_bounds.size.width * 0.5;
         let top_y = box_bounds.origin.y;
         let knob_y = bounds.origin.y
-            + px(
-                (page.screen_y_px
-                    + (active_rect.y0 - 18.0 / vp.zoom - page.visible_y_min_pt)
-                        * frame.geometry.zoom) as f32,
-            );
+            + px((page.screen_y_px
+                + (active_rect.y0 - 18.0 / vp.zoom - page.visible_y_min_pt) * frame.geometry.zoom)
+                as f32);
         if knob_y < top_y {
             window.paint_quad(fill(
                 Bounds {

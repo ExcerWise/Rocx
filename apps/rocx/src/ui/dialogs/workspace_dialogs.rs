@@ -201,6 +201,7 @@ impl AppWorkspaceView {
                 self.dialog_host.release_equation_preview();
                 self.dialog_host.release_barcode_preview();
                 self.dialog_host.release_convert_master_previews();
+                self.dialog_host.edition_action.forget_thumbnails();
                 persist_and_close_dialog_window(self, window, cx);
                 if had_open_window {
                     focus_after_modal_dialog_close(self, window, cx);

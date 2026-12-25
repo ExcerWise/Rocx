@@ -427,7 +427,9 @@ fn document_properties_external_docx_and_edition_extra_fields_roundtrip() {
     let dir = tempfile::tempdir().expect("tempdir");
     let target = dir.path().join("linked.docx");
     let mut blank = EditorSession::new_blank(SessionConfig::default()).expect("blank");
-    let bytes = blank.export_to_bytes(rocx_io::FormatId::Docx).expect("export");
+    let bytes = blank
+        .export_to_bytes(rocx_io::FormatId::Docx)
+        .expect("export");
     std::fs::write(&target, bytes).expect("write");
 
     let sandbox = rocx_commands::PathSandbox::confined(

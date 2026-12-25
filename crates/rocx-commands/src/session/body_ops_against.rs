@@ -552,6 +552,18 @@ impl EditorSession {
         })
     }
 
+    /// Share document services with an independent, non-recovering session.
+    /// The caller must also apply the active session policy before processing.
+    pub fn isolated_document_config(&self) -> SessionConfig {
+        SessionConfig {
+            sandbox: self.sandbox().clone(),
+            sandbox_loader: Some(self.sandbox_loader().clone()),
+            security_providers: Some(self.security_providers().clone()),
+            allow_autorecover: false,
+            ..self.clone_ephemeral_config()
+        }
+    }
+
     pub(crate) fn clone_ephemeral_config(&self) -> SessionConfig {
         SessionConfig {
             font_registry: Some(Arc::clone(&self.fonts)),

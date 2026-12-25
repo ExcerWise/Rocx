@@ -718,7 +718,10 @@ fn toolbar_color_parsing_and_contrast() {
     assert_eq!(rgb_hex_str_to_u24("nothex"), None);
 
     assert_eq!(highlight_color_to_rgb(HighlightColor::None), None);
-    assert_eq!(highlight_color_to_rgb(HighlightColor::Yellow), Some(0xFFFF00));
+    assert_eq!(
+        highlight_color_to_rgb(HighlightColor::Yellow),
+        Some(0xFFFF00)
+    );
     assert_eq!(highlight_name_to_rgb("yellow"), Some(0xFFFF00));
     assert_eq!(highlight_name_to_rgb("darkBlue"), Some(0x000080));
     assert_eq!(highlight_name_to_rgb("none"), None);

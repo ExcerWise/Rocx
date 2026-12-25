@@ -657,9 +657,7 @@ fn dialog_host_deferred_mount_tracks_generation_and_deduplicates_syncs() {
     assert!(host.should_mount_dialog(ActiveDialog::Font));
 }
 
-fn assert_modeless_and_modal_edition_slots_isolated(
-    host: &mut super::super::DialogHost,
-) {
+fn assert_modeless_and_modal_edition_slots_isolated(host: &mut super::super::DialogHost) {
     use crate::launcher::{
         EditionActionCategory, EditionActionDescriptor, EditionActionResultItem,
     };
@@ -700,7 +698,10 @@ fn assert_modeless_and_modal_edition_slots_isolated(
         Some("pro.quality.inspect")
     );
     assert_eq!(modeless_ref.result_items.len(), 1);
-    assert_eq!(modeless_ref.selected_result_category.as_deref(), Some("style"));
+    assert_eq!(
+        modeless_ref.selected_result_category.as_deref(),
+        Some("style")
+    );
     assert_eq!(modeless_ref.selected_result_id.as_deref(), Some("q-1"));
 
     let modal_ref = host.edition_action_state(EditionActionSlot::Modal);

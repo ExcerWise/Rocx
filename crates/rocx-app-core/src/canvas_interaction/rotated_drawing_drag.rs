@@ -4,8 +4,7 @@ use super::{
     commit_drawing_drag_constrained, compute_crop_horizontal, compute_crop_vertical,
     drawing_handle_positions_for_drawing, drawing_is_floating, find_drawing_box,
     hit_test_drawing_handle_for_drawing, json, preview_crop_drag, preview_drawing_drag,
-    preview_drawing_drag_constrained, read_existing_drawing_crop,
-    read_existing_drawing_extent_emu,
+    preview_drawing_drag_constrained, read_existing_drawing_crop, read_existing_drawing_extent_emu,
 };
 
 /// Angular increment in degrees applied when `Ctrl` is held during rotation.
@@ -176,7 +175,10 @@ fn shift_rect_from_local_preview(
     rotation_deg: f64,
 ) -> kurbo::Rect {
     let c0 = unrotated_rect.center();
-    let dc_local = (local_preview.center().x - c0.x, local_preview.center().y - c0.y);
+    let dc_local = (
+        local_preview.center().x - c0.x,
+        local_preview.center().y - c0.y,
+    );
     let dc_page = rotate_vec(dc_local, rotation_deg);
     let half_w = local_preview.width() * 0.5;
     let half_h = local_preview.height() * 0.5;
@@ -324,10 +326,22 @@ fn commit_crop_handle_drag_rotated(
     } else {
         1.0
     };
-    let (left, right, new_width_emu) =
-        compute_crop_horizontal(kind, cur_left, cur_right, local_delta.0, width_pt, cur_w_emu);
-    let (top, bottom, new_height_emu) =
-        compute_crop_vertical(kind, cur_top, cur_bottom, local_delta.1, height_pt, cur_h_emu);
+    let (left, right, new_width_emu) = compute_crop_horizontal(
+        kind,
+        cur_left,
+        cur_right,
+        local_delta.0,
+        width_pt,
+        cur_w_emu,
+    );
+    let (top, bottom, new_height_emu) = compute_crop_vertical(
+        kind,
+        cur_top,
+        cur_bottom,
+        local_delta.1,
+        height_pt,
+        cur_h_emu,
+    );
     let mut params = json!({
         "drawingId": drawing_id.0,
         "left": left,

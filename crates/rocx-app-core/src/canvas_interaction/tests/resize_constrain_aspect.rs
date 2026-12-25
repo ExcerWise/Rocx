@@ -135,8 +135,12 @@ fn preview_constrained_fallbacks_for_unconstrained_non_resize_degenerate_and_non
     );
     // Degenerate zero-size rect falls back cleanly without NaN.
     let degen = kurbo::Rect::new(10.0, 20.0, 10.0, 70.0);
-    let out = preview_drawing_drag_constrained(degen, DrawingHandleKind::BottomRight, (20.0, 5.0), true);
-    assert_eq!(out, preview_drawing_drag(degen, DrawingHandleKind::BottomRight, (20.0, 5.0)));
+    let out =
+        preview_drawing_drag_constrained(degen, DrawingHandleKind::BottomRight, (20.0, 5.0), true);
+    assert_eq!(
+        out,
+        preview_drawing_drag(degen, DrawingHandleKind::BottomRight, (20.0, 5.0))
+    );
 }
 
 #[test]

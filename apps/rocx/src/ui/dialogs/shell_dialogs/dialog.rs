@@ -688,7 +688,11 @@ pub(in super::super) fn build_document_properties_dialog(
                             .text_color(cx.theme().muted_foreground)
                             .child(field.label.clone()),
                     )
-                    .child(input_control_full_width_disabled(host, key, st.is_read_only))
+                    .child(input_control_full_width_disabled(
+                        host,
+                        key,
+                        st.is_read_only,
+                    ))
                     .when(!field.hint.is_empty(), |col| {
                         col.child(
                             div()

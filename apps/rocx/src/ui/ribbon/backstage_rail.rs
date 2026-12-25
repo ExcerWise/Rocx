@@ -254,7 +254,9 @@ pub fn render_file_backstage(props: &BackstageProps<'_>, cx: &App) -> AnyElement
                 .w_full()
                 .ps(px(BACKSTAGE_PANEL_PAD_X_PX), cx)
                 .pe(
-                    px(nav_scroll_content_padding_right_px(BACKSTAGE_PANEL_PAD_X_PX)),
+                    px(nav_scroll_content_padding_right_px(
+                        BACKSTAGE_PANEL_PAD_X_PX,
+                    )),
                     cx,
                 )
                 .py_5()
@@ -266,7 +268,9 @@ pub fn render_file_backstage(props: &BackstageProps<'_>, cx: &App) -> AnyElement
             .w_full()
             .ps(px(BACKSTAGE_PANEL_PAD_X_PX), cx)
             .pe(
-                px(nav_scroll_content_padding_right_px(BACKSTAGE_PANEL_PAD_X_PX)),
+                px(nav_scroll_content_padding_right_px(
+                    BACKSTAGE_PANEL_PAD_X_PX,
+                )),
                 cx,
             )
             .py_5()
@@ -1156,9 +1160,12 @@ pub fn render_active_side_pane(props: &SidePaneProps<'_>, cx: &App) -> Option<An
         ActivePanel::VersionHistory => Some(render_version_history_pane(props.version_pane, cx)),
         ActivePanel::ImageSettings => Some(render_image_settings_pane(props.image_pane, cx)),
         ActivePanel::TableSettings => Some(render_table_settings_pane(props.table_pane, cx)),
-        ActivePanel::EditionSidePanel => Some(
-            crate::ui::edition_side_pane::render_edition_side_pane_body(props.edition_side_pane, cx),
-        ),
+        ActivePanel::EditionSidePanel => {
+            Some(crate::ui::edition_side_pane::render_edition_side_pane_body(
+                props.edition_side_pane,
+                cx,
+            ))
+        }
     }
 }
 

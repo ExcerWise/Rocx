@@ -76,9 +76,9 @@ use crate::ui::AppWorkspaceView;
 use crate::ui::canvas_interaction::DrawingHandleCursorExt as _;
 pub use crate::ui::canvas_interaction::{
     CanvasContextMenuSnapshot, CanvasFormClickOutcome, DrawingDragCommitArgs, DrawingHandleKind,
-    DrawingHandleLayoutOpts, DrawingHit, DrawingSnapGrid, EquationHit, HeaderFooterCanvasOverlay, HeaderFooterPill,
-    HeaderFooterPillAction, InlineFormPickerKind, InlineFormPickerState, SafeClickLink,
-    TextBoxCanvasBadge, active_sdt_for_session, apply_canvas_form_click,
+    DrawingHandleLayoutOpts, DrawingHit, DrawingSnapGrid, EquationHit, HeaderFooterCanvasOverlay,
+    HeaderFooterPill, HeaderFooterPillAction, InlineFormPickerKind, InlineFormPickerState,
+    SafeClickLink, TextBoxCanvasBadge, active_sdt_for_session, apply_canvas_form_click,
     apply_inline_form_picker_choice, apply_inline_form_picker_date, build_context_menu_snapshot,
     click_link_at_page_point, commit_drawing_drag, commit_drawing_drag_constrained,
     commit_drawing_drag_rotated, commit_drawing_rotation_drag, commit_text_move_range,

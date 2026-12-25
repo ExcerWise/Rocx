@@ -952,8 +952,7 @@ impl AppWorkspaceView {
         self.inspector_highlights = highlights;
         self.inspector_highlights_doc_id = Some(self.state.session.document_id().clone());
         self.inspector_highlights_revision = Some(self.state.session.store().revision());
-        self.inspector_highlights_generation =
-            self.inspector_highlights_generation.wrapping_add(1);
+        self.inspector_highlights_generation = self.inspector_highlights_generation.wrapping_add(1);
         self.last_canvas_pipeline_key = None;
     }
 
@@ -965,8 +964,7 @@ impl AppWorkspaceView {
         self.inspector_highlights.clear();
         self.inspector_highlights_doc_id = None;
         self.inspector_highlights_revision = None;
-        self.inspector_highlights_generation =
-            self.inspector_highlights_generation.wrapping_add(1);
+        self.inspector_highlights_generation = self.inspector_highlights_generation.wrapping_add(1);
         self.last_canvas_pipeline_key = None;
     }
 }

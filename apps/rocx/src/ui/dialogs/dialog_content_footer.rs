@@ -635,6 +635,10 @@ pub(super) fn cleanup_closed_dialog(
     if closed_dialog == ActiveDialog::ConvertToMasterDocument {
         ws.dialog_host.release_convert_master_previews();
     }
+    if closed_dialog == ActiveDialog::EditionAction {
+        ws.dialog_host.edition_action.stop_background_action();
+        ws.dialog_host.edition_action.forget_thumbnails();
+    }
     focus_after_modal_dialog_close(ws, window, cx);
     cx.notify();
     maybe_open_pending_startup_update(ws, closed_dialog, cx);
@@ -669,6 +673,8 @@ pub(in super::super) fn close_active_modal(
     ws.dialog_host.release_equation_preview();
     ws.dialog_host.release_barcode_preview();
     ws.dialog_host.release_convert_master_previews();
+    ws.dialog_host.edition_action.stop_background_action();
+    ws.dialog_host.edition_action.forget_thumbnails();
     persist_and_close_dialog_window(ws, window, cx);
     focus_after_modal_dialog_close(ws, window, cx);
     cx.notify();

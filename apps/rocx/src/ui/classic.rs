@@ -90,7 +90,6 @@ pub struct ClassicMenuBarState {
 }
 
 mod classic_operations;
-use self::classic_operations::{resolve_recent_submenu_max_widths_px, visible_classic_menu_count};
 pub use self::classic_operations::{
     all_classic_menu_label_keys, should_activate_trigger_on_click,
     toggle_classic_toolbar_visibility, visible_classic_menus, visible_classic_toolbars,
@@ -105,6 +104,7 @@ pub(crate) use self::classic_operations::{
     classic_menu_scroll_max_height, classic_menu_scroll_max_height_for_scale,
     count_classic_menu_entries,
 };
+use self::classic_operations::{resolve_recent_submenu_max_widths_px, visible_classic_menu_count};
 
 mod append;
 pub use self::append::render_classic_chrome;

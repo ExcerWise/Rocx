@@ -406,6 +406,8 @@ impl DialogHost {
     }
 
     pub(crate) fn take_pending_gpu_drops(&mut self) -> Vec<Arc<RenderImage>> {
+        self.edition_action
+            .drain_thumbnails(&mut self.pending_gpu_drops);
         std::mem::take(&mut self.pending_gpu_drops)
     }
 

@@ -622,7 +622,10 @@ fn backstage_open_close_focus_transitions_focus_root_on_open_and_canvas_on_close
     chrome.backstage_section = crate::state::BackstageSection::Export;
     let on_open = select_ribbon_tab_state(&mut chrome, "file", &mut loaded);
     assert!(chrome.backstage_open);
-    assert_eq!(chrome.backstage_section, crate::state::BackstageSection::Overview);
+    assert_eq!(
+        chrome.backstage_section,
+        crate::state::BackstageSection::Overview
+    );
     assert!(!loaded);
     assert_eq!(on_open, Some(BackstageFocusTarget::WorkspaceRoot));
 
@@ -631,7 +634,10 @@ fn backstage_open_close_focus_transitions_focus_root_on_open_and_canvas_on_close
     let (handled_esc, on_esc) = handle_workspace_escape_state(&mut chrome);
     assert!(handled_esc);
     assert!(!chrome.backstage_open);
-    assert_eq!(chrome.backstage_section, crate::state::BackstageSection::Overview);
+    assert_eq!(
+        chrome.backstage_section,
+        crate::state::BackstageSection::Overview
+    );
     assert_eq!(on_esc, Some(BackstageFocusTarget::Canvas));
 
     // Re-open via File, switch to Export, then close by selecting Tools tab -> resets section and restores canvas focus.
@@ -640,7 +646,10 @@ fn backstage_open_close_focus_transitions_focus_root_on_open_and_canvas_on_close
     chrome.backstage_section = crate::state::BackstageSection::Export;
     let on_tab_click = select_ribbon_tab_state(&mut chrome, "tools", &mut loaded);
     assert!(!chrome.backstage_open);
-    assert_eq!(chrome.backstage_section, crate::state::BackstageSection::Overview);
+    assert_eq!(
+        chrome.backstage_section,
+        crate::state::BackstageSection::Overview
+    );
     assert_eq!(chrome.active_ribbon_tab, "tools");
     assert_eq!(on_tab_click, Some(BackstageFocusTarget::Canvas));
 

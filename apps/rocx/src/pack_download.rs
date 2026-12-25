@@ -282,7 +282,9 @@ fn prepare_dictionary_bundle_pack(
         .files
         .iter()
         .find(|f| f.role == PackFileRole::BundleZip)
-        .ok_or_else(|| PackDownloadError::InvalidPack("missing bundle zip catalog entry".to_owned()))?;
+        .ok_or_else(|| {
+            PackDownloadError::InvalidPack("missing bundle zip catalog entry".to_owned())
+        })?;
 
     let raw_zip = fetch_verified_file(fetcher, bundle_file, MAX_DICTIONARY_BYTES)?;
     let raw_pairs = extract_bundle_pairs(&raw_zip)?;
@@ -448,9 +450,8 @@ fn validate_bundle_entries(
         )));
     }
 
-    let mut entries = Vec::with_capacity(
-        selected_languages.map_or(spec.members.len(), BTreeSet::len),
-    );
+    let mut entries =
+        Vec::with_capacity(selected_languages.map_or(spec.members.len(), BTreeSet::len));
     for member in spec.members {
         let Some(pair) = pairs.remove(member.language) else {
             return Err(PackDownloadError::InvalidPack(format!(
