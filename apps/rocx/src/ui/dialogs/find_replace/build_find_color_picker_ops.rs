@@ -824,14 +824,6 @@ pub(super) fn build_find_replace_action_row(
     row.into_any_element()
 }
 
-pub(in super::super) const fn word_count_dialog_height_px(has_selection: bool) -> f32 {
-    if has_selection {
-        WORD_COUNT_DIALOG_WITH_SELECTION_HEIGHT_PX
-    } else {
-        WORD_COUNT_DIALOG_HEIGHT_PX
-    }
-}
-
 pub(super) fn word_count_section_heading(title: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
         .text_xs()

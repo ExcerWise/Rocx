@@ -173,6 +173,7 @@ class MainActivity : ComponentActivity() {
 
     private var activeDialog by mutableStateOf<ActiveTabletDialog?>(null)
     private var darkUi by mutableStateOf(false)
+    private var wordCountMethodId by mutableStateOf(dev.rocx.dialogs.WordCountMethodOption.UAX29.id)
     private var savedChromeMode by mutableStateOf(ChromeMode.RIBBON)
     private var savedRibbonCollapsed by mutableStateOf(false)
     private var savedCustomQatSlotIds by mutableStateOf(QatSlotRegistry.DEFAULT_QAT_SLOTS)
@@ -284,6 +285,7 @@ class MainActivity : ComponentActivity() {
         val initialPolicy = editionIntegration.currentPolicy()
         isNetworkBlocked = BuildConfig.IS_AIRGAPPED || initialPolicy.blockExternalNetwork
         darkUi = loadDarkUiPreference()
+        wordCountMethodId = loadWordCountMethodPreference()
         toolbarPrefsStore = ToolbarPreferencesStore(
             SharedPreferencesToolbarBackend(getSharedPreferences(UI_PREFS_NAME, MODE_PRIVATE)),
         )
@@ -574,6 +576,7 @@ class MainActivity : ComponentActivity() {
             compareOriginalPath = compareOriginalPath,
             compareRevisedPath = compareRevisedPath,
             masterSubdocPath = masterSubdocPath,
+            wordCountMethodId = wordCountMethodId,
         )
 
     private fun buildDialogHostCallbacks(): DialogHostCallbacks = DialogHostCallbacks(
@@ -630,6 +633,7 @@ class MainActivity : ComponentActivity() {
         onExportLosslessFormat = { formatId ->
             launchSaveAs(formatIdOverride = formatId, closeAfterSave = false)
         },
+        onSaveWordCountMethod = { methodId -> updateWordCountMethod(methodId) },
     )
 
     private fun checkStartupRecoveryDrafts() {
@@ -1011,6 +1015,35 @@ class MainActivity : ComponentActivity() {
     private fun loadDarkUiPreference(): Boolean =
         getSharedPreferences(UI_PREFS_NAME, MODE_PRIVATE).getBoolean(KEY_DARK_UI, false)
 
+    private fun loadWordCountMethodPreference(): String {
+        val raw = getSharedPreferences(UI_PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_WORD_COUNT_METHOD, dev.rocx.dialogs.WordCountMethodOption.UAX29.id)
+        return dev.rocx.dialogs.WordCountMethodOption.fromId(raw).id
+    }
+
+    private fun updateWordCountMethod(methodId: String) {
+        val normalized = dev.rocx.dialogs.WordCountMethodOption.fromId(methodId).id
+        wordCountMethodId = normalized
+        getSharedPreferences(UI_PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(KEY_WORD_COUNT_METHOD, normalized)
+            .apply()
+        val rt = runtime ?: return
+        val session = activeSession ?: return
+        lifecycleScope.launch {
+            runCatching {
+                val updated = withContext(Dispatchers.IO) {
+                    session.doc.executeCommand(
+                        "view.setWordCountMethod",
+                        """{"method":"$normalized"}""",
+                    )
+                    buildRefreshedSessionSnapshot(rt, session)
+                }
+                activeSession = updated
+            }
+        }
+    }
+
     private fun updateViewMode(mode: ViewModeOption) {
         val rt = runtime ?: return
         val session = activeSession ?: return
@@ -1353,6 +1386,12 @@ class MainActivity : ComponentActivity() {
         runCatching {
             doc.executeSlotAction("view.chrome_mode", "\"${chromeMode.id}\"")
         }
+        runCatching {
+            doc.executeCommand(
+                "view.setWordCountMethod",
+                """{"method":"$wordCountMethodId"}""",
+            )
+        }
         val summary = doc.summary()
         val pages = doc.pageMetrics()
         val badges = rt.statusBadges(doc)
@@ -1399,5 +1438,6 @@ class MainActivity : ComponentActivity() {
         private const val AUTO_RECOVER_INTERVAL_MS = 30_000L
         private const val UI_PREFS_NAME = "rocx_ui_prefs"
         private const val KEY_DARK_UI = "dark_ui"
+        private const val KEY_WORD_COUNT_METHOD = "word_count_method"
     }
 }

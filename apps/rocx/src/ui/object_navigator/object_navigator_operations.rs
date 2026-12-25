@@ -492,11 +492,12 @@ pub fn compute_heading_word_char_stats(
     prefix_words.push(0_usize);
     prefix_chars.push(0_usize);
 
+    let method = session.word_count_method();
     for (ord, &pid) in body_paragraphs.iter().enumerate() {
         para_ord.insert(pid, ord);
         let (w, c) = find_element_in_part(main_part, pid).map_or((0, 0), |elem| {
             let text = project_final_paragraph_text(elem);
-            (text.split_whitespace().count(), text.chars().count())
+            (count_words_in_text(&text, method), text.chars().count())
         });
         let prev_w = prefix_words.last().copied().unwrap_or(0);
         let prev_c = prefix_chars.last().copied().unwrap_or(0);

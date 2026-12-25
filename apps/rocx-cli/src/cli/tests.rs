@@ -166,6 +166,8 @@ fn assert_parses_inspect_and_run_targets() {
         "--limit",
         "10",
         "--include-runs",
+        "--word-count-method",
+        "microsoftWord",
         "--automation-confined",
         "--json",
     ]))
@@ -185,6 +187,7 @@ fn assert_parses_inspect_and_run_targets() {
             offset: Some(2),
             limit: Some(10),
             include_runs: true,
+            word_count_method: Some(rocx_api::WordCountMethod::MicrosoftWord),
             profile_dir: None,
             locale: None,
             author: None,
@@ -196,6 +199,17 @@ fn assert_parses_inspect_and_run_targets() {
             },
             json: true,
         }))
+    );
+
+    assert!(
+        parse_cli_args(args(&[
+            "rocx-cli",
+            "inspect",
+            "report.docx",
+            "--word-count-method",
+            "unknownMethod",
+        ]))
+        .is_err()
     );
 
     let key_hex = "0123456789abcdef".repeat(4);

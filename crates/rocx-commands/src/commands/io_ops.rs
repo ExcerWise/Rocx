@@ -9,7 +9,7 @@ use rocx_contracts::{
     DocumentCoreProperties, DocumentCustomProperty, DocumentViewMode, DuplexMode, EditorMode,
     GridConfig, MarkupViewMode, PageSpreadMode, PrintColorMode, PrintCommentsMode,
     PrintPreviewGrid, SplitViewMode, TemplateTargetPolicy, UiScale, UiThemePreference,
-    validate_custom_properties_list,
+    WordCountMethod, validate_custom_properties_list,
 };
 use rocx_i18n::{Locale, TextDirection};
 use rocx_io::{FormatId, ImportOptions, IoError, TemplateOpenMode};
@@ -335,6 +335,14 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
     );
     register_cmd(
         entries,
+        "view.setWordCountMethod",
+        false,
+        false,
+        can_always,
+        exec_view_set_word_count_method,
+    );
+    register_cmd(
+        entries,
         "view.toggleStyleSpotlight",
         false,
         false,
@@ -390,7 +398,7 @@ use self::view::{
     can_toggle_split_view, can_view_print_preview, exec_view_chrome_mode, exec_view_direction,
     exec_view_print_preview, exec_view_set_editor_mode, exec_view_set_page_spread,
     exec_view_set_print_preview_grid, exec_view_set_split_ratio, exec_view_set_theme,
-    exec_view_set_view_mode, exec_view_set_zoom, exec_view_toggle_full_screen,
+    exec_view_set_view_mode, exec_view_set_word_count_method, exec_view_set_zoom, exec_view_toggle_full_screen,
     exec_view_toggle_hide_whitespace, exec_view_toggle_split_side_by_side,
     exec_view_toggle_split_view, exec_view_zoom_fit_page, exec_view_zoom_fit_width,
     exec_view_zoom_in, exec_view_zoom_optimal, exec_view_zoom_out, inspect_attached_template_opt,

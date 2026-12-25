@@ -3,7 +3,8 @@ use super::{
     EditorMode, EditorSession, IoError, MAX_ZOOM, MIN_OPTIMAL_CONTENT_WIDTH_PT, MIN_ZOOM,
     MarkupViewMode, OoxmlPackage, PageSpreadMode, Path, PrintPreviewGrid, SplitViewMode,
     StoreRejection, StoryScope, TemplateUpdateOutcome, TextDirection, TrackedAuthoringEngine,
-    UiThemePreference, VIEWPORT_FIT_PADDING_PT, Value, apply_attached_template_on_open,
+    UiThemePreference, VIEWPORT_FIT_PADDING_PT, Value, WordCountMethod,
+    apply_attached_template_on_open,
     enabled_state, inspect_attached_template, json, localized_disabled, localized_reason,
     obj_or_empty, opt_bool, opt_f64, opt_str, read_document_protection, read_tracking_settings,
     reject_unknown_keys, req_f64, req_str,
@@ -695,4 +696,19 @@ pub(super) fn exec_view_set_theme(
     let prev = session.ui_theme_preference();
     session.set_ui_theme_preference(next);
     Ok((prev != next, json!({ "theme": ui_theme_str(next) })))
+}
+
+pub(super) fn exec_view_set_word_count_method(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(map, &["method"])?;
+    let raw = req_str(map, "method")?;
+    let next = WordCountMethod::parse_str(raw).ok_or_else(|| {
+        CommandError::BadRequest(format!("unsupported word count method `{raw}`"))
+    })?;
+    let prev = session.word_count_method();
+    session.set_word_count_method(next);
+    Ok((prev != next, json!({ "method": next.as_str() })))
 }

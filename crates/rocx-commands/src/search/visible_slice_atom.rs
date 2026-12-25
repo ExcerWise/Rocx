@@ -1,8 +1,8 @@
 use super::{
     BTreeSet, BlockBox, CaretPosition, CountTotals, CursorSplitCtx, CursorSplitResult,
     EditorSession, MAX_INLINE_DEPTH, MAX_WALK_DEPTH, NodeId, NodeKind, NoteKind, OoxmlElement,
-    OoxmlNode, OoxmlPart, ParagraphOffsetMap, SelectionCountResult, UnicodeSegmentation,
-    XmlNamespace, collect_visible_para_text, count_elem_tree, find_element_in_part,
+    OoxmlNode, OoxmlPart, ParagraphOffsetMap, SelectionCountResult, WordCountMethod, XmlNamespace,
+    collect_visible_para_text, count_elem_tree, count_words_in_text, find_element_in_part,
     is_skipped_visible_elem, is_word_count_skipped_container, resolve_notes_part_for_count,
     run_has_vanish, selected_paragraphs,
 };
@@ -25,6 +25,7 @@ pub(super) fn is_countable_note_element(elem: &OoxmlElement, expected_tag: &str)
 pub(super) fn count_notes_part(
     part: &OoxmlPart,
     expected_tag: &str,
+    method: WordCountMethod,
     scratch: &mut String,
     totals: &mut CountTotals,
 ) {
@@ -33,7 +34,7 @@ pub(super) fn count_notes_part(
             continue;
         };
         if is_countable_note_element(elem, expected_tag) {
-            count_elem_tree(elem, 0, scratch, totals);
+            count_elem_tree(elem, 0, method, scratch, totals);
         }
     }
 }
@@ -60,6 +61,7 @@ pub(super) fn split_in_notes_story(
     session: &EditorSession,
     note_kind: NoteKind,
     focus: &CaretPosition,
+    method: WordCountMethod,
     body: CountTotals,
     footnotes: CountTotals,
     endnotes: CountTotals,
@@ -77,7 +79,7 @@ pub(super) fn split_in_notes_story(
             after,
         };
     };
-    let mut ctx = CursorSplitCtx::new(part, focus, session);
+    let mut ctx = CursorSplitCtx::new(part, focus, session, method);
     for child in &part.root.children {
         if let Some(elem) = child.as_element()
             && is_countable_note_element(elem, expected_tag)
@@ -127,7 +129,7 @@ pub(super) fn walk_cursor_split_elem(
             } else {
                 &mut ctx.before
             };
-            accumulate_visible_text_stats(&ctx.scratch, target);
+            accumulate_visible_text_stats(&ctx.scratch, ctx.method, target);
         }
         return;
     }
@@ -156,7 +158,7 @@ pub(super) fn split_paragraph_at_cursor(ctx: &mut CursorSplitCtx<'_>, para: &Oox
         &mut cursor_before,
         &mut ctx.scratch,
     );
-    accumulate_visible_text_stats(&ctx.scratch, &mut ctx.before);
+    accumulate_visible_text_stats(&ctx.scratch, ctx.method, &mut ctx.before);
 
     ctx.scratch.clear();
     let mut cursor_after = 0usize;
@@ -168,11 +170,17 @@ pub(super) fn split_paragraph_at_cursor(ctx: &mut CursorSplitCtx<'_>, para: &Oox
         &mut cursor_after,
         &mut ctx.scratch,
     );
-    accumulate_visible_text_stats(&ctx.scratch, &mut ctx.after);
+    accumulate_visible_text_stats(&ctx.scratch, ctx.method, &mut ctx.after);
 }
 
-pub(super) fn accumulate_visible_text_stats(visible: &str, totals: &mut CountTotals) {
-    totals.words = totals.words.saturating_add(visible.unicode_words().count());
+pub(super) fn accumulate_visible_text_stats(
+    visible: &str,
+    method: WordCountMethod,
+    totals: &mut CountTotals,
+) {
+    totals.words = totals
+        .words
+        .saturating_add(count_words_in_text(visible, method));
     for ch in visible.chars() {
         if !matches!(ch, '\n' | '\u{000C}' | '\u{FFFC}') {
             totals.chars_with_spaces = totals.chars_with_spaces.saturating_add(1);
@@ -185,6 +193,7 @@ pub(super) fn accumulate_visible_text_stats(visible: &str, totals: &mut CountTot
 
 pub(super) fn compute_selection_counts(
     session: &EditorSession,
+    method: WordCountMethod,
     scratch: &mut String,
 ) -> SelectionCountResult {
     let sel = session.selection();
@@ -197,7 +206,7 @@ pub(super) fn compute_selection_counts(
     };
 
     if !sel.table_cells().is_empty() {
-        return count_selected_table_cells(part, sel.table_cells(), scratch);
+        return count_selected_table_cells(part, sel.table_cells(), method, scratch);
     }
     if sel.is_caret_collapsed() {
         return SelectionCountResult::default();
@@ -233,7 +242,7 @@ pub(super) fn compute_selection_counts(
         let mut cursor_u16 = 0usize;
         collect_visible_slice(&para.children, 0, s, e, &mut cursor_u16, scratch);
         totals.paragraphs = totals.paragraphs.saturating_add(1);
-        accumulate_visible_text_stats(scratch, &mut totals);
+        accumulate_visible_text_stats(scratch, method, &mut totals);
     }
 
     SelectionCountResult {
@@ -245,13 +254,14 @@ pub(super) fn compute_selection_counts(
 pub(super) fn count_selected_table_cells(
     part: &OoxmlPart,
     cells: &[NodeId],
+    method: WordCountMethod,
     scratch: &mut String,
 ) -> SelectionCountResult {
     let mut seen_paras = BTreeSet::new();
     let mut totals = CountTotals::default();
     for &cid in cells {
         if let Some(cell) = find_element_in_part(part, cid) {
-            count_cell_paragraphs(cell, 0, &mut seen_paras, scratch, &mut totals);
+            count_cell_paragraphs(cell, 0, method, &mut seen_paras, scratch, &mut totals);
         }
     }
     SelectionCountResult {
@@ -263,6 +273,7 @@ pub(super) fn count_selected_table_cells(
 pub(super) fn count_cell_paragraphs(
     elem: &OoxmlElement,
     depth: usize,
+    method: WordCountMethod,
     seen: &mut BTreeSet<NodeId>,
     scratch: &mut String,
     totals: &mut CountTotals,
@@ -275,7 +286,7 @@ pub(super) fn count_cell_paragraphs(
             scratch.clear();
             collect_visible_para_text(&elem.children, 0, scratch);
             totals.paragraphs = totals.paragraphs.saturating_add(1);
-            accumulate_visible_text_stats(scratch, totals);
+            accumulate_visible_text_stats(scratch, method, totals);
         }
         return;
     }
@@ -287,7 +298,7 @@ pub(super) fn count_cell_paragraphs(
     }
     for child in &elem.children {
         if let Some(ce) = child.as_element() {
-            count_cell_paragraphs(ce, depth + 1, seen, scratch, totals);
+            count_cell_paragraphs(ce, depth + 1, method, seen, scratch, totals);
         }
     }
 }

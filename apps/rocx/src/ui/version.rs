@@ -35,6 +35,7 @@ impl AppWorkspaceView {
             show_style_spotlight: self.state.session.show_style_spotlight(),
             show_language_tags: self.state.session.show_language_tags(),
             ribbon_collapsed: self.state.session.ribbon_collapsed(),
+            word_count_method: self.state.session.word_count_method(),
             allow_autorecover: self.state.session.lifecycle().allow_autorecover,
             recovery: self.recovery_handle(),
             reference_datetime: None,

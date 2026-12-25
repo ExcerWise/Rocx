@@ -7,7 +7,7 @@ use super::{
     OnceLock, OoxmlPackage, PackageKind, PathBuf, Point, PrintPreviewGrid, ProofEngine,
     SandboxedDocumentLoader, SandboxedImportResult, SelectionRect, SessionConfig,
     SessionMailMergeState, SessionPolicy, SessionQueryCache, ShapedTextMeasurer, SplitViewMode,
-    StoryScope, TreePackageStore, VecDeque, caret_at, compute_package_text_summary,
+    StoryScope, TreePackageStore, VecDeque, caret_at, compute_package_text_summary_with_method,
     extract_display_name, hit_test, is_native_editable_format, layout_document_incremental,
     next_session_document_id, selection_rects, validate_zoom,
 };
@@ -190,7 +190,9 @@ impl EditorSession {
                 utf16_offset: 0,
             },
         );
-        let text_summary = compute_package_text_summary(store.package());
+        let word_count_method = args.config.word_count_method;
+        let text_summary =
+            compute_package_text_summary_with_method(store.package(), word_count_method);
 
         Ok(Self {
             store,
@@ -270,6 +272,7 @@ impl EditorSession {
             next_redaction_id: 1,
             text_summary_rev: initial_rev,
             text_summary,
+            word_count_method,
             cached_cascade: OnceLock::new(),
             suppress_recovery_notify: false,
             original_source_bytes: args.original_bytes,

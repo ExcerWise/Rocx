@@ -219,6 +219,7 @@ fn build_transient_preview_session(session: &EditorSession) -> Option<EditorSess
         show_style_spotlight: session.show_style_spotlight(),
         show_language_tags: session.show_language_tags(),
         ribbon_collapsed: session.ribbon_collapsed(),
+        word_count_method: session.word_count_method(),
         allow_autorecover: false,
         recovery: None,
         reference_datetime: None,

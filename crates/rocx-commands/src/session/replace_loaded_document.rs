@@ -10,7 +10,7 @@ use super::{
     SelectionMark, SessionMailMergeState, SessionMutationBackup, SessionPolicy, SessionQueryCache,
     StoreRejection, StoryScope, StyleCascade, TextDirection, ThemeCatalog, TreeDocOp,
     TreePackageStore, builtin_registry, capture_body_top_blocks, catch_unwind,
-    compute_package_text_summary, extract_display_name, format_panic_payload,
+    compute_package_text_summary_with_method, extract_display_name, format_panic_payload,
     inspect_markdown_save_loss, inspect_odt_save_loss, opt_arc_ptr_eq,
     reconcile_master_expansion_after_body_edit, settings_part_id, styles_part_id, theme_part_root,
 };
@@ -690,7 +690,8 @@ impl EditorSession {
                 utf16_offset: 0,
             },
         );
-        let text_summary = compute_package_text_summary(store.package());
+        let text_summary =
+            compute_package_text_summary_with_method(store.package(), self.word_count_method);
 
         if let Some(handle) = &self.recovery {
             handle.set_source_name(&self.document_id, display_name.clone())?;

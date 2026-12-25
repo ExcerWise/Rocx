@@ -1224,4 +1224,32 @@ fn assert_m20_redaction_and_privacy_contracts() {
     assert_eq!(scrub_report.cleared_core_fields, 0);
 }
 
+#[test]
+fn word_count_method_contract_round_trip_and_default() {
+    use super::WordCountMethod;
+
+    assert_eq!(std::mem::size_of::<WordCountMethod>(), 1);
+    assert_eq!(WordCountMethod::default(), WordCountMethod::Uax29);
+    assert_eq!(WordCountMethod::ALL.len(), 5);
+    assert_eq!(WordCountMethod::ALL[0], WordCountMethod::Uax29);
+
+    for method in WordCountMethod::ALL {
+        let token = method.as_str();
+        assert_eq!(WordCountMethod::parse_str(token), Some(method));
+        assert_eq!(
+            WordCountMethod::parse_str(&format!("  {token}  ")),
+            Some(method)
+        );
+        let json = serde_json::to_string(&method).expect("serialize method");
+        assert_eq!(json, format!("\"{token}\""));
+        let decoded: WordCountMethod = serde_json::from_str(&json).expect("deserialize method");
+        assert_eq!(decoded, method);
+    }
+
+    assert_eq!(WordCountMethod::parse_str(""), None);
+    assert_eq!(WordCountMethod::parse_str("unknown"), None);
+    assert_eq!(WordCountMethod::parse_str("UAX29"), None);
+    assert!(serde_json::from_str::<WordCountMethod>("\"unknown\"").is_err());
+}
+
 mod editor_mode_size;

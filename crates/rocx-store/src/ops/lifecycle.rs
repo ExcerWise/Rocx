@@ -393,7 +393,8 @@ use self::recompute_app_properties::{
     apply_set_web_settings_op, apply_upsert_bib_source,
 };
 pub use self::recompute_app_properties::{
-    read_web_settings, recompute_app_properties, write_web_settings,
+    read_web_settings, recompute_app_properties, recompute_app_properties_with_word_count,
+    write_web_settings,
 };
 
 mod serde_boxed_package {

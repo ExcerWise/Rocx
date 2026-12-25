@@ -22,6 +22,7 @@ use rocx_contracts::{
     AuthorIdentity, ComplianceConfig, CompliancePackInfo, DictionaryPackInfo, DictionaryPackSource,
     DocumentViewMode, GridConfig, LanguageToolConfig, MAX_DISABLED_COMPLIANCE_RULES,
     PageSpreadMode, PaneDockSide, ProofRuleConfig, ResourceLimits, UiScale, UiThemePreference,
+    WordCountMethod,
 };
 use rocx_fonts::{DiscoveryMode, FontRegistry};
 use rocx_i18n::Locale;
@@ -497,6 +498,8 @@ pub struct DesktopSettings {
     #[serde(default)]
     pub auto_save_interval: AutoSaveInterval,
     #[serde(default)]
+    pub word_count_method: WordCountMethod,
+    #[serde(default)]
     pub dialog_positions: BTreeMap<String, DialogWindowPlacement>,
     #[serde(default)]
     pub recent_find_queries: Vec<String>,
@@ -573,6 +576,7 @@ impl Default for DesktopSettings {
             last_paste_special_mode: None,
             has_custom_default_paste_mode: false,
             auto_save_interval: AutoSaveInterval::default(),
+            word_count_method: WordCountMethod::Uax29,
             dialog_positions: BTreeMap::new(),
             recent_find_queries: Vec::new(),
             recent_replace_values: Vec::new(),

@@ -131,7 +131,7 @@ pub fn compute_selection_word_count(
     base: &WordCountStats,
 ) -> WordCountStats {
     let mut scratch = String::new();
-    let sel = compute_selection_counts(session, &mut scratch);
+    let sel = compute_selection_counts(session, base.method, &mut scratch);
     let mut updated = *base;
     updated.selection_words = sel.totals.words;
     updated.selection_chars_with_spaces = sel.totals.chars_with_spaces;

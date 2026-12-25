@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use rocx_api::{
     AuthorIdentity, ConnectOptions, ConvertFormat, Locale, MailMergeOutputMode, MarkupViewMode,
-    PageSize, PathSandbox, RetryTier, TemplateOpenMode,
+    PageSize, PathSandbox, RetryTier, TemplateOpenMode, WordCountMethod,
 };
 use thiserror::Error;
 
@@ -59,6 +59,7 @@ OPTIONS:
   --offset <n>                          Zero-based pagination offset
   --limit <n>                           Pagination page size
   --include-runs                        Include resolved run metadata
+  --word-count-method <method>          uax29|microsoftWord|libreOfficeWriter|whitespace|alphabeticOnly
   --profile-dir <dir>                   Profile root override
   --instance <id>                       Control instance identifier
   --key-hex <hex>                       Explicit 64-hex control key
@@ -274,6 +275,8 @@ pub struct InspectArgs {
     pub limit: Option<usize>,
     /// Include resolved inline run metadata in paragraph output.
     pub include_runs: bool,
+    /// Optional word counting method override for summary word counts.
+    pub word_count_method: Option<WordCountMethod>,
     /// Optional per-user profile root override.
     pub profile_dir: Option<PathBuf>,
     /// Optional UI localization catalog override.
@@ -523,6 +526,7 @@ struct InspectBuilder {
     offset: Option<usize>,
     limit: Option<usize>,
     include_runs: bool,
+    word_count_method: Option<WordCountMethod>,
     json: bool,
 }
 
@@ -561,6 +565,7 @@ fn parse_inspect(tokens: &[String]) -> Result<CliCommand, CliError> {
         offset: b.offset,
         limit: b.limit,
         include_runs: b.include_runs,
+        word_count_method: b.word_count_method,
         profile_dir: common.profile_dir,
         locale: common.locale,
         author: common.author,
@@ -602,6 +607,13 @@ fn apply_inspect_flag(
         "--limit" => {
             let n = parse_usize_flag("--limit", next_flag_value(tokens, idx, "--limit")?)?;
             set_once_opt(&mut b.limit, "--limit", n)?;
+        }
+        "--word-count-method" => {
+            let raw = next_flag_value(tokens, idx, "--word-count-method")?;
+            let method = WordCountMethod::parse_str(raw).ok_or_else(|| {
+                CliError::InvalidArgument(format!("unsupported `--word-count-method` `{raw}`"))
+            })?;
+            set_once_opt(&mut b.word_count_method, "--word-count-method", method)?;
         }
         unknown => {
             return Err(CliError::InvalidArgument(format!(

@@ -237,14 +237,31 @@ pub fn recompute_app_properties(
     page_count_override: Option<u32>,
     line_count_override: Option<u32>,
 ) -> Result<AppPropertiesSummary, StoreRejection> {
-    recompute_app_properties_with_parts(pkg, page_count_override, line_count_override)
+    recompute_app_properties_with_parts(pkg, page_count_override, line_count_override, None)
         .map(|(summary, _)| summary)
+}
+
+/// Recomputes `docProps/app.xml` document statistics with an optional caller-computed word count.
+pub fn recompute_app_properties_with_word_count(
+    pkg: &mut OoxmlPackage,
+    page_count_override: Option<u32>,
+    line_count_override: Option<u32>,
+    word_count_override: Option<u32>,
+) -> Result<AppPropertiesSummary, StoreRejection> {
+    recompute_app_properties_with_parts(
+        pkg,
+        page_count_override,
+        line_count_override,
+        word_count_override,
+    )
+    .map(|(summary, _)| summary)
 }
 
 pub(super) fn recompute_app_properties_with_parts(
     pkg: &mut OoxmlPackage,
     page_count_override: Option<u32>,
     line_count_override: Option<u32>,
+    word_count_override: Option<u32>,
 ) -> Result<(AppPropertiesSummary, Vec<PartId>), StoreRejection> {
     let mut acc = DocStatsAccumulator::default();
     if let Ok(body) = find_body(pkg.main_part()) {
@@ -254,6 +271,7 @@ pub(super) fn recompute_app_properties_with_parts(
         .unwrap_or_else(|| acc.page_breaks.saturating_add(1).max(1))
         .max(1);
     let lines = line_count_override.unwrap_or(acc.lines);
+    let words = word_count_override.unwrap_or(acc.words);
 
     let (app_part_id, has_rel) =
         resolve_root_metadata_part(pkg, REL_TYPE_EXTENDED_PROPERTIES, "docProps/app.xml")
@@ -267,7 +285,7 @@ pub(super) fn recompute_app_properties_with_parts(
         ("Application", "Rocx".to_owned()),
         ("AppVersion", rocx_app_version_string()),
         ("Pages", pages.to_string()),
-        ("Words", acc.words.to_string()),
+        ("Words", words.to_string()),
         ("Characters", acc.characters.to_string()),
         (
             "CharactersWithSpaces",
@@ -339,7 +357,8 @@ pub(super) fn apply_recompute_app_properties_op(
     page_count: Option<u32>,
     line_count: Option<u32>,
 ) -> Result<LifecycleSummary, StoreRejection> {
-    let (_, touched_parts) = recompute_app_properties_with_parts(pkg, page_count, line_count)?;
+    let (_, touched_parts) =
+        recompute_app_properties_with_parts(pkg, page_count, line_count, None)?;
     Ok(LifecycleSummary {
         story: StoryScope::Body,
         dirty_nodes: Vec::new(),

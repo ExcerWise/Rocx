@@ -144,3 +144,31 @@ fn workspace_settings_merge_and_sparse_diff_round_trip() {
         vec![PathBuf::from("C:\\ws-docs")]
     );
 }
+
+#[test]
+fn word_count_method_defaults_to_uax29_and_participates_in_workspace_overrides() {
+    use rocx_contracts::WordCountMethod;
+
+    // Legacy settings.json without word_count_method defaults cleanly to Uax29.
+    let legacy: DesktopSettings = serde_json::from_str("{}").expect("empty settings json");
+    assert_eq!(legacy.word_count_method, WordCountMethod::Uax29);
+
+    let global = DesktopSettings {
+        word_count_method: WordCountMethod::Uax29,
+        ..Default::default()
+    };
+    let mut overrides = serde_json::Map::new();
+    overrides.insert(
+        "word_count_method".to_owned(),
+        serde_json::json!("microsoftWord"),
+    );
+
+    let merged = super::merge_workspace_settings(&global, &overrides, None);
+    assert_eq!(merged.word_count_method, WordCountMethod::MicrosoftWord);
+
+    let diff = super::diff_workspace_settings(&global, &merged, &serde_json::Map::new());
+    assert_eq!(
+        diff.get("word_count_method"),
+        Some(&serde_json::json!("microsoftWord"))
+    );
+}
