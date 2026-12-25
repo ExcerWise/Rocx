@@ -211,6 +211,12 @@ fn progress_state_transitions_cover_begin_apply_and_finish() {
     assert!((state.progress_fraction - 0.1).abs() < 1e-6);
     assert_eq!(state.progress_detail, None);
 
+    assert_progress_finish_and_log_cap(&mut state, &root);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn assert_progress_finish_and_log_cap(state: &mut InstallerWizardState, root: &std::path::Path) {
     let report = InstallReport {
         platform: PlatformKind::Windows,
         scope: InstallScope::User,
@@ -228,7 +234,10 @@ fn progress_state_transitions_cover_begin_apply_and_finish() {
     assert_eq!(state.progress_detail, None);
     assert_eq!(state.last_report, Some(report));
     assert_eq!(state.last_error, None);
-    assert_eq!(state.progress_log.last().map(String::as_str), Some("Completed."));
+    assert_eq!(
+        state.progress_log.last().map(String::as_str),
+        Some("Completed.")
+    );
 
     // Error completion path.
     state.begin_progress("Removing Rocx...");
@@ -245,13 +254,14 @@ fn progress_state_transitions_cover_begin_apply_and_finish() {
     // Log stays bounded at MAX_PROGRESS_LOG_LINES.
     state.begin_progress("Start");
     for i in 0..(MAX_PROGRESS_LOG_LINES + 20) {
-        let ev = InstallProgressEvent::phase(1, 1, "Copy")
-            .with_item_progress(i as u64, (MAX_PROGRESS_LOG_LINES + 20) as u64, format!("f{i}"));
+        let ev = InstallProgressEvent::phase(1, 1, "Copy").with_item_progress(
+            i as u64,
+            (MAX_PROGRESS_LOG_LINES + 20) as u64,
+            format!("f{i}"),
+        );
         state.apply_progress(&ev);
     }
     assert_eq!(state.progress_log.len(), MAX_PROGRESS_LOG_LINES);
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

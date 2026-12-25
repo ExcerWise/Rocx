@@ -3,13 +3,13 @@ use super::{
     CellBuiltBlock, CellSpacingOpts, CompatibilityProfile, CompatibilityRule, DrawingWrapKind,
     DrawingWrapPaddingPt, DrawingWrapText, FieldSettlementState, FloatHorzAnchor, FloatVertAnchor,
     FloatXSpec, FloatYSpec, LayoutError, MAX_PARAGRAPH_SPACING_PT, MaterializeOutputs,
-    MaterializePos,
-    PaginationCursor, ParsedRow, ParsedTable, PreparedTable, Rect, RowFragBuild, RowHeightSpec,
-    RowSliceResult, RowSplitCursor, TableAlign, TableFloatSpec, VMergeCarryMap, WrapObstacle,
-    advance_column_or_page_cursor, at_column_top, border_group_matches, can_row_split_across_pages,
-    cell_has_only_empty_paras, cell_para_gap, is_empty_cell_para, materialize_table_box,
-    min_row_slice_height, next_para_continues_border_group, para_bottom_border_pad_pt,
-    para_top_border_pad_pt, row_blocked_by_obstacle, slice_row_for_height,
+    MaterializePos, PaginationCursor, ParsedRow, ParsedTable, PreparedTable, Rect, RowFragBuild,
+    RowHeightSpec, RowSliceResult, RowSplitCursor, TableAlign, TableFloatSpec, VMergeCarryMap,
+    WrapObstacle, advance_column_or_page_cursor, at_column_top, border_group_matches,
+    can_row_split_across_pages, cell_has_only_empty_paras, cell_para_gap, is_empty_cell_para,
+    materialize_table_box, min_row_slice_height, next_para_continues_border_group,
+    para_bottom_border_pad_pt, para_top_border_pad_pt, row_blocked_by_obstacle,
+    slice_row_for_height,
 };
 
 pub(super) fn is_suppressed_hide_mark_para(
