@@ -34,6 +34,9 @@ fn detects_poisoned_word_com_errors_and_ignores_document_errors() {
         "The global template, NORMAL.DOTM, is already open as an add-in program."
     ));
     assert!(is_poisoned_word_error(
+        "You cannot close Microsoft Word because a dialog box is open.\nClick OK, switch to Word, and then close the dialog box."
+    ));
+    assert!(is_poisoned_word_error(
         "The remote procedure call failed. (0x800706BE)"
     ));
     assert!(is_poisoned_word_error(

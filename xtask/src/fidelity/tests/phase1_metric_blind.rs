@@ -968,3 +968,37 @@ fn is_unopenable_source_error_recognizes_word_source_crashes_and_invalid_drawing
         "baseline render (word) failed: timed out after 60s"
     ));
 }
+
+#[test]
+fn baseline_skip_reason_skips_all_word_baseline_failures_without_relaxing_other_engines() {
+    use super::super::baseline_skip_reason;
+
+    for err in [
+        "baseline render (word) failed: timed out after 60s",
+        "baseline render (word) failed: exited with 1: There is not enough memory or disk space to update the display.",
+        "baseline render (word) failed: exited with 1: Word produced missing or empty PDF at out.pdf",
+        "baseline render (word) failed: exited with 1: You cannot close Microsoft Word because a dialog box is open.",
+        "baseline render (word) failed: exited with 1: The operation is canceled.",
+        "baseline render (word) failed: exited with 1: The file appears to be corrupted.",
+    ] {
+        assert!(
+            baseline_skip_reason(EngineKind::Word, err).is_some(),
+            "expected Word baseline skip for: {err}"
+        );
+    }
+
+    assert!(
+        baseline_skip_reason(
+            EngineKind::LibreOffice,
+            "baseline render (libreoffice) failed: exited with 1: The file appears to be corrupted."
+        )
+        .is_some()
+    );
+    assert!(
+        baseline_skip_reason(
+            EngineKind::LibreOffice,
+            "baseline render (libreoffice) failed: timed out after 60s"
+        )
+        .is_none()
+    );
+}

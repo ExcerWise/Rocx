@@ -632,7 +632,7 @@ namespace Rocx.WordExporter
             }
 
             /// <summary>
-            /// Detects Word COM error messages indicating memory, font cache, or global template poisoning.
+            /// Detects Word COM error messages indicating memory, font cache, global template, or open modal dialog poisoning.
             /// </summary>
             /// <param name="ex">The COM exception to inspect.</param>
             /// <returns>True when the active Word instance is poisoned and must be restarted.</returns>
@@ -644,6 +644,7 @@ namespace Rocx.WordExporter
                     || msg.Contains("insufficient memory", StringComparison.OrdinalIgnoreCase)
                     || msg.Contains("cannot display the requested font", StringComparison.OrdinalIgnoreCase)
                     || msg.Contains("NORMAL.DOTM", StringComparison.OrdinalIgnoreCase)
+                    || msg.Contains("dialog box is open", StringComparison.OrdinalIgnoreCase)
                     || msg.Contains("Command failed", StringComparison.OrdinalIgnoreCase)
                     || ex.HResult == unchecked((int)0x800A13E9);
             }

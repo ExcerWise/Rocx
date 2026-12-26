@@ -430,6 +430,24 @@ pub fn is_unopenable_source_error(err: &str) -> bool {
     .any(|needle| err.contains(needle))
 }
 
+/// Returns a skip reason when a baseline failure should skip the fixture without invoking Rocx.
+///
+/// For Microsoft Word, any baseline failure skips the fixture so Word-side timeouts,
+/// memory/display errors, empty PDFs, or modal dialogs are ignored rather than testing with Rocx.
+pub fn baseline_skip_reason(engine: EngineKind, err: &str) -> Option<String> {
+    if is_unopenable_source_error(err) {
+        return Some(format!(
+            "source fixture rejected by reference engine as corrupted/unopenable: {err}"
+        ));
+    }
+    if engine == EngineKind::Word {
+        return Some(format!(
+            "reference engine (word) failed on source fixture; skipping: {err}"
+        ));
+    }
+    None
+}
+
 fn stage_for_engine(src: &Path, staged: &Path) -> Result<(), String> {
     if let Some(parent) = staged.parent() {
         fs::create_dir_all(parent)
@@ -521,28 +539,46 @@ fn run_single_case(
 
     let base_cache = match ctx.base_cache {
         Ok(cache) => cache,
-        Err(err) if is_unopenable_source_error(err) => {
-            return CaseResult {
-                key,
-                fixture: ctx.fixture.id.clone(),
-                engine: ctx.engine.kind.as_str().to_owned(),
-                mode: ctx.mode.as_str().to_owned(),
-                verdict: CaseVerdict::Skipped,
-                reasons: vec![format!(
-                    "source fixture rejected by reference engine as corrupted/unopenable: {err}"
-                )],
-                parity_debt: Vec::new(),
-                duration_ms: start.elapsed().as_millis() as u64,
-                features: Vec::new(),
-                visual: None,
-                schema: None,
-                structural: None,
-            };
-        }
         Err(err) => {
+            if let Some(reason) = baseline_skip_reason(ctx.engine.kind, err) {
+                return CaseResult {
+                    key,
+                    fixture: ctx.fixture.id.clone(),
+                    engine: ctx.engine.kind.as_str().to_owned(),
+                    mode: ctx.mode.as_str().to_owned(),
+                    verdict: CaseVerdict::Skipped,
+                    reasons: vec![reason],
+                    parity_debt: Vec::new(),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    features: Vec::new(),
+                    visual: None,
+                    schema: None,
+                    structural: None,
+                };
+            }
             return failed_case(ctx, &key, start, err.clone());
         }
     };
+    if ctx.engine.kind == EngineKind::Word
+        && let Err(err) = &base_cache.rendered
+    {
+        return CaseResult {
+            key,
+            fixture: ctx.fixture.id.clone(),
+            engine: ctx.engine.kind.as_str().to_owned(),
+            mode: ctx.mode.as_str().to_owned(),
+            verdict: CaseVerdict::Skipped,
+            reasons: vec![format!(
+                "reference engine (word) produced unreadable baseline PDF; skipping: {err}"
+            )],
+            parity_debt: Vec::new(),
+            duration_ms: start.elapsed().as_millis() as u64,
+            features: Vec::new(),
+            visual: None,
+            schema: None,
+            structural: None,
+        };
+    }
 
     let case_rocx_dir = case_dir.join("rocx");
     // Microsoft Word always defaults omitted `<w:pgSz>` to US Letter regardless of OS metric locale.

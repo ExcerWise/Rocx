@@ -139,6 +139,7 @@ pub fn is_poisoned_word_error(err: &str) -> bool {
         "insufficient memory or disk space",
         "cannot display the requested font",
         "normal.dotm",
+        "dialog box is open",
         "the remote procedure call failed",
         "0x800706be",
         "the rpc server is unavailable",
