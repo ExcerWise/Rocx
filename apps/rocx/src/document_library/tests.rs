@@ -53,13 +53,17 @@ fn write_sample_docx(path: &PathBuf, text: &str) {
 #[test]
 fn folder_management_hide_show_and_cleanup_work_within_caps() {
     let mut settings = DocumentLibrarySettings::default();
-    let root_a = PathBuf::from("C:\\Docs\\Work");
-    let root_b = PathBuf::from("C:\\Docs\\Personal");
+    let root_a = PathBuf::from("C:/Docs/Work");
+    let root_b = PathBuf::from("C:/Docs/Personal");
 
     assert!(add_library_folder(&mut settings, root_a.clone()));
     assert!(!add_library_folder(
         &mut settings,
-        PathBuf::from("c:/docs/work")
+        PathBuf::from(if cfg!(windows) {
+            r"c:\docs\work"
+        } else {
+            "C:/Docs/Work/"
+        })
     ));
     assert!(add_library_folder(&mut settings, root_b.clone()));
     assert_eq!(settings.folders.len(), 2);
@@ -482,16 +486,16 @@ fn extract_searchable_text_covers_txt_html_odt_and_path_normalization_edges() {
     use rocx_io::{ExportContext, ExportOptions, FormatId, FormatRegistry};
 
     assert!(super::library_path_eq(
-        Path::new("C:\\Docs\\Work\\"),
-        Path::new("C:\\Docs\\Work")
+        Path::new("Docs/Work/"),
+        Path::new("Docs/Work")
     ));
     assert!(super::is_path_under_root(
-        Path::new("C:\\Docs\\Work\\Sub\\a.docx"),
-        Path::new("C:\\Docs\\Work\\")
+        Path::new("Docs/Work/Sub/a.docx"),
+        Path::new("Docs/Work/")
     ));
     assert!(!super::is_path_under_root(
-        Path::new("C:\\Docs\\Work2\\a.docx"),
-        Path::new("C:\\Docs\\Work")
+        Path::new("Docs/Work2/a.docx"),
+        Path::new("Docs/Work")
     ));
 
     let tmp = TempDirGuard::new("doc_lib_formats");

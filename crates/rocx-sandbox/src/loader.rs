@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rocx_contracts::{ImportWarning, PartId};
-use rocx_io::{FormatId, ImportOptions, ImportResult};
+use rocx_io::{FormatId, ImportOptions, ImportResult, TemplateOpenMode};
 use rocx_layout::MediaProbeMap;
 use rocx_os_sandbox::{
     ConfinedChild, WorkerExitStatus, is_platform_sandbox_supported, spawn_confined,
@@ -228,9 +228,13 @@ impl SandboxedDocumentLoader {
             });
         }
 
+        // A basename cannot identify the original template. Resolving it in the
+        // worker would also require getcwd, which Linux confinement forbids.
+        let template_source = deferred_template_source(&format, opts);
         let source_file_name = opts
             .source_path
             .as_deref()
+            .filter(|_| template_source.is_none())
             .and_then(Path::file_name)
             .and_then(|n| n.to_str())
             .map(ToOwned::to_owned);
@@ -289,10 +293,22 @@ impl SandboxedDocumentLoader {
                         tier: policy.tier,
                         skip_embedded_media: policy.skip_embedded_media,
                     })?;
+                let mut package = payload.package;
+                if let Some(path) = template_source {
+                    package = package
+                        .with_template_source(path)
+                        .map_err(|_| SandboxError {
+                            kind: SandboxFailureKind::WorkerIoError,
+                            detail: "could not link document to its source template".to_owned(),
+                            exit_status: None,
+                            tier: policy.tier,
+                            skip_embedded_media: policy.skip_embedded_media,
+                        })?;
+                }
                 let warnings: Vec<ImportWarning> = payload.warnings;
                 Ok(SandboxedImportResult {
                     import: ImportResult {
-                        package: payload.package,
+                        package,
                         format: payload.format,
                         warnings,
                         lossy_source: payload.lossy_source,
@@ -740,6 +756,14 @@ const fn classify_signal_code(sig: i32) -> SandboxFailureKind {
     } else {
         SandboxFailureKind::WorkerCrashed
     }
+}
+
+fn deferred_template_source<'a>(format: &FormatId, opts: &'a ImportOptions) -> Option<&'a Path> {
+    opts.source_path.as_deref().filter(|_| {
+        matches!(format, FormatId::Dotx | FormatId::Dotm)
+            && opts.template_open_mode == TemplateOpenMode::OpenAsNewDocument
+            && !opts.is_global_normal
+    })
 }
 
 fn resolve_worker_from_exe_path(current_exe: &Path) -> Option<PathBuf> {

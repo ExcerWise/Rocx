@@ -520,7 +520,9 @@ fn hostile_path_cases(read_dir: &Path, write_dir: &Path, outside_dir: &Path) -> 
         "../outside.docx".to_owned(),
         "..\\..\\outside.docx".to_owned(),
         read_dir
-            .join("..\\outside\\secret.docx")
+            .join("..")
+            .join("outside")
+            .join("secret.docx")
             .to_string_lossy()
             .into_owned(),
         write_dir

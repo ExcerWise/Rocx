@@ -108,6 +108,11 @@ impl Drop for LivePump {
 }
 
 #[cfg(windows)]
+use std::fs::remove_dir as remove_dir_link;
+#[cfg(unix)]
+use std::fs::remove_file as remove_dir_link;
+
+#[cfg(windows)]
 fn create_dir_link(target_dir: &Path, link_dir: &Path) {
     let output = std::process::Command::new("cmd")
         .args([
@@ -547,8 +552,8 @@ fn verify_convert_link_and_traversal_denials(
         ));
     }
 
-    let _ = std::fs::remove_dir(&junc_read);
-    let _ = std::fs::remove_dir(&junc_write);
+    remove_dir_link(&junc_read).expect("remove read directory link");
+    remove_dir_link(&junc_write).expect("remove write directory link");
     let _ = std::fs::remove_file(&sym_read);
     let _ = std::fs::remove_file(&sym_write);
 }
@@ -717,7 +722,7 @@ fn verify_hostile_script_file_loading(read_dir: &Path, outside_dir: &Path, sandb
         load_script_file(&junc_script_dir.join("outside.json"), sandbox),
         Err(ApiError::Command(CommandError::SandboxViolation(_)))
     ));
-    let _ = std::fs::remove_dir(&junc_script_dir);
+    remove_dir_link(&junc_script_dir).expect("remove script directory link");
 
     let sym_script = read_dir.join("sym_script.json");
     if create_file_symlink_if_supported(&allowed_script, &sym_script) {

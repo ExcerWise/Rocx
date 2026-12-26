@@ -2,10 +2,12 @@
 
 Run these commands from the Rocx root with the workspace Rust toolchain, rustfmt, Clippy and Python 3.11 or later. Windows uses `python` and other systems use `python3`. Each mode stops on the first failed command.
 
+The verifier builds the sandbox worker in the same profile directory as the test binaries, including the dedicated coverage directory. For manual workspace tests, run `cargo build --locked -p rocx-sandbox-worker` first with the same target directory.
+
 | Command | Checks |
 | --- | --- |
 | `cargo xtask verify --quick` | Verification tool tests, crate layers, localization catalogs and formatting of changed Rust lines |
-| `cargo xtask verify` | Quick checks plus locked workspace compilation, Clippy and tests |
+| `cargo xtask verify` | Quick checks plus locked workspace compilation, Clippy and tests. Cargo runs all test binaries before reporting failures. |
 | `cargo xtask verify --full` | Standard checks plus `cargo deny check` using the repository policy |
 | `cargo xtask verify --coverage` | Workspace tests under LLVM instrumentation and an LCOV report in `target/coverage.lcov` |
 | `cargo xtask verify --fidelity` | External codec corpus and automatic per-file comparison with the approved snapshot |

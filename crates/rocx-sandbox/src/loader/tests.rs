@@ -2,6 +2,29 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{WORKER_BIN_NAME, resolve_worker_from_exe_path};
 
+#[test]
+fn only_new_documents_from_non_global_templates_defer_the_source_link() {
+    use rocx_io::{FormatId, ImportOptions, TemplateOpenMode};
+
+    let mut opts = ImportOptions {
+        template_open_mode: TemplateOpenMode::OpenAsNewDocument,
+        source_path: Some("templates/source.dotx".into()),
+        ..Default::default()
+    };
+    for format in [FormatId::Dotx, FormatId::Dotm] {
+        assert_eq!(
+            super::deferred_template_source(&format, &opts),
+            opts.source_path.as_deref()
+        );
+    }
+    assert!(super::deferred_template_source(&FormatId::Docx, &opts).is_none());
+    opts.is_global_normal = true;
+    assert!(super::deferred_template_source(&FormatId::Dotx, &opts).is_none());
+    opts.is_global_normal = false;
+    opts.template_open_mode = TemplateOpenMode::EditTemplate;
+    assert!(super::deferred_template_source(&FormatId::Dotm, &opts).is_none());
+}
+
 fn make_temp_root(label: &str) -> std::path::PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

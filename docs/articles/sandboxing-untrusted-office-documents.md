@@ -33,7 +33,11 @@ Before `rocx-sandbox-worker` reads a byte of untrusted document input, [`spawn_c
 - **`setrlimit` + Seatbelt (`sandbox_init`):** Confines the worker using macOS Seatbelt profiles alongside resource limits.
 - **Active Footprint Enforcement:** Polls `proc_pid_rusage(..., RUSAGE_INFO_V2, ...)` (`ri_phys_footprint`) and hard-terminates the worker if resident footprint exceeds the configured cap.
 
+Linux starts sampling worker resident memory when a close-on-exec pipe signals that the child has replaced the parent's address space. The kernel address-space limit is installed before that transition. The supervisor continues to enforce cancellation and wall-clock time throughout startup.
+
 On every platform, `ConfinedChild::Drop` invokes `terminate_hard()` so neither timeouts nor host early returns can leak worker processes.
+
+When creating a document from a DOTX or DOTM file, the worker converts the template without its source path. After validating the result, the host adds the original template link without reopening the file. Global Normal templates remain unlinked.
 
 ---
 

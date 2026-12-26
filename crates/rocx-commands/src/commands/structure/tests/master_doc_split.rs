@@ -72,7 +72,10 @@ fn master_doc_create_split_merge_insert_at_selection_and_uri_sandbox_resolution(
     .unwrap();
     let file_uri = rocx_store::encode_subdoc_target_uri(&format!(
         "file:///{}",
-        ch_file_uri_path.to_string_lossy().replace('\\', "/")
+        ch_file_uri_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
     ));
     exec(
         &mut session,

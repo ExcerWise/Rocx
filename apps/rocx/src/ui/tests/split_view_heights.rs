@@ -591,25 +591,26 @@ fn backstage_template_paths_places_normal_first_and_synthesizes_embedded_fallbac
 fn backstage_template_card_subtitle_formats_builtin_gallery_metadata_and_preserves_custom_paths() {
     use std::path::PathBuf;
 
-    let en_resume = PathBuf::from(r"C:\Profile\Templates\en\Modern-Resume.dotx");
+    let templates = PathBuf::from("Profile").join("Templates");
+    let en_resume = templates.join("en").join("Modern-Resume.dotx");
     assert_eq!(
         super::super::backstage_template_card_subtitle(&en_resume, "en"),
         "Career · Letter"
     );
 
-    let de_resume = PathBuf::from(r"C:\Profile\Templates\de\Moderner-Lebenslauf.dotx");
+    let de_resume = templates.join("de").join("Moderner-Lebenslauf.dotx");
     assert_eq!(
         super::super::backstage_template_card_subtitle(&de_resume, "de"),
         "Karriere · A4"
     );
 
-    let ja_cert = PathBuf::from(r"C:\Profile\Templates\ja\表彰状.dotx");
+    let ja_cert = templates.join("ja").join("表彰状.dotx");
     assert_eq!(
         super::super::backstage_template_card_subtitle(&ja_cert, "ja"),
         "表彰 · A4 横"
     );
 
-    let custom = PathBuf::from(r"C:\Profile\Templates\en\MyCustom.dotx");
+    let custom = templates.join("en").join("MyCustom.dotx");
     assert_eq!(
         super::super::backstage_template_card_subtitle(&custom, "en"),
         custom.display().to_string()

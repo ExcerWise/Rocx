@@ -253,10 +253,7 @@ fn install_rolls_back_previous_files_when_association_step_fails() {
 
     // Reject unsafe root/traversal install dirs.
     assert!(matches!(
-        engine.resolve_paths(
-            InstallScope::User,
-            Some(PathBuf::from("C:\\..\\evil").as_path())
-        ),
+        engine.resolve_paths(InstallScope::User, Some(&root.join("..").join("evil"))),
         Err(InstallError::UnsafePath(_))
     ));
 

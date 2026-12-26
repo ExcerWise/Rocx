@@ -743,7 +743,11 @@ fn section_collapse_settings_roundtrip_and_sanitize() {
     };
     custom.document_library.collapsed_folders = vec![
         PathBuf::from("C:\\Docs\\Work"),
-        PathBuf::from("c:/docs/work"),
+        PathBuf::from(if cfg!(windows) {
+            "c:/docs/work"
+        } else {
+            "C:\\Docs\\Work"
+        }),
         PathBuf::from("bad\0path"),
         PathBuf::from("C:\\Docs\\Archive"),
     ];
