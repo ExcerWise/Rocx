@@ -92,7 +92,9 @@ use self::build_find_color_picker_ops::{
 };
 
 mod word_count_dialog;
-pub(crate) use self::word_count_dialog::{word_count_method_desc_key, word_count_method_label_key};
+#[cfg(test)]
+use self::build_find_color_picker_ops::{find_color_matches_swatch, find_color_picker_display};
+pub use self::word_count_dialog::WordCountDialogState;
 pub(super) use self::word_count_dialog::{
     WORD_COUNT_DIALOG_HEIGHT_PX, build_word_count_dialog, word_count_dialog_height_px,
 };
@@ -100,9 +102,7 @@ pub(super) use self::word_count_dialog::{
 use self::word_count_dialog::{
     WORD_COUNT_DIALOG_WITH_SELECTION_HEIGHT_PX, WORD_COUNT_ROW_GAP_PX, WORD_COUNT_SECTION_GAP_PX,
 };
-pub use self::word_count_dialog::WordCountDialogState;
-#[cfg(test)]
-use self::build_find_color_picker_ops::{find_color_matches_swatch, find_color_picker_display};
+pub(crate) use self::word_count_dialog::{word_count_method_desc_key, word_count_method_label_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FormatTarget {

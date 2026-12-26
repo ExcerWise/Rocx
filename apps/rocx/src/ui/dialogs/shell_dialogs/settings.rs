@@ -339,9 +339,11 @@ pub(super) fn build_settings_general_tab(
         .text_xs()
         .line_height(gpui_kit::relative(1.4))
         .text_color(cx.theme().muted_foreground)
-        .child(cat.translate(
-            super::super::find_replace::word_count_method_desc_key(st.word_count_method),
-        ))
+        .child(
+            cat.translate(super::super::find_replace::word_count_method_desc_key(
+                st.word_count_method,
+            )),
+        )
         .into_any_element();
 
     let mut items = vec![
