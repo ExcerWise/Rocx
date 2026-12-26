@@ -367,6 +367,7 @@ pub(super) fn confirm_non_form_dialog(
             ws.apply_library_batch_rename(window, cx);
             false
         }
+        ActiveDialog::RenameWorkspace => ws.confirm_rename_workspace_dialog(window, cx),
         ActiveDialog::UpdateCheck => false,
         _ => {
             ws.state.chrome.active_dialog = ActiveDialog::None;
@@ -604,6 +605,9 @@ pub(super) fn set_dialog_error_on_host(
         ActiveDialog::LibraryBatchRename => {
             h.library_rename.error = Some(err);
         }
+        ActiveDialog::RenameWorkspace => {
+            h.rename_workspace.validation_error = Some(err);
+        }
         _ => return Some(err),
     }
     None
@@ -683,6 +687,7 @@ pub(super) fn clear_dialog_validation_error(h: &mut DialogHost, dialog: ActiveDi
         ActiveDialog::MultiOpenPrompt => h.multi_open_prompt.validation_error = None,
         ActiveDialog::EditionAction => h.edition_action.validation_error = None,
         ActiveDialog::LibraryBatchRename => h.library_rename.error = None,
+        ActiveDialog::RenameWorkspace => h.rename_workspace.validation_error = None,
         _ => {}
     }
 }

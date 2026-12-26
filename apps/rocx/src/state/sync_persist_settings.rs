@@ -126,6 +126,23 @@ impl DocumentWindowState {
         Ok(())
     }
 
+    /// Renames the active workspace profile, returning the persisted trimmed name.
+    pub fn rename_active_workspace(&mut self, new_name: &str) -> Result<String, String> {
+        let Some(ws_path) = self.active_workspace.as_ref().map(|ws| ws.path.clone()) else {
+            return Err(String::new());
+        };
+        let updated = self.edition_hooks.rename_workspace(
+            &self.session,
+            &self.profile,
+            &ws_path,
+            new_name,
+        )?;
+        if let Some(ws) = self.active_workspace.as_mut() {
+            ws.display_name = updated.clone();
+        }
+        Ok(updated)
+    }
+
     fn apply_profile_settings(&mut self) {
         self.session.set_chrome_mode(self.settings.chrome_mode);
         self.session.set_locale(self.settings.locale);

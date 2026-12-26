@@ -221,6 +221,7 @@ pub fn dialog_title_for_kind(dialog: &ActiveDialog, cat: &Catalog) -> String {
         ActiveDialog::ColorPicker => cat.translate("colorPicker.dialogTitle"),
         ActiveDialog::UpdateCheck => cat.translate("update.title"),
         ActiveDialog::LibraryBatchRename => cat.translate("documentLibrary.rename.title"),
+        ActiveDialog::RenameWorkspace => cat.translate("documentLibrary.rename.applyButton"),
         ActiveDialog::EditionAction => "Edition Action".to_owned(),
         ActiveDialog::None => String::new(),
     }
@@ -291,6 +292,7 @@ pub(super) const fn dialog_width_for_kind(dialog: &ActiveDialog) -> f32 {
         }
         ActiveDialog::EditionAction => edition_action_dialog::EDITION_ACTION_DIALOG_WIDTH_PX,
         ActiveDialog::LibraryBatchRename => library_rename_dialog::LIBRARY_RENAME_DIALOG_WIDTH_PX,
+        ActiveDialog::RenameWorkspace => rename_workspace_dialog::RENAME_WORKSPACE_DIALOG_WIDTH_PX,
         ActiveDialog::ImportNotices => 640.0,
         ActiveDialog::Language => 660.0,
         ActiveDialog::ConvertTextTable { .. } => 500.0,
@@ -543,6 +545,9 @@ pub(super) fn build_dialog_content_and_footer(
         }
         ActiveDialog::LibraryBatchRename => {
             library_rename_dialog::build_library_rename_dialog(ws, &weak, cat, cx)
+        }
+        ActiveDialog::RenameWorkspace => {
+            rename_workspace_dialog::build_rename_workspace_dialog(ws, weak, cat, cx)
         }
         ActiveDialog::UpdateCheck => update_dialog::build_update_check_dialog(ws, weak, cat, cx),
         ActiveDialog::None => (Vec::new(), div().into_any_element()),

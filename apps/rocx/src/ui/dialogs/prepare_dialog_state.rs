@@ -571,5 +571,8 @@ pub(super) fn prepare_dialog_state_and_inputs(
         ActiveDialog::LibraryBatchRename => {
             super::library_rename_dialog::sync_library_rename_inputs(ws, window, cx)
         }
+        ActiveDialog::RenameWorkspace => {
+            super::rename_workspace_dialog::sync_rename_workspace_inputs(ws, window, cx)
+        }
     }
 }

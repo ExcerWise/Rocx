@@ -132,12 +132,17 @@ pub struct EditionLibraryDocumentMeta {
     pub due: String,
 }
 
-/// Labels for the optional workspace submenu.
+/// Labels for the optional workspace submenu and rename dialog.
 #[derive(Clone, Copy)]
 pub struct WorkspaceMenu {
     pub title: &'static str,
     pub new: &'static str,
     pub open: &'static str,
+    pub rename: &'static str,
+    pub rename_title: &'static str,
+    pub rename_name_label: &'static str,
+    pub rename_empty_error: &'static str,
+    pub rename_duplicate_error: &'static str,
     pub close: &'static str,
 }
 
@@ -1123,6 +1128,17 @@ pub trait EditionHooks: Send + Sync + 'static {
     /// Detach the edition's workspace storage from the current window.
     fn close_workspace(&self, _session: &EditorSession) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Renames the active `.workspace` profile at `path` to `new_name` and returns the trimmed name.
+    fn rename_workspace(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+        _path: &Path,
+        _new_name: &str,
+    ) -> Result<String, String> {
+        Err(String::new())
     }
 
     /// Returns optional edition-supplied entries displayed in the File menu / Backstage rail.

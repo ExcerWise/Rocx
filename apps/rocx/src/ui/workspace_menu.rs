@@ -17,10 +17,10 @@ impl WorkspaceSubmenu {
     pub fn populate(&self, menu: PopupMenu) -> PopupMenu {
         let new = self.view.clone();
         let open = self.view.clone();
+        let rename = self.view.clone();
         let close = self.view.clone();
         let labels = self.labels;
         let mut menu = menu
-            .scrollable(true)
             .item(PopupMenuItem::new(labels.new).on_click(move |_, win, app| {
                 let _ = new.update(app, |view, cx| view.launch_workspace(None, win, cx));
             }))
@@ -28,6 +28,15 @@ impl WorkspaceSubmenu {
                 PopupMenuItem::new(labels.open).on_click(move |_, win, app| {
                     let _ = open.update(app, |view, cx| view.pick_workspace(labels.title, win, cx));
                 }),
+            )
+            .item(
+                PopupMenuItem::new(labels.rename)
+                    .disabled(self.active.is_none())
+                    .on_click(move |_, win, app| {
+                        let _ = rename.update(app, |view, cx| {
+                            view.open_rename_workspace_dialog(win, cx);
+                        });
+                    }),
             )
             .item(
                 PopupMenuItem::new(labels.close)
@@ -140,5 +149,49 @@ impl AppWorkspaceView {
             Err(err) => self.state.chrome.last_status_banner = Some(err),
         }
         cx.notify();
+    }
+
+    pub(super) fn open_rename_workspace_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current_name) = self
+            .state
+            .active_workspace
+            .as_ref()
+            .map(|ws| ws.display_name.clone())
+        else {
+            return;
+        };
+        self.close_backstage(window, cx);
+        self.dialog_host.rename_workspace =
+            crate::ui::dialogs::rename_workspace_dialog::RenameWorkspaceDialogState::open(
+                current_name,
+            );
+        self.open_dialog_for_kind(ActiveDialog::RenameWorkspace, window, cx);
+    }
+
+    pub(super) fn confirm_rename_workspace_dialog(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let candidate = self.dialog_host.rename_workspace.name.clone();
+        match self.state.rename_active_workspace(&candidate) {
+            Ok(_) => {
+                self.dialog_host.rename_workspace.validation_error = None;
+                self.backstage_workspace_menu = None;
+                self.state.chrome.active_dialog = ActiveDialog::None;
+                self.dialog_host.mounted_dialog = ActiveDialog::None;
+                cx.notify();
+                true
+            }
+            Err(err) => {
+                self.dialog_host.rename_workspace.validation_error = Some(err);
+                cx.notify();
+                false
+            }
+        }
     }
 }

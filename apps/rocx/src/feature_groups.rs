@@ -754,6 +754,7 @@ pub const fn feature_group_for_dialog(dialog: ActiveDialog) -> Option<FeatureGro
         | ActiveDialog::UpdateCheck
         | ActiveDialog::MailMerge
         | ActiveDialog::LibraryBatchRename
+        | ActiveDialog::RenameWorkspace
         | ActiveDialog::EditionAction => None,
     }
 }

@@ -88,6 +88,7 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
         ActiveDialog::MailMerge => "mail_merge",
         ActiveDialog::UpdateCheck => "update_check",
         ActiveDialog::LibraryBatchRename => "library_batch_rename",
+        ActiveDialog::RenameWorkspace => "rename_workspace",
     }
 }
 
@@ -164,6 +165,7 @@ pub(super) const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32
         }
         ActiveDialog::EditionAction => edition_action_dialog::EDITION_ACTION_DIALOG_HEIGHT_PX,
         ActiveDialog::LibraryBatchRename => library_rename_dialog::LIBRARY_RENAME_DIALOG_HEIGHT_PX,
+        ActiveDialog::RenameWorkspace => rename_workspace_dialog::RENAME_WORKSPACE_DIALOG_HEIGHT_PX,
         ActiveDialog::WordCount => find_replace::WORD_COUNT_DIALOG_HEIGHT_PX,
         ActiveDialog::Language => 540.0,
         ActiveDialog::SplitCell
@@ -192,6 +194,14 @@ pub(super) fn resolve_dialog_window_title(
         && ws.dialog_host.content_control.editing_sdt_id.is_none()
     {
         cat.translate("dialogs.contentControl.insertTitle")
+    } else if dialog == ActiveDialog::RenameWorkspace {
+        ws.state
+            .edition_hooks
+            .workspace_menu(&ws.state.session)
+            .map_or_else(
+                || dialog_title_for_kind(&dialog, cat),
+                |m| m.rename_title.to_owned(),
+            )
     } else if dialog == ActiveDialog::EditionAction {
         ws.dialog_host
             .edition_action

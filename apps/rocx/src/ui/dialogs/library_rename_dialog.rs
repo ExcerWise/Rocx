@@ -83,6 +83,34 @@ pub(super) fn sync_library_rename_inputs(
     Some(SEARCH_INPUT_KEY)
 }
 
+fn preview_list_scroll_viewport()
+-> impl gpui_kit::ParentElement + gpui_kit::Styled + gpui_kit::IntoElement {
+    v_flex()
+        .size_full()
+        .min_w_0()
+        .overflow_y_scrollbar()
+        .id("librename-preview-scroll")
+        .p_2()
+        .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
+        .gap_1p5()
+}
+
+fn wrap_preview_list_outer_frame(
+    list: impl gpui_kit::IntoElement,
+    border: gpui_kit::Hsla,
+) -> gpui_kit::Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex_1()
+        .min_h(px(0.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(border)
+        .overflow_hidden()
+        .child(list)
+}
+
 pub(super) fn build_library_rename_dialog(
     ws: &AppWorkspaceView,
     weak: &WeakEntity<AppWorkspaceView>,
@@ -292,16 +320,7 @@ pub(super) fn build_library_rename_dialog(
         )
         .unwrap_or_else(|_| format!("{changed_str} of {total_str} files will be renamed"));
 
-    let mut preview_list = v_flex()
-        .w_full()
-        .min_w_0()
-        .flex_1()
-        .min_h(px(180.0))
-        .max_h(px(260.0))
-        .overflow_y_scrollbar()
-        .p_2()
-        .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
-        .gap_1p5();
+    let mut preview_list = preview_list_scroll_viewport();
 
     for (idx, row) in st.preview.rows.iter().enumerate() {
         let w_toggle = weak.clone();
@@ -310,6 +329,7 @@ pub(super) fn build_library_rename_dialog(
         preview_list = preview_list.child(
             h_flex()
                 .flex_row_dir(cx)
+                .flex_shrink_0()
                 .w_full()
                 .items_center()
                 .gap_2()
@@ -421,17 +441,7 @@ pub(super) fn build_library_rename_dialog(
             .child(summary_text)
             .into_any_element(),
     );
-    body.push(
-        div()
-            .w_full()
-            .min_w_0()
-            .flex_1()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(preview_list)
-            .into_any_element(),
-    );
+    body.push(wrap_preview_list_outer_frame(preview_list, cx.theme().border).into_any_element());
 
     let can_apply = st.preview.can_execute();
     let w_cancel = weak.clone();
@@ -466,3 +476,6 @@ pub(super) fn build_library_rename_dialog(
 
     (body, footer)
 }
+
+#[cfg(test)]
+mod tests;

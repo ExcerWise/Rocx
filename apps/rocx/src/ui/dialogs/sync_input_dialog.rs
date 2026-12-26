@@ -28,6 +28,12 @@ pub(super) fn sync_input_to_dialog_state(
             cx.notify();
             return;
         }
+        rename_workspace_dialog::NAME_INPUT_KEY => {
+            h.rename_workspace.name = val;
+            h.rename_workspace.validation_error = None;
+            cx.notify();
+            return;
+        }
         "font.family" => {
             h.font.family = val;
             refresh_font_caps = true;
