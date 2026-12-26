@@ -142,13 +142,15 @@ def main(argv):
         run("cargo", "build", "--release", "--locked", "--workspace")
     if args.coverage or args.release:
         (ROOT / "target").mkdir(exist_ok=True)
-        # Keep the worker beside the test binaries across llvm-cov's clean step.
+        # Keep the uninstrumented worker beside the test binaries across llvm-cov's
+        # clean step; excluding rocx-sandbox-worker avoids overwriting it with an
+        # instrumented binary whose profraw I/O trips Linux seccomp (SIGSYS).
         cov = ROOT / "target/llvm-cov-target"
         env = dict(os.environ, CARGO_LLVM_COV_TARGET_DIR=str(cov))
         run("cargo", "llvm-cov", "clean", "--workspace", env=env)
         run("cargo", "build", "--locked", "--target-dir", cov, "-p", "rocx-sandbox-worker")
-        run("cargo", "llvm-cov", "--locked", "--workspace", "--no-clean", "--lcov",
-            "--output-path", "target/coverage.lcov", env=env)
+        run("cargo", "llvm-cov", "--locked", "--workspace", "--exclude", "rocx-sandbox-worker",
+            "--no-clean", "--lcov", "--output-path", "target/coverage.lcov", env=env)
     return fidelity(args) if args.release else 0
 
 
