@@ -232,3 +232,96 @@ fn collect_prop_change_authors(el: &rocx_store::OoxmlElement, local: &str, out: 
 }
 
 mod merge_three_way;
+
+#[test]
+fn merge_table_three_way_covers_row_deletes_modifies_inserts_and_conflict_policies() {
+    let tbl = |rows: &[&[&str]]| -> String {
+        let mut s = String::from(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>"#,
+        );
+        for row in rows {
+            s.push_str("<w:tr>");
+            for cell in *row {
+                s.push_str(&format!(
+                    r#"<w:tc><w:p><w:r><w:t xml:space="preserve">{cell}</w:t></w:r></w:p></w:tc>"#
+                ));
+            }
+            s.push_str("</w:tr>");
+        }
+        s.push_str("</w:tbl>");
+        s
+    };
+
+    let base = build_doc_pkg(&tbl(&[
+        &["R0C0", "R0C1"],
+        &["R1C0", "R1C1"],
+        &["R2C0", "R2C1"],
+        &["R3C0", "R3C1"],
+        &["R4C0", "R4C1"],
+        &["R5C0", "R5C1"],
+    ]));
+
+    // Ours: keeps R0 unchanged; deletes R1 & R2; modifies R4C0; modifies R5C0 ("Ours5"); inserts R6.
+    let ours = build_doc_pkg(&tbl(&[
+        &["R0C0", "R0C1"],
+        &["R3C0", "R3C1"],
+        &["Ours4", "R4C1"],
+        &["Ours5", "R5C1"],
+        &["InsertedOurs", "IO1"],
+    ]));
+
+    // Theirs: deletes R1 (both delete); modifies R2 ("Theirs2", delete vs modify);
+    // deletes R3 (theirs deletes, ours unchanged); modifies R4C1 (disjoint cells both modified);
+    // modifies R5C0 ("Theirs5", conflicting same cell); inserts R6_theirs.
+    let theirs = build_doc_pkg(&tbl(&[
+        &["R0C0", "R0C1"],
+        &["Theirs2", "R2C1"],
+        &["R4C0", "Theirs4"],
+        &["Theirs5", "R5C1"],
+        &["InsertedTheirs", "IT1"],
+    ]));
+
+    for policy in [
+        MergeConflictPolicy::KeepBothAsTracked,
+        MergeConflictPolicy::PreferOurs,
+        MergeConflictPolicy::PreferTheirs,
+    ] {
+        let outcome =
+            merge_packages(&base, &ours, &theirs, &merge_opts(policy)).expect("3-way table merge");
+        validate_package_invariants(&outcome.package).expect("merged table package valid");
+        assert!(
+            outcome.stats.conflict_count > 0,
+            "expected conflicts under {policy:?}"
+        );
+        let texts = body_texts(&outcome.package);
+        assert!(texts.iter().any(|t| t.contains("R0C0")));
+        assert!(texts.iter().any(|t| t.contains("Ours4")));
+        assert!(texts.iter().any(|t| t.contains("Theirs4")));
+        match policy {
+            MergeConflictPolicy::KeepBothAsTracked => {
+                assert!(texts.iter().any(|t| t.contains("InsertedOurs")));
+                assert!(texts.iter().any(|t| t.contains("InsertedTheirs")));
+            }
+            MergeConflictPolicy::PreferOurs => {
+                assert!(texts.iter().any(|t| t.contains("InsertedOurs")));
+            }
+            MergeConflictPolicy::PreferTheirs => {
+                assert!(texts.iter().any(|t| t.contains("InsertedTheirs")));
+            }
+        }
+    }
+
+    // Also cover theirs-deletes vs ours-modifies + mismatched column count in a modified row.
+    let base2 = build_doc_pkg(&tbl(&[&["A1", "B1"], &["A2", "B2"]]));
+    let ours2 = build_doc_pkg(&tbl(&[&["A1-ours", "B1", "C1-extra"], &["A2-ours", "B2"]]));
+    let theirs2 = build_doc_pkg(&tbl(&[&["A1", "B1-theirs"]]));
+    for policy in [
+        MergeConflictPolicy::KeepBothAsTracked,
+        MergeConflictPolicy::PreferOurs,
+        MergeConflictPolicy::PreferTheirs,
+    ] {
+        let outcome2 =
+            merge_packages(&base2, &ours2, &theirs2, &merge_opts(policy)).expect("table merge 2");
+        validate_package_invariants(&outcome2.package).expect("merged table 2 valid");
+    }
+}

@@ -600,3 +600,49 @@ fn rtf_non_table_paragraph_flushes_unclosed_cell_in_stream_order() {
         vec!["1", "First\u{FFFC}", "Body\u{FFFC}", "Second", ""]
     );
 }
+
+#[test]
+fn rtf_drawing_extent_handles_i64_max_without_overflow() {
+    use rocx_contracts::{PartId, ResourceLimits};
+    use rocx_store::{WML_NS, WP_NS, WarningCollector, build_ooxml_part, read_xml_bounded};
+
+    let xml = format!(
+        r#"<w:drawing xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}"><wp:extent cx="{}" cy="{}"/></w:drawing>"#,
+        i64::MAX,
+        i64::MAX
+    );
+    let raw = read_xml_bounded(xml.as_bytes(), &ResourceLimits::DEFAULT).expect("parse xml");
+    let mut warnings = WarningCollector::new(8);
+    let part = build_ooxml_part(
+        PartId::new("word/document.xml").expect("part id"),
+        "application/xml",
+        &raw,
+        &mut warnings,
+    )
+    .expect("build part");
+    let (w, h) = super::find_drawing_extent_twips(&part.root, &[]);
+    assert!(w > 0 && h > 0);
+}
+
+#[test]
+fn rtf_export_hanging_indent_i32_min_does_not_panic() {
+    use rocx_contracts::{PartId, ResourceLimits};
+    use rocx_store::{WML_NS, WarningCollector, build_ooxml_part, read_xml_bounded};
+
+    let xml = format!(
+        r#"<w:pPr xmlns:w="{WML_NS}"><w:ind w:hanging="{}"/></w:pPr>"#,
+        i32::MIN
+    );
+    let raw = read_xml_bounded(xml.as_bytes(), &ResourceLimits::DEFAULT).expect("parse pPr");
+    let mut warnings = WarningCollector::new(8);
+    let part = build_ooxml_part(
+        PartId::new("word/document.xml").expect("part id"),
+        "application/xml",
+        &raw,
+        &mut warnings,
+    )
+    .expect("build part");
+    let mut out = String::new();
+    super::rtf_operations::emit_rtf_ppr_direct(&part.root, &mut out);
+    assert!(out.contains("\\fi-2147483648"), "output={out}");
+}

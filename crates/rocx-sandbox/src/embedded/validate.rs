@@ -2,17 +2,17 @@ use super::{
     Arc, BTreeMap, BTreeSet, BrushStrokeStyle, DiscoveryMode, DisplayCommand,
     EXECUTABLE_BLOCKLIST_EXTENSIONS, FontPartRef, FontRegistry, IPC_PREDECODE_HEADROOM_BYTES,
     ImportWarning, ImportWarningKind, MAX_BRUSH_STOPS, MAX_CUSTOM_DASH_ELEMENTS,
-    MAX_EMBEDDED_FONT_BYTES, MAX_EMBEDDED_OBJECT_BYTES,
-    MAX_IMAGE_DIMENSION_PX, MAX_LAYER_BLUR_RADIUS_PT, MAX_PAINT_COORD_PT,
-    MAX_PAINT_STROKE_WIDTH_PT, MAX_PATTERN_TILE_DIM_PT, MAX_PREDECODED_MEDIA_BYTES,
-    MAX_RASTER_PIXELS, MAX_SVG_COMMANDS, MAX_SVG_STATE_DEPTH, OoxmlElement, OoxmlNode,
-    OoxmlPackage, PASSTHROUGH_OFFICE_OLE_EXTENSIONS, PaintBrush, PaintGradientStop, PartId,
-    PredecodedMediaCache, PredecodedMediaEntry, ProbedMediaInfo, REL_TYPE_AUDIO, REL_TYPE_IMAGE,
-    REL_TYPE_MEDIA, REL_TYPE_OLE_OBJECT, REL_TYPE_PACKAGE, REL_TYPE_VIDEO, RasterImageData,
-    SanitizedEmbeddedArtifacts, SvgStackKind, TargetMode, ValidatedEmbeddedFont, XmlNamespace,
-    decode_raster_image, deobfuscate_odttf, has_executable_magic_bytes, kurbo, part_name_key,
-    probe_raster_dpi, probe_svg_dimensions, remove_part, translate_svg_intrinsic,
-    validate_media_filename_and_bytes, validate_ole_filename_and_bytes,
+    MAX_EMBEDDED_FONT_BYTES, MAX_EMBEDDED_OBJECT_BYTES, MAX_IMAGE_DIMENSION_PX,
+    MAX_LAYER_BLUR_RADIUS_PT, MAX_PAINT_COORD_PT, MAX_PAINT_STROKE_WIDTH_PT,
+    MAX_PATTERN_TILE_DIM_PT, MAX_PREDECODED_MEDIA_BYTES, MAX_RASTER_PIXELS, MAX_SVG_COMMANDS,
+    MAX_SVG_STATE_DEPTH, OoxmlElement, OoxmlNode, OoxmlPackage, PASSTHROUGH_OFFICE_OLE_EXTENSIONS,
+    PaintBrush, PaintGradientStop, PartId, PredecodedMediaCache, PredecodedMediaEntry,
+    ProbedMediaInfo, REL_TYPE_AUDIO, REL_TYPE_IMAGE, REL_TYPE_MEDIA, REL_TYPE_OLE_OBJECT,
+    REL_TYPE_PACKAGE, REL_TYPE_VIDEO, RasterImageData, SanitizedEmbeddedArtifacts, SvgStackKind,
+    TargetMode, ValidatedEmbeddedFont, XmlNamespace, decode_raster_image, deobfuscate_odttf,
+    has_executable_magic_bytes, kurbo, part_name_key, probe_raster_dpi, probe_svg_dimensions,
+    remove_part, translate_svg_intrinsic, validate_media_filename_and_bytes,
+    validate_ole_filename_and_bytes,
 };
 
 pub(super) fn estimate_brush_bytes(brush: &PaintBrush) -> usize {
@@ -774,7 +774,7 @@ pub(super) fn sanitize_embedded_font(
                 return;
             }
         }
-    } else if part_id.as_str().to_ascii_lowercase().ends_with(".odttf") {
+    } else if ends_with_ignore_ascii_case(part_id.as_str(), ".odttf") {
         warnings.push(ImportWarning {
             kind: ImportWarningKind::UnreadablePart,
             part: Some(part_id.as_str().to_owned()),
@@ -970,12 +970,24 @@ pub(super) fn collect_font_embeds_for_entry(
     }
 }
 
+fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
+    haystack
+        .len()
+        .checked_sub(suffix.len())
+        .and_then(|start| haystack.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
 pub(super) fn is_font_extension(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.ends_with(".odttf")
-        || lower.ends_with(".ttf")
-        || lower.ends_with(".otf")
-        || lower.ends_with(".ttc")
+    [".odttf", ".ttf", ".otf", ".ttc"]
+        .iter()
+        .any(|ext| ends_with_ignore_ascii_case(path, ext))
 }
 
 pub(super) fn is_ole_part_path(path: &str) -> bool {
@@ -983,33 +995,22 @@ pub(super) fn is_ole_part_path(path: &str) -> bool {
 }
 
 pub(super) fn is_av_extension(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.ends_with(".mp4")
-        || lower.ends_with(".webm")
-        || lower.ends_with(".mp3")
-        || lower.ends_with(".wav")
-        || lower.ends_with(".ogg")
+    [".mp4", ".webm", ".mp3", ".wav", ".ogg"]
+        .iter()
+        .any(|ext| ends_with_ignore_ascii_case(path, ext))
 }
 
 pub(super) fn is_image_part(part_id: &PartId, content_type: Option<&str>, bytes: &[u8]) -> bool {
-    if let Some(ct) = content_type
-        && ct.to_ascii_lowercase().starts_with("image/")
-    {
+    if content_type.is_some_and(|ct| starts_with_ignore_ascii_case(ct, "image/")) {
         return true;
     }
-    let lower = part_id.as_str().to_ascii_lowercase();
-    if lower.ends_with(".png")
-        || lower.ends_with(".jpg")
-        || lower.ends_with(".jpeg")
-        || lower.ends_with(".gif")
-        || lower.ends_with(".bmp")
-        || lower.ends_with(".webp")
-        || lower.ends_with(".tif")
-        || lower.ends_with(".tiff")
-        || lower.ends_with(".jxl")
-        || lower.ends_with(".svg")
-        || lower.ends_with(".wmf")
-        || lower.ends_with(".emf")
+    const IMAGE_EXTS: &[&str] = &[
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".jxl", ".svg", ".wmf",
+        ".emf",
+    ];
+    if IMAGE_EXTS
+        .iter()
+        .any(|ext| ends_with_ignore_ascii_case(part_id.as_str(), ext))
     {
         return true;
     }
@@ -1038,9 +1039,9 @@ pub(super) fn is_svg_part(path: &str, content_type: Option<&str>, bytes: &[u8]) 
     if content_type.is_some_and(|ct| ct.eq_ignore_ascii_case("image/svg+xml")) {
         return true;
     }
-    if path.to_ascii_lowercase().ends_with(".svg") {
+    if ends_with_ignore_ascii_case(path, ".svg") {
         return true;
     }
-    let prefix = std::str::from_utf8(&bytes[..bytes.len().min(512)]).unwrap_or("");
-    prefix.contains("<svg")
+    let prefix = &bytes[..bytes.len().min(512)];
+    prefix.windows(4).any(|w| w == b"<svg")
 }

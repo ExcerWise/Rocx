@@ -16,7 +16,7 @@ use rocx_contracts::{
     PrivacyScrubOptions, PrivacyScrubReport, ProofRuleConfig, RedactionMark, RedactionPdfOptions,
     RedactionStyle, RedactionTarget, ResourceLimits, RevisionChangeId, RevisionId,
     SecretCredential, SecurityProviders, SplitViewMode, UiScale, UiThemePreference,
-    WordCountMethod,
+    WordCountMethod, ZoteroConfig,
 };
 use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
 use rocx_i18n::{Locale, TextDirection};
@@ -358,6 +358,12 @@ pub struct SessionConfig {
     pub sandbox_loader: Option<Arc<SandboxedDocumentLoader>>,
     /// Optional open-core security extension providers (defaults to `format_registry`'s providers).
     pub security_providers: Option<SecurityProviders>,
+    /// Non-secret Zotero integration configuration.
+    pub zotero_config: ZoteroConfig,
+    /// Optional Zotero Web API key wrapped in a zeroizing [`SecretCredential`] (never snapshotted).
+    pub zotero_api_key: Option<SecretCredential>,
+    /// Optional profile directory used to locate `<profile>/csl/` cached styles and locales.
+    pub zotero_profile_dir: Option<PathBuf>,
 }
 
 impl Default for SessionConfig {
@@ -400,6 +406,9 @@ impl Default for SessionConfig {
             version_store: None,
             sandbox_loader: None,
             security_providers: None,
+            zotero_config: ZoteroConfig::default(),
+            zotero_api_key: None,
+            zotero_profile_dir: None,
         }
     }
 }
@@ -640,6 +649,9 @@ pub struct EditorSession {
     master_expansion_redo: VecDeque<MasterExpansionState>,
     last_master_history_group: Option<(StoryScope, HistoryGroup)>,
     mail_merge: SessionMailMergeState,
+    zotero_config: ZoteroConfig,
+    zotero_api_key: Option<SecretCredential>,
+    zotero_profile_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -763,6 +775,9 @@ struct SessionMutationBackup {
     master_expansion_redo: VecDeque<MasterExpansionState>,
     last_master_history_group: Option<(StoryScope, HistoryGroup)>,
     mail_merge: SessionMailMergeState,
+    zotero_config: ZoteroConfig,
+    zotero_api_key: Option<SecretCredential>,
+    zotero_profile_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]

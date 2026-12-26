@@ -524,21 +524,7 @@ pub(super) fn serialize_template_outcome(
     }
 }
 
-pub(super) fn strip_verbatim_disk_prefix(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        if let Some(Component::Prefix(prefix)) = path.components().next()
-            && matches!(prefix.kind(), Prefix::VerbatimDisk(_))
-            && let Some(s) = path.to_str()
-            && s.len() < 248
-            && let Some(rest) = s.strip_prefix(r"\\?\")
-        {
-            return PathBuf::from(rest);
-        }
-    }
-    path
-}
+pub(super) use crate::sandbox::strip_verbatim_disk_prefix;
 
 pub(super) fn templates_config_from_map(
     session: &EditorSession,

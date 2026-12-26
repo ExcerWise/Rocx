@@ -35,19 +35,7 @@ pub(super) fn index_notes<'a>(
     (part_id, map)
 }
 
-pub(super) fn is_bare_sect_break_para(p: &OoxmlElement) -> bool {
-    for child in child_elements(p) {
-        if !child.is_wml("pPr") {
-            return false;
-        }
-        for p_child in child_elements(child) {
-            if !matches!(p_child.local_name.as_ref(), "sectPr" | "rPr" | "pPrChange") {
-                return false;
-            }
-        }
-    }
-    true
-}
+pub(super) use crate::shared::is_bare_sect_break_para;
 
 pub(super) fn split_body_sections<'a>(
     pkg: &OoxmlPackage,

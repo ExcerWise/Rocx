@@ -494,3 +494,108 @@ fn download_and_prepare_pack_filtered_validates_selection_and_integrity() {
         Err(PackDownloadError::IntegrityMismatch { .. })
     ));
 }
+
+#[test]
+fn pack_download_rejects_missing_roles_bad_zips_and_duplicate_or_incomplete_entries() {
+    let fetcher = MockFetcher::new();
+    let base = DownloadablePackSpec {
+        id: "pack-edge",
+        language: "en-US",
+        display_name: "Edge",
+        kind: PackKind::Dictionary,
+        license: "MIT",
+        upstream: "Test",
+        approx_size_kb: 1,
+        files: &[],
+        members: &[],
+    };
+    // Missing .aff, missing .dic, missing .dat, empty bundle members, missing bundle zip, bad BCP-47.
+    assert!(matches!(
+        download_and_prepare_pack(&fetcher, &base),
+        Err(PackDownloadError::InvalidPack(_))
+    ));
+    assert!(matches!(
+        download_and_prepare_pack(
+            &fetcher,
+            &DownloadablePackSpec {
+                language: "!!!invalid",
+                ..base
+            }
+        ),
+        Err(PackDownloadError::InvalidPack(_))
+    ));
+    assert!(matches!(
+        download_and_prepare_pack(
+            &fetcher,
+            &DownloadablePackSpec {
+                kind: PackKind::Thesaurus,
+                ..base
+            }
+        ),
+        Err(PackDownloadError::InvalidPack(_))
+    ));
+    assert!(matches!(
+        download_and_prepare_pack(
+            &fetcher,
+            &DownloadablePackSpec {
+                kind: PackKind::DictionaryBundle,
+                ..base
+            }
+        ),
+        Err(PackDownloadError::InvalidPack(_))
+    ));
+
+    let members: &'static [BundleMemberSpec] = &[BundleMemberSpec {
+        language: "gug",
+        display_name: "Guarani",
+    }];
+    assert!(matches!(
+        download_and_prepare_pack(
+            &fetcher,
+            &DownloadablePackSpec {
+                kind: PackKind::DictionaryBundle,
+                members,
+                ..base
+            }
+        ),
+        Err(PackDownloadError::InvalidPack(_))
+    ));
+
+    // Direct zip helper edge cases: invalid zip, dir entry, symlink mode, duplicate component, incomplete pair.
+    assert!(super::extract_bundle_pairs(b"not a zip").is_err());
+    assert!(super::is_zip_symlink(Some(0o120777)));
+    assert!(!super::is_zip_symlink(Some(0o100644)));
+
+    let mut dir_cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut w = ZipWriter::new(&mut dir_cursor);
+        let opts = SimpleFileOptions::default();
+        w.add_directory("sub/", opts).expect("add dir");
+        w.finish().expect("finish");
+    }
+    assert!(super::extract_bundle_pairs(&dir_cursor.into_inner()).is_err());
+
+    let dup_zip = build_test_zip(&[("gug.aff", b"SET UTF-8\n"), ("GUG.aff", b"SET UTF-8\n")]);
+    assert!(super::extract_bundle_pairs(&dup_zip).is_err());
+
+    let incomplete_zip = build_test_zip(&[("gug.aff", b"SET UTF-8\n")]);
+    let pairs = super::extract_bundle_pairs(&incomplete_zip).expect("extract incomplete");
+    assert!(
+        super::validate_bundle_entries(
+            &DownloadablePackSpec {
+                kind: PackKind::DictionaryBundle,
+                members,
+                ..base
+            },
+            pairs,
+            None,
+        )
+        .is_err()
+    );
+
+    let default_real = UreqPackFetcher::default();
+    assert!(matches!(
+        default_real.fetch_bounded("http://evil.invalid/x", 1024),
+        Err(PackDownloadError::UntrustedUrl(_))
+    ));
+}

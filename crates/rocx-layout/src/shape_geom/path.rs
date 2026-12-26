@@ -46,7 +46,13 @@ pub(super) fn eval_guide_op(op: &str, x: f64, y: f64, z: f64) -> f64 {
         "max" => x.max(y),
         "min" => x.min(y),
         "mod" => (x * x + y * y + z * z).sqrt(),
-        "pin" => y.clamp(x.min(z), x.max(z)),
+        "pin" => {
+            if x.is_finite() && y.is_finite() && z.is_finite() {
+                y.clamp(x.min(z), x.max(z))
+            } else {
+                0.0
+            }
+        }
         "sat2" => x * (z.atan2(y)).sin(),
         "sin" => x * ang_rad(y).sin(),
         "sqrt" => {

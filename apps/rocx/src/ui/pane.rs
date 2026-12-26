@@ -82,6 +82,10 @@ impl AppWorkspaceView {
             .edition_hooks
             .side_panel_descriptor(&self.state.session, &self.state.profile);
         let w_ed_panel = weak.clone();
+        let zotero_pane_props = crate::ui::zotero_pane::ZoteroPaneProps {
+            zotero: &self.dialog_host.zotero,
+            weak: weak.clone(),
+        };
         let edition_side_pane_props = crate::ui::edition_side_pane::EditionSidePaneProps {
             descriptor: edition_panel_desc.as_ref(),
             on_command: Rc::new(move |panel_id, cmd_id, values, window, app| {
@@ -129,6 +133,7 @@ impl AppWorkspaceView {
             image_pane: &image_props,
             table_pane: &table_props,
             edition_side_pane: &edition_side_pane_props,
+            zotero_pane: &zotero_pane_props,
             on_slot: Rc::clone(&inputs.on_slot),
             on_pane_command: Rc::new(move |cmd_str, params, window, app| {
                 let _ = w_pane_cmd.update(app, |view, cx| {

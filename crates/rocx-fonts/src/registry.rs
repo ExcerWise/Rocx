@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use fontique::{Collection, CollectionOptions, SourceCache, SourceCacheOptions};
@@ -264,10 +264,43 @@ impl std::fmt::Debug for FontData {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Immutable SFNT metrics/capabilities cached once per registered font face.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CachedFaceMeta {
+    pub(crate) upem: u16,
+    pub(crate) is_symbol_charmap: bool,
+    pub(crate) supports_smcp: bool,
+    pub(crate) hhea_metrics: Option<(f64, f64, f64)>,
+    pub(crate) win_metrics: Option<(f64, f64, bool)>,
+}
+
+#[derive(Clone)]
 struct FontDataEntry {
     bytes: FontData,
     face_index: u32,
+    harfrust: Arc<OnceLock<Option<Arc<harfrust::Font>>>>,
+    face_meta: Arc<OnceLock<Option<CachedFaceMeta>>>,
+}
+
+impl std::fmt::Debug for FontDataEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontDataEntry")
+            .field("bytes", &self.bytes)
+            .field("face_index", &self.face_index)
+            .field("face_meta", &self.face_meta)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FontDataEntry {
+    fn new(bytes: FontData, face_index: u32) -> Self {
+        Self {
+            bytes,
+            face_index,
+            harfrust: Arc::new(OnceLock::new()),
+            face_meta: Arc::new(OnceLock::new()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -319,7 +352,6 @@ pub struct FontRegistry {
     registration_count: usize,
     system_cache: Option<Arc<RwLock<SystemFontCache>>>,
     system_discovery: Option<Arc<Mutex<SystemDiscoveryState>>>,
-    shaper_fonts: Arc<RwLock<BTreeMap<FontKey, Arc<harfrust::Font>>>>,
     pub(crate) math_cache: Arc<RwLock<BTreeMap<FontKey, Option<Arc<CachedMathConstants>>>>>,
     bg_registration_started: Arc<AtomicBool>,
     bg_registration_complete: Arc<AtomicBool>,

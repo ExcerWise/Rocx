@@ -1,3 +1,7 @@
+use std::path::{Path, PathBuf};
+
+use rocx_contracts::SecretCredential;
+
 use super::{
     Arc, BTreeMap, BTreeSet, CaretPosition, CommandError, DocumentSelection, DocumentViewMode,
     EditorSession, FormatId, GridConfig, MediaProbeMap, ModelChange, NodeId, NodeKind, OnceLock,
@@ -145,6 +149,38 @@ impl EditorSession {
         self.text_summary_rev = self.store.revision();
     }
 
+    /// Returns the non-secret Zotero integration configuration for this session.
+    #[must_use]
+    pub const fn zotero_config(&self) -> &rocx_contracts::ZoteroConfig {
+        &self.zotero_config
+    }
+
+    /// Replaces the non-secret Zotero integration configuration for this session.
+    pub fn set_zotero_config(&mut self, config: rocx_contracts::ZoteroConfig) {
+        self.zotero_config = config;
+    }
+
+    /// Returns the optional zeroizing Zotero Web API key for this session.
+    #[must_use]
+    pub const fn zotero_api_key(&self) -> Option<&SecretCredential> {
+        self.zotero_api_key.as_ref()
+    }
+
+    /// Replaces or clears the optional Zotero Web API key for this session.
+    pub fn set_zotero_api_key(&mut self, key: Option<SecretCredential>) {
+        self.zotero_api_key = key;
+    }
+
+    /// Returns the optional profile directory holding cached CSL styles (`<profile>/csl/`).
+    #[must_use]
+    pub fn zotero_profile_dir(&self) -> Option<&Path> {
+        self.zotero_profile_dir.as_deref()
+    }
+
+    /// Updates the optional profile directory holding cached CSL styles (`<profile>/csl/`).
+    pub fn set_zotero_profile_dir(&mut self, dir: Option<PathBuf>) {
+        self.zotero_profile_dir = dir;
+    }
     /// Returns `true` when dark-canvas rendering is enabled.
     #[must_use]
     pub const fn dark_canvas(&self) -> bool {

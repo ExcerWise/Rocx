@@ -154,10 +154,7 @@ impl EquationDialogState {
         next: Option<std::sync::Arc<gpui_kit::RenderImage>>,
         drops: &mut Vec<std::sync::Arc<gpui_kit::RenderImage>>,
     ) {
-        if let Some(prev) = self.preview_image.take() {
-            drops.push(prev);
-        }
-        self.preview_image = next;
+        replace_optional_preview_image(&mut self.preview_image, next, drops);
     }
 
     /// Compiles `source_text` into an OMML element for preview, updating `preview_error`.

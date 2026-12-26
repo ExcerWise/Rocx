@@ -5,7 +5,6 @@ use rocx_contracts::{
     OpenTypeLigatures, OpenTypeNumForm, OpenTypeNumSpacing,
 };
 use serde::{Deserialize, Serialize};
-use skrifa::raw::TableProvider;
 use skrifa::{FontRef, MetadataProvider};
 use unicode_script::Script;
 
@@ -263,12 +262,21 @@ struct SubRunShapeCtx<'a> {
 }
 
 mod classified_fallback_families;
+mod harfrust_shape;
 #[cfg(test)]
-use self::classified_fallback_families::{build_opentype_features, system_fallbacks_for};
+pub(crate) use self::classified_fallback_families::compute_line_metrics;
+use self::classified_fallback_families::is_combining_or_ignorable;
+pub use self::classified_fallback_families::shape_run;
+#[cfg(test)]
+use self::classified_fallback_families::system_fallbacks_for;
 pub(crate) use self::classified_fallback_families::{
-    classified_fallback_families, compute_line_metrics, make_harfrust_font,
+    classified_fallback_families, compute_line_metrics_from_meta,
 };
-pub use self::classified_fallback_families::{font_substitutes_vert, shape_run};
+#[cfg(test)]
+use self::harfrust_shape::build_opentype_features;
+pub use self::harfrust_shape::font_substitutes_vert;
+pub(crate) use self::harfrust_shape::make_harfrust_font;
+use self::harfrust_shape::shape_sub_run_into;
 
 struct SmallCapsSegment {
     is_lower: bool,

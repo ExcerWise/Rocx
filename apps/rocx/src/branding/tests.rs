@@ -353,3 +353,35 @@ fn sanitize_brand_svg_strips_unresolved_filters_and_preserves_defined_filters() 
         std::borrow::Cow::Borrowed(_)
     ));
 }
+
+#[test]
+fn bounded_brand_cache_evicts_at_cap_and_preserves_existing_hits() {
+    let mut map = BTreeMap::new();
+    assert_eq!(
+        super::insert_bounded_cache_entry(&mut map, 1u32, 10u32, 0),
+        10
+    );
+    assert!(map.is_empty());
+
+    assert_eq!(
+        super::insert_bounded_cache_entry(&mut map, 1u32, 10u32, 2),
+        10
+    );
+    assert_eq!(
+        super::insert_bounded_cache_entry(&mut map, 1u32, 99u32, 2),
+        10
+    );
+    assert_eq!(
+        super::insert_bounded_cache_entry(&mut map, 2u32, 20u32, 2),
+        20
+    );
+    assert_eq!(map.len(), 2);
+
+    // Inserting a 3rd distinct key clears the full cache and stores only the new entry.
+    assert_eq!(
+        super::insert_bounded_cache_entry(&mut map, 3u32, 30u32, 2),
+        30
+    );
+    assert_eq!(map.len(), 1);
+    assert_eq!(map.get(&3), Some(&30));
+}

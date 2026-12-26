@@ -275,6 +275,18 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
                 ],
             },
             RibbonGroup {
+                id: "references.zotero",
+                label_key: "ribbon.groups.zotero",
+                slots: &[
+                    "zotero.addEditCitation",
+                    "zotero.insertBibliography",
+                    "zotero.refresh",
+                    "zotero.documentPrefs",
+                    "zotero.unlinkCitations",
+                    "zotero.togglePane",
+                ],
+            },
+            RibbonGroup {
                 id: "references.index",
                 label_key: "ribbon.groups.index",
                 slots: &[

@@ -446,3 +446,19 @@ fn page_setup_and_template_commands_are_translated() {
         }
     }
 }
+
+#[test]
+fn parse_cli_tag_validates_and_normalizes_locale_flags() {
+    assert_eq!(Locale::parse_cli_tag("de-DE"), Some(Locale::De));
+    assert_eq!(
+        Locale::parse_cli_tag("  pt_BR.UTF-8@euro  "),
+        Some(Locale::PtBr)
+    );
+    assert_eq!(Locale::parse_cli_tag("zz-ZZ"), Some(Locale::En));
+    assert_eq!(Locale::parse_cli_tag(""), None);
+    assert_eq!(Locale::parse_cli_tag("   "), None);
+    assert_eq!(Locale::parse_cli_tag("../en"), None);
+    assert_eq!(Locale::parse_cli_tag("en/US"), None);
+    assert_eq!(Locale::parse_cli_tag("en US"), None);
+    assert_eq!(Locale::parse_cli_tag("en\0"), None);
+}

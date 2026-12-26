@@ -107,6 +107,8 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(build.args, ("cargo", "build", "--locked", "--target-dir",
                                       Path(target), "-p", "rocx-sandbox-worker"))
         self.assertIn("--no-clean", coverage.args)
+        self.assertIn("--exclude", coverage.args)
+        self.assertIn("rocx-sandbox-worker", coverage.args)
 
     def test_import_and_oracle_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)), \

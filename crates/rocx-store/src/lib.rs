@@ -31,6 +31,7 @@ pub mod tree;
 pub mod xml;
 pub mod xml_util;
 pub mod xpath;
+pub mod zotero_prefs;
 
 pub use barcode::{
     BarcodeSpec, BarcodeVectorGeometry, DEFAULT_BARCODE_HEIGHT_EMU, DEFAULT_BARCODE_WIDTH_EMU,
@@ -146,6 +147,12 @@ pub use opc::{
 };
 pub use opc_names::{
     normalize_part_name, part_name_key, rels_owner_of, rels_part_for, resolve_internal_target,
+};
+pub use ops::fields::{
+    ScannedZoteroBibliography, ScannedZoteroCitation, find_zotero_citation_at_cursor,
+    format_zotero_bibl_instruction, format_zotero_citation_instruction,
+    is_allowed_zotero_addin_instruction, parse_zotero_bibl_instruction,
+    parse_zotero_citation_instruction, scan_zotero_bibliographies, scan_zotero_citations,
 };
 pub use ops::{
     AppPropertiesSummary, ChartAxisBoundsUpdate, ChartAxisSummary, ChartAxisTarget, ChartLegendPos,
@@ -273,6 +280,11 @@ pub use xpath::{
     XPathError, XPathExpr, XPathNodeTest, XPathPredicate, XPathStep, XPathTarget,
     evaluate_xpath_read, evaluate_xpath_targets, evaluate_xpath_write, normalize_store_item_id,
     parse_data_binding, parse_prefix_mappings, parse_xpath, resolve_custom_xml_parts,
+};
+pub use zotero_prefs::{
+    chunk_zotero_pref_properties, count_zotero_pref_properties, is_zotero_pref_property_name,
+    parse_zotero_document_prefs_xml, read_zotero_document_prefs,
+    serialize_zotero_document_prefs_xml,
 };
 
 #[cfg(test)]

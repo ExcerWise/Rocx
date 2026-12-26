@@ -5,7 +5,7 @@ use std::io::Write;
 use rocx_api::{
     ApiError, DocumentSummary, DocumentText, DocxClient, MarkupViewMode, NoteKind, OoxmlPackage,
     OutlineResult, ParagraphInfo, ParagraphPage, ParagraphQueryOptions, PartId, SelectionInfo,
-    StoryScope, TablePage, TableQueryOptions, TextQueryOptions,
+    StoryScope, TablePage, TableQueryOptions, TextQueryOptions, ZoteroDocumentSummary,
 };
 use serde::Serialize;
 
@@ -52,6 +52,9 @@ pub struct InspectOutput {
     /// Active selection coordinates and text (`--selection`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<SelectionInfo>,
+    /// Optional Zotero citation/preference summary emitted when the document uses Zotero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zotero: Option<ZoteroDocumentSummary>,
 }
 
 /// Executes `rocx-cli inspect`, writing output to `out` and diagnostics to `err`.
@@ -112,6 +115,14 @@ fn collect_inspect_output(
         .then(|| client.get_outline(args.limit))
         .transpose()?;
     let selection = args.selection.then(|| client.get_selection()).transpose()?;
+    let zotero = if want_summary {
+        client
+            .zotero_document_summary()
+            .ok()
+            .filter(|z| z.has_prefs || z.citation_count > 0 || z.has_bibliography)
+    } else {
+        None
+    };
 
     Ok(InspectOutput {
         summary,
@@ -120,6 +131,7 @@ fn collect_inspect_output(
         tables,
         outline,
         selection,
+        zotero,
     })
 }
 
@@ -464,6 +476,17 @@ fn write_human_sections<W: Write>(out: &mut W, output: &InspectOutput) -> std::i
     }
     if let Some(selection) = &output.selection {
         write_selection_section(out, selection)?;
+    }
+    if let Some(zotero) = &output.zotero {
+        writeln!(
+            out,
+            "[zotero] prefs={} style={} locale={} citations={} bibliography={}",
+            zotero.has_prefs,
+            zotero.style_id.as_deref().unwrap_or("-"),
+            zotero.locale.as_deref().unwrap_or("-"),
+            zotero.citation_count,
+            zotero.has_bibliography
+        )?;
     }
     Ok(())
 }

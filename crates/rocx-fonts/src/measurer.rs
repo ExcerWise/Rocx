@@ -4,8 +4,6 @@ use std::sync::{Arc, Mutex};
 use kurbo::{Affine, BezPath, Join, PathEl, Shape, Stroke, StrokeOpts};
 use rocx_contracts::FontVariationCoord;
 use sha2::{Digest, Sha256};
-use skrifa::FontRef;
-use skrifa::raw::TableProvider;
 use unicode_script::Script;
 
 use crate::FontError;
@@ -14,7 +12,9 @@ use crate::math_metrics::{MathFontMetrics, MathStretchAxis, MathStretchedGlyph};
 use crate::metrics::word_line_metrics_override;
 use crate::registry::{FontKey, FontRegistry, FontResolveQuery, FontWeight};
 use crate::script::FontFallbackSpec;
-use crate::shaper::{GlyphSynthesis, ShapedRun, ShapingOptions, compute_line_metrics, shape_run};
+use crate::shaper::{
+    GlyphSynthesis, ShapedRun, ShapingOptions, compute_line_metrics_from_meta, shape_run,
+};
 
 const OBLIQUE_SLANT_DEG: f64 = 12.0;
 const FAUX_BOLD_STROKE_RATIO: f64 = 0.035;
@@ -151,6 +151,36 @@ impl ShapedTextMeasurer {
     }
 }
 
+fn shape_text_cached(
+    registry: &FontRegistry,
+    cache: &Mutex<ShapeCache>,
+    text: &str,
+    font_spec: &FontFallbackSpec<'_>,
+    is_rtl: bool,
+    script: Script,
+    opts: &ShapingOptions,
+) -> Result<ShapedRun, FontError> {
+    let cacheable = is_cacheable_input(text, opts);
+
+    let key = cacheable.then(|| build_shape_cache_key(text, font_spec, is_rtl, script, opts));
+    if let Some(cache_key) = key
+        && let Ok(mut guard) = cache.lock()
+        && let Some(hit) = guard.get(&cache_key)
+    {
+        return Ok(hit);
+    }
+
+    let shaped = shape_run(registry, text, font_spec, is_rtl, script, opts)?;
+
+    if let Some(cache_key) = key
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.insert(cache_key, shaped.clone());
+    }
+
+    Ok(shaped)
+}
+
 impl TextMeasurer for ShapedTextMeasurer {
     fn shape_text(
         &self,
@@ -160,29 +190,110 @@ impl TextMeasurer for ShapedTextMeasurer {
         script: Script,
         opts: &ShapingOptions,
     ) -> Result<ShapedRun, FontError> {
-        let cacheable = is_cacheable_input(text, opts);
-
-        let key = cacheable.then(|| build_shape_cache_key(text, font_spec, is_rtl, script, opts));
-        if let Some(cache_key) = key
-            && let Ok(mut guard) = self.cache.lock()
-            && let Some(hit) = guard.get(&cache_key)
-        {
-            return Ok(hit);
-        }
-
-        let shaped = shape_run(&self.registry, text, font_spec, is_rtl, script, opts)?;
-
-        if let Some(cache_key) = key
-            && let Ok(mut guard) = self.cache.lock()
-        {
-            guard.insert(cache_key, shaped.clone());
-        }
-
-        Ok(shaped)
+        shape_text_cached(
+            &self.registry,
+            &self.cache,
+            text,
+            font_spec,
+            is_rtl,
+            script,
+            opts,
+        )
     }
 
     fn font_line_metrics(&self, family: &str, size_pt: f64, bold: bool) -> (f64, f64, f64) {
         font_line_metrics_for_registry(&self.registry, family, size_pt, bold)
+    }
+
+    fn space_width_pt(&self, family: &str, size_pt: f64) -> f64 {
+        space_width_for_measurer(self, family, size_pt)
+    }
+
+    fn math_metrics(&self, font_spec: &FontFallbackSpec<'_>, size_pt: f64) -> MathFontMetrics {
+        self.registry.math_metrics_for_spec(font_spec, size_pt)
+    }
+
+    fn stretch_math_glyph(
+        &self,
+        font_key: FontKey,
+        ch: char,
+        axis: MathStretchAxis,
+        size_pt: f64,
+        target_extent_pt: f64,
+    ) -> Option<MathStretchedGlyph> {
+        self.registry
+            .stretch_math_glyph(font_key, ch, axis, size_pt, target_extent_pt)
+    }
+
+    fn math_glyph_italic_correction(&self, font_key: FontKey, glyph_id: u32, size_pt: f64) -> f64 {
+        self.registry
+            .math_glyph_italic_correction(font_key, glyph_id, size_pt)
+    }
+
+    fn math_glyph_top_accent_attachment(
+        &self,
+        font_key: FontKey,
+        glyph_id: u32,
+        size_pt: f64,
+    ) -> Option<f64> {
+        self.registry
+            .math_glyph_top_accent_attachment(font_key, glyph_id, size_pt)
+    }
+}
+
+/// Borrowing [`TextMeasurer`] adapter over a caller-owned `&FontRegistry` with a local
+/// bounded deterministic LRU shape cache.
+#[derive(Debug)]
+pub struct CachedBorrowedTextMeasurer<'a> {
+    registry: &'a FontRegistry,
+    cache: Mutex<ShapeCache>,
+}
+
+impl<'a> CachedBorrowedTextMeasurer<'a> {
+    /// Creates a cached borrowing measurer backed by `registry` with [`DEFAULT_SHAPE_CACHE_CAPACITY`].
+    #[must_use]
+    pub fn new(registry: &'a FontRegistry) -> Self {
+        Self::with_capacity(registry, DEFAULT_SHAPE_CACHE_CAPACITY)
+    }
+
+    /// Creates a cached borrowing measurer backed by `registry` with a custom bounded LRU capacity.
+    #[must_use]
+    pub fn with_capacity(registry: &'a FontRegistry, max_entries: usize) -> Self {
+        Self {
+            registry,
+            cache: Mutex::new(ShapeCache::new(max_entries)),
+        }
+    }
+
+    /// Returns the current number of cached shaped runs.
+    #[must_use]
+    pub fn cache_len(&self) -> usize {
+        self.cache.lock().map_or(0, |guard| guard.entries.len())
+    }
+}
+
+impl TextMeasurer for CachedBorrowedTextMeasurer<'_> {
+    fn shape_text(
+        &self,
+        text: &str,
+        font_spec: &FontFallbackSpec<'_>,
+        is_rtl: bool,
+        script: Script,
+        opts: &ShapingOptions,
+    ) -> Result<ShapedRun, FontError> {
+        shape_text_cached(
+            self.registry,
+            &self.cache,
+            text,
+            font_spec,
+            is_rtl,
+            script,
+            opts,
+        )
+    }
+
+    fn font_line_metrics(&self, family: &str, size_pt: f64, bold: bool) -> (f64, f64, f64) {
+        font_line_metrics_for_registry(self.registry, family, size_pt, bold)
     }
 
     fn space_width_pt(&self, family: &str, size_pt: f64) -> f64 {
@@ -332,14 +443,10 @@ fn font_line_metrics_for_registry(
         return (size_pt * 0.8, size_pt * 0.2, 0.0);
     };
 
-    let Some((bytes, face_index)) = registry.font_bytes(face.key) else {
+    let Some(meta) = registry.face_meta(face.key) else {
         return (size_pt * 0.8, size_pt * 0.2, 0.0);
     };
-    let Ok(font_ref) = FontRef::from_index(bytes.as_slice(), face_index) else {
-        return (size_pt * 0.8, size_pt * 0.2, 0.0);
-    };
-    let upem = font_ref.head().ok().map_or(0, |h| h.units_per_em());
-    compute_line_metrics(&font_ref, &face, family, weight.0, size_pt, upem)
+    compute_line_metrics_from_meta(meta, &face, family, weight.0, size_pt)
 }
 
 fn space_width_for_measurer(measurer: &dyn TextMeasurer, family: &str, size_pt: f64) -> f64 {

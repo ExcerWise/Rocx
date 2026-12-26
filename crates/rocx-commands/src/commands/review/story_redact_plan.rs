@@ -248,7 +248,9 @@ pub(super) fn validate_comment_id_param(value: &str, field: &str) -> Result<(), 
     Ok(())
 }
 
-pub(super) fn story_scope_for_part_id(pkg: &OoxmlPackage, part_id: &PartId) -> Option<StoryScope> {
+/// Resolves an OPC [`PartId`] to its corresponding [`StoryScope`], including notes and comments.
+#[must_use]
+pub fn story_scope_for_part_id(pkg: &OoxmlPackage, part_id: &PartId) -> Option<StoryScope> {
     let target_key = part_name_key(part_id.as_str());
     let main_id = pkg.main_part_id();
     if target_key == part_name_key(main_id.as_str()) {
@@ -295,7 +297,8 @@ pub(super) fn story_scope_for_part_id(pkg: &OoxmlPackage, part_id: &PartId) -> O
     }
 }
 
-pub(super) fn move_selection_to_part_paragraph(
+/// Moves the collapsed caret in `session` to the start of `(part_id, paragraph_id)`.
+pub fn move_selection_to_part_paragraph(
     session: &mut EditorSession,
     part_id: &PartId,
     paragraph_id: NodeId,
@@ -311,10 +314,9 @@ pub(super) fn move_selection_to_part_paragraph(
     let _ = session.set_selection(DocumentSelection::collapsed(story, pos));
 }
 
-pub(super) fn find_group_paragraph(
-    pkg: &OoxmlPackage,
-    group: &ChangeGroup,
-) -> Option<(PartId, NodeId)> {
+/// Locates the best navigation target `(PartId, paragraph_id)` for a tracked [`ChangeGroup`].
+#[must_use]
+pub fn find_group_paragraph(pkg: &OoxmlPackage, group: &ChangeGroup) -> Option<(PartId, NodeId)> {
     if let Some(found) = group
         .atoms
         .iter()
@@ -331,7 +333,9 @@ pub(super) fn find_group_paragraph(
     first_paragraph_descendant(&part.root, 0).map(|pid| (group.primary_part_id.clone(), pid))
 }
 
-pub(super) fn first_paragraph_descendant(elem: &OoxmlElement, depth: usize) -> Option<NodeId> {
+/// Finds the first paragraph node in `elem`'s subtree up to `MAX_SCAN_DEPTH`.
+#[must_use]
+pub fn first_paragraph_descendant(elem: &OoxmlElement, depth: usize) -> Option<NodeId> {
     if depth > MAX_SCAN_DEPTH {
         return None;
     }
@@ -348,7 +352,9 @@ pub(super) fn first_paragraph_descendant(elem: &OoxmlElement, depth: usize) -> O
     None
 }
 
-pub(super) fn find_comment_anchor_paragraph(
+/// Locates the paragraph hosting comment anchor `comment_id` across `pkg`, prioritizing `preferred_part`.
+#[must_use]
+pub fn find_comment_anchor_paragraph(
     pkg: &OoxmlPackage,
     comment_id: &str,
     preferred_part: Option<&PartId>,
@@ -373,7 +379,9 @@ pub(super) fn find_comment_anchor_paragraph(
     None
 }
 
-pub(super) fn find_comment_anchor_in_part(part: &OoxmlPart, comment_id: &str) -> Option<NodeId> {
+/// Finds the paragraph ID containing a comment start/end/reference marker for `comment_id` in `part`.
+#[must_use]
+pub fn find_comment_anchor_in_part(part: &OoxmlPart, comment_id: &str) -> Option<NodeId> {
     let mut stack = vec![(&part.root, None::<NodeId>, 0usize)];
     while let Some((elem, cur_para, depth)) = stack.pop() {
         if depth > MAX_SCAN_DEPTH {
@@ -384,10 +392,13 @@ pub(super) fn find_comment_anchor_in_part(part: &OoxmlPart, comment_id: &str) ->
         } else {
             cur_para
         };
-        if matches!(
+        if (matches!(
             elem.kind,
             NodeKind::CommentRangeStart | NodeKind::CommentRangeEnd | NodeKind::CommentReference
-        ) && elem.wml_attr("id") == Some(comment_id)
+        ) || elem.is_wml("commentRangeStart")
+            || elem.is_wml("commentRangeEnd")
+            || elem.is_wml("commentReference"))
+            && elem.wml_attr("id") == Some(comment_id)
             && let Some(pid) = next_para
         {
             return Some(pid);

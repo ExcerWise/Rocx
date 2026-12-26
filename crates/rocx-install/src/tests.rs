@@ -272,5 +272,179 @@ fn windows_shortcut_helper_and_default_paths_work_in_temp_dir() {
         .default_paths(&InstallIdentity::community("0.1.0"), InstallScope::User)
         .unwrap();
     assert!(paths.install_dir.ends_with("Rocx"));
+    // Read-only top-level convenience query (does not mutate system state).
+    let _ =
+        crate::query_current_user_associations(InstallIdentity::community("0.1.0"), Some(&target))
+            .unwrap();
+    let _ =
+        crate::query_current_user_associations(InstallIdentity::community("0.1.0"), None).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn engine_edge_cases_cover_dry_runs_purge_profile_self_delete_and_validation() {
+    use crate::backend::InstallProgressEvent;
+    use crate::engine::validate_install_dir;
+
+    assert_eq!(InstallProgressEvent::phase(0, 0, "zero").fraction(), 0.0);
+    assert_eq!(
+        InstallProgressEvent::phase(1, 2, "step")
+            .with_item_progress(5, 0, "zero-total")
+            .fraction(),
+        0.0
+    );
+    assert!(
+        (InstallProgressEvent::phase(2, 2, "step")
+            .with_item_progress(10, 5, "clamped")
+            .fraction()
+            - 1.0)
+            .abs()
+            < 1e-6
+    );
+    assert_eq!(PlatformKind::Windows.as_str(), "windows");
+    assert_eq!(PlatformKind::Linux.as_str(), "linux");
+    assert_eq!(PlatformKind::Macos.as_str(), "macos");
+    let _ = PlatformKind::current();
+
+    assert!(matches!(
+        validate_install_dir(std::path::Path::new("")),
+        Err(InstallError::InvalidInput(_))
+    ));
+    let fs_root = if cfg!(windows) {
+        std::path::Path::new(r"C:\")
+    } else {
+        std::path::Path::new("/")
+    };
+    assert!(matches!(
+        validate_install_dir(fs_root),
+        Err(InstallError::UnsafePath(_))
+    ));
+}
+
+#[test]
+fn engine_edge_cases_cover_dry_runs_purge_profile_and_shortcut_rollback() {
+    let root = temp_root("edge-cases");
+    let payload_dir = seed_payload_dir(&root, PlatformKind::Windows);
+    let backend = MockBackend::new(PlatformKind::Windows, root.join("os"));
+    let engine = InstallEngine::new(InstallIdentity::community("0.3.1"), backend.clone());
+
+    // Missing executable rejects live modify_associations, while dry_run succeeds.
+    assert!(matches!(
+        engine.modify_associations(&ModifyAssociationsOptions {
+            scope: InstallScope::User,
+            install_dir: None,
+            desktop_exe_override: None,
+            associations: AssociationSelection::parse_cli_spec("docx").unwrap(),
+            dry_run: false,
+        }),
+        Err(InstallError::InvalidInput(_))
+    ));
+    let dry_mod = engine
+        .modify_associations(&ModifyAssociationsOptions {
+            scope: InstallScope::User,
+            install_dir: None,
+            desktop_exe_override: None,
+            associations: AssociationSelection::parse_cli_spec("docx").unwrap(),
+            dry_run: true,
+        })
+        .unwrap();
+    assert!(dry_mod.dry_run);
+    assert!(dry_mod.requires_os_default_apps_confirmation);
+
+    // Query status before install reports not installed.
+    let pre_status = engine.query_status(InstallScope::User, None, None).unwrap();
+    assert!(!pre_status.installed);
+    assert!(!pre_status.manifest_present);
+    assert!(pre_status.registered_formats.is_empty());
+
+    // Failure in shortcut creation triggers rollback cleanly.
+    backend.state.lock().unwrap().fail_shortcuts = true;
+    assert!(matches!(
+        engine.install(
+            &InstallOptions {
+                scope: InstallScope::User,
+                install_dir: None,
+                associations: AssociationSelection::empty(),
+                add_to_path: false,
+                desktop_shortcut: false,
+                payload: PayloadSource::Directory(payload_dir.clone()),
+                dry_run: false,
+            },
+            &mut |_| {},
+        ),
+        Err(InstallError::Platform(_))
+    ));
+    backend.state.lock().unwrap().fail_shortcuts = false;
+
+    // Install with custom install_dir override, then test dry-run uninstall, open settings, self-delete, and purge_profile.
+    let custom_dir = root.join("custom-install");
+    engine
+        .install(
+            &InstallOptions {
+                scope: InstallScope::User,
+                install_dir: Some(custom_dir.clone()),
+                associations: AssociationSelection::empty(),
+                add_to_path: false,
+                desktop_shortcut: false,
+                payload: PayloadSource::Directory(payload_dir),
+                dry_run: false,
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+
+    engine
+        .open_os_default_apps_settings(InstallScope::User)
+        .unwrap();
+    assert!(backend.state.lock().unwrap().default_apps_opened);
+
+    let dry_uninst = engine
+        .uninstall(
+            &UninstallOptions {
+                scope: InstallScope::User,
+                install_dir: Some(custom_dir.clone()),
+                purge_profile: false,
+                dry_run: true,
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(dry_uninst.dry_run);
+    assert!(dry_uninst.files_affected >= 3);
+
+    // Uninstall while running as the installed binary schedules self-delete and purges profile.
+    let paths = engine
+        .resolve_paths(InstallScope::User, Some(&custom_dir))
+        .unwrap();
+    let profile_dir = paths.profile_dir.unwrap();
+    std::fs::create_dir_all(&profile_dir).unwrap();
+    std::fs::write(profile_dir.join("prefs.json"), b"{}").unwrap();
+
+    let installed_exe = backend.desktop_executable_path(engine.identity(), &custom_dir);
+    let self_engine = InstallEngine::new(InstallIdentity::community("0.3.1"), backend.clone())
+        .with_self_exe(Some(installed_exe.clone()));
+    let uninst = self_engine
+        .uninstall(
+            &UninstallOptions {
+                scope: InstallScope::User,
+                install_dir: Some(custom_dir.clone()),
+                purge_profile: true,
+                dry_run: false,
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(!profile_dir.exists());
+    assert!(
+        uninst
+            .notes
+            .iter()
+            .any(|n| n.contains("Removed user profile"))
+    );
+    assert_eq!(
+        backend.state.lock().unwrap().scheduled_self_deletes.len(),
+        1
+    );
+
     let _ = std::fs::remove_dir_all(&root);
 }

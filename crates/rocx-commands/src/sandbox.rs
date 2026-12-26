@@ -183,10 +183,13 @@ fn is_reserved_dos_device_component(component: &OsStr) -> bool {
         .split('.')
         .next()
         .unwrap_or("");
-    matches_dos_device_stem(stem)
+    is_reserved_dos_stem(stem)
 }
 
-fn matches_dos_device_stem(stem: &str) -> bool {
+/// Returns `true` when `stem` matches a reserved Windows DOS device name (`CON`, `PRN`, `AUX`,
+/// `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, case-insensitively).
+#[must_use]
+pub fn is_reserved_dos_stem(stem: &str) -> bool {
     if stem.eq_ignore_ascii_case("CON")
         || stem.eq_ignore_ascii_case("PRN")
         || stem.eq_ignore_ascii_case("AUX")
@@ -200,6 +203,24 @@ fn matches_dos_device_stem(stem: &str) -> bool {
         return prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT");
     }
     false
+}
+
+/// Strips a Windows `\\?\` verbatim disk prefix from short paths (`< 248` chars) for display and
+/// legacy API interoperability; returns `path` unchanged on non-Windows platforms or long paths.
+#[must_use]
+pub fn strip_verbatim_disk_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(Component::Prefix(prefix)) = path.components().next()
+            && matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+            && let Some(s) = path.to_str()
+            && s.len() < 248
+            && let Some(rest) = s.strip_prefix(r"\\?\")
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    path
 }
 
 fn is_allowed_disk_prefix(kind: Prefix<'_>) -> bool {

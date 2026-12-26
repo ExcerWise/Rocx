@@ -181,6 +181,9 @@ pub(super) fn toggle_bounded_folder_flag(
         list.remove(pos);
         false
     } else {
+        if cap == 0 {
+            return false;
+        }
         if list.len() >= cap {
             list.remove(0);
         }

@@ -520,3 +520,16 @@ pub fn sync_profile_proofing_settings(settings: &DesktopSettings, session: &mut 
         .proof_mut()
         .set_languagetool_config(clean.languagetool);
 }
+
+/// Synchronizes non-secret Zotero config, owner-only Web API key, and profile dir into `session`.
+pub fn sync_profile_zotero_settings(
+    settings: &DesktopSettings,
+    profile_dir: &Path,
+    session: &mut EditorSession,
+) {
+    let mut clean = settings.clone();
+    clean.sanitize_zotero_settings();
+    session.set_zotero_config(clean.zotero);
+    session.set_zotero_api_key(crate::zotero_secrets::load_zotero_api_key(profile_dir));
+    session.set_zotero_profile_dir(Some(profile_dir.to_path_buf()));
+}

@@ -99,5 +99,70 @@ fn linux_backend_applies_queries_and_restores_xdg_registrations() {
             .unwrap()
     );
 
+    // Additional LinuxBackend edge cases: empty selection, system scope, running_processes, uninstall no-ops.
+    assert!(
+        backend
+            .running_processes_in_dir(&id, &paths.install_dir)
+            .unwrap()
+            .is_empty()
+    );
+    let empty_out = backend
+        .apply_associations(
+            &id,
+            InstallScope::User,
+            &paths.install_dir,
+            &exe,
+            &AssociationSelection::empty(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    assert!(!empty_out.requires_os_default_apps_confirmation);
+    backend
+        .register_uninstall_entry(&id, InstallScope::User, &paths.install_dir, 100)
+        .unwrap();
+    backend
+        .remove_uninstall_entry(&id, InstallScope::User)
+        .unwrap();
+    assert!(
+        backend
+            .open_os_default_apps_settings(&id, InstallScope::User)
+            .is_err()
+    );
+    assert!(backend.schedule_self_delete(&exe).is_ok());
+    let sys_paths = backend.default_paths(&id, InstallScope::System).unwrap();
+    assert!(sys_paths.install_dir.to_string_lossy().contains("system"));
+    assert!(
+        !backend
+            .update_path(InstallScope::System, &sys_paths.cli_link_dir, true)
+            .unwrap()
+    );
+    assert!(
+        backend
+            .update_path(InstallScope::User, &paths.cli_link_dir, true)
+            .unwrap()
+    );
+    assert!(
+        !backend
+            .update_path(InstallScope::User, &paths.cli_link_dir, false)
+            .unwrap()
+    );
+
+    // Cover hicolor PNG/SVG staging and desktop shortcut creation/removal.
+    let icons_dir = paths.install_dir.join("icons");
+    std::fs::create_dir_all(&icons_dir).unwrap();
+    std::fs::write(icons_dir.join("rocx-16.png"), b"png16").unwrap();
+    std::fs::write(icons_dir.join("rocx.svg"), b"<svg/>").unwrap();
+    std::fs::write(paths.install_dir.join(id.desktop_exe_name(false)), b"bin").unwrap();
+    let created = backend
+        .create_shortcuts_and_links(&id, InstallScope::User, &paths.install_dir, true)
+        .unwrap();
+    let expected_png = format!("{}.png", id.bundle_id);
+    let expected_svg = format!("{}.svg", id.bundle_id);
+    assert!(created.iter().any(|p| p.ends_with(&expected_png)));
+    assert!(created.iter().any(|p| p.ends_with(&expected_svg)));
+    backend
+        .remove_shortcuts_and_links(&id, InstallScope::User, &paths.install_dir, &created)
+        .unwrap();
+
     let _ = std::fs::remove_dir_all(&root);
 }

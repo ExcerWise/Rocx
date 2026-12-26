@@ -285,3 +285,48 @@ fn read_and_create_reject_symlinked_profile_dir_and_non_regular_key_target() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn read_and_list_handle_missing_dir_invalid_utf8_and_file_ancestor_edges() {
+    use super::list_control_instances;
+
+    let base =
+        std::env::temp_dir().join(format!("rust-docx-key-edges-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("create base");
+
+    // Non-existent profile dir: read fails with NotFound, list returns empty.
+    let missing_dir = base.join("does-not-exist").join("nested");
+    assert!(read_control_key(&missing_dir, "win1").is_err());
+    assert!(
+        list_control_instances(&missing_dir)
+            .expect("missing lists empty")
+            .is_empty()
+    );
+
+    // Missing profile dir whose nearest existing ancestor is a regular file must fail.
+    let blocker = base.join("blocker_file");
+    std::fs::write(&blocker, b"not a dir").expect("write blocker");
+    let under_file = blocker.join("child").join("profile");
+    assert!(list_control_instances(&under_file).is_err());
+    assert!(ControlKeyGuard::create(&under_file, "win1").is_err());
+
+    // Invalid UTF-8 bytes in key file must fail with InvalidData.
+    let utf8_dir = base.join("utf8");
+    std::fs::create_dir_all(&utf8_dir).expect("create utf8 dir");
+    std::fs::write(utf8_dir.join("control-key.badutf8"), [0xFFu8; 64]).expect("write invalid utf8");
+    assert!(read_control_key(&utf8_dir, "badutf8").is_err());
+    assert!(
+        list_control_instances(&utf8_dir)
+            .expect("list skips bad utf8")
+            .is_empty()
+    );
+
+    // Dropping a guard whose file was already removed must not panic.
+    let guard = ControlKeyGuard::create(&utf8_dir, "manual-remove").expect("create guard");
+    let path = guard.path().to_path_buf();
+    std::fs::remove_file(&path).expect("pre-remove key file");
+    drop(guard);
+
+    let _ = std::fs::remove_dir_all(&base);
+}

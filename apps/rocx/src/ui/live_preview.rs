@@ -232,6 +232,7 @@ fn build_transient_preview_session(session: &EditorSession) -> Option<EditorSess
         version_store: None,
         sandbox_loader: Some(Arc::clone(session.sandbox_loader())),
         security_providers: None,
+        ..SessionConfig::default()
     };
     let mut tmp = EditorSession::from_package(session.package().clone(), None, config).ok()?;
     tmp.set_viewport_width_pt(session.viewport_width_pt().map(f64::from));

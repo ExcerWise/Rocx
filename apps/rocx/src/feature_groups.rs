@@ -473,6 +473,12 @@ pub fn feature_group_for_slot(slot_id: &str) -> Option<FeatureGroup> {
         | "bibliography.manageSources"
         | "bibliography.style"
         | "bibliography.insertBibliography"
+        | "zotero.addEditCitation"
+        | "zotero.insertBibliography"
+        | "zotero.refresh"
+        | "zotero.documentPrefs"
+        | "zotero.unlinkCitations"
+        | "zotero.togglePane"
         | "insert.footnote"
         | "insert.endnote"
         | "insert.caption"
@@ -644,6 +650,7 @@ pub const fn feature_group_for_panel(panel: ActivePanel) -> Option<FeatureGroup>
             Some(FeatureGroup::Reviewing)
         }
         ActivePanel::Styles | ActivePanel::StyleInspector => Some(FeatureGroup::StylesAndTemplates),
+        ActivePanel::Zotero => Some(FeatureGroup::Scientific),
         ActivePanel::None
         | ActivePanel::Navigation
         | ActivePanel::ImageSettings
@@ -661,6 +668,9 @@ pub const fn feature_group_for_dialog(dialog: ActiveDialog) -> Option<FeatureGro
         | ActiveDialog::CrossReference
         | ActiveDialog::ManageSources
         | ActiveDialog::InsertCitation
+        | ActiveDialog::ZoteroCitation
+        | ActiveDialog::ZoteroPrefs
+        | ActiveDialog::ZoteroUnlinkConfirm
         | ActiveDialog::Compliance
         | ActiveDialog::ComplianceCorrect => Some(FeatureGroup::Scientific),
 
@@ -767,9 +777,22 @@ pub fn feature_group_for_command(command_id: &str) -> Option<FeatureGroup> {
     }
     match command_id {
         // Scientific
-        "bibliography.setStyle" | "proof.checkCompliance" | "proof.ignoreComplianceOccurrence" => {
-            Some(FeatureGroup::Scientific)
-        }
+        "bibliography.setStyle"
+        | "proof.checkCompliance"
+        | "proof.ignoreComplianceOccurrence"
+        | "zotero.status"
+        | "zotero.configure"
+        | "zotero.search"
+        | "zotero.listCollections"
+        | "zotero.listGroups"
+        | "zotero.listStyles"
+        | "zotero.listDocumentCitations"
+        | "zotero.getDocumentPrefs"
+        | "zotero.setDocumentPrefs"
+        | "zotero.insertCitation"
+        | "zotero.editCitation"
+        | "zotero.applyRefresh"
+        | "zotero.importToOoxmlSources" => Some(FeatureGroup::Scientific),
 
         // Large volume documents
         "view.outlineView"

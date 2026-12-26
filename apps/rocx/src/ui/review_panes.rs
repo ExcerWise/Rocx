@@ -14,21 +14,15 @@ use gpui_kit::{
     AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use rocx_commands::{CommandRequest, DocumentSelection, EditorSession, slot_state};
+use rocx_commands::{CommandRequest, EditorSession, slot_state};
 use rocx_contracts::{
-    AuthorColorIndex, CommandId, EngineError, MarkupFilter, NodeId, PartId, RevisionChangeId,
-    RevisionKind,
+    AuthorColorIndex, CommandId, EngineError, MarkupFilter, PartId, RevisionChangeId, RevisionKind,
 };
 use rocx_i18n::{Catalog, catalog};
-use rocx_layout::{CaretPosition, DocumentLayout};
+use rocx_layout::DocumentLayout;
 use rocx_paint_ir::author_markup_color;
 use rocx_review::{ChangeAtom, ChangeGroup, CommentService, CommentThread, RevisionInventory};
-use rocx_store::ops::find_element_in_part;
-use rocx_store::{
-    NodeKind, NoteKind, OoxmlElement, OoxmlPackage, OoxmlPart, REL_TYPE_COMMENTS,
-    REL_TYPE_ENDNOTES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER, StoryScope,
-    TargetMode, part_name_key,
-};
+use rocx_store::{NoteKind, OoxmlPackage, REL_TYPE_FOOTER, StoryScope, part_name_key};
 use serde_json::json;
 
 use crate::state::{ActivePanel, DocumentWindowState};
@@ -40,7 +34,6 @@ use crate::ui::slot_widgets::{
 use crate::ui::theme::ChromeUiTokens;
 
 const MAX_SNIPPET_CHARS: usize = 96;
-const MAX_SCAN_DEPTH: usize = 256;
 
 const REVIEW_PANE_I18N_KEYS: &[&str] = &[
     "common.apply",

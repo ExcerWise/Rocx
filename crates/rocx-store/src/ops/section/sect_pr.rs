@@ -32,7 +32,7 @@ pub(super) fn clamped_margin(raw: Option<&str>, fallback: i32) -> i32 {
     let Some(v) = parse_i32_bytes(s.as_bytes()) else {
         return fallback;
     };
-    if v.abs() > MAX_TWIPS_SIGNED {
+    if v.unsigned_abs() > MAX_TWIPS_SIGNED.unsigned_abs() {
         fallback
     } else {
         v
@@ -226,12 +226,12 @@ pub(super) fn validate_content_box(
     let left = spec.margin_left.unwrap_or(metrics.left);
     let gutter = spec.gutter.unwrap_or(metrics.gutter);
 
-    if w - left - gutter - right <= 0 {
+    if i64::from(w) - i64::from(left) - i64::from(gutter) - i64::from(right) <= 0 {
         return Err(StoreRejection::InvalidArgs(
             "margins exceed available page width".to_owned(),
         ));
     }
-    if h - top.abs() - bottom.abs() <= 0 {
+    if i64::from(h) - i64::from(top.unsigned_abs()) - i64::from(bottom.unsigned_abs()) <= 0 {
         return Err(StoreRejection::InvalidArgs(
             "margins exceed available page height".to_owned(),
         ));

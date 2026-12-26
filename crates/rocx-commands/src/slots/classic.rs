@@ -132,6 +132,18 @@ pub const CLASSIC_MENUS: &[ClassicMenu] = &[
             ClassicMenuItem::Slot("bibliography.insertCitation"),
             ClassicMenuItem::Slot("bibliography.style"),
             ClassicMenuItem::Slot("bibliography.insertBibliography"),
+            ClassicMenuItem::Submenu {
+                label_key: "ribbon.groups.zotero",
+                items: &[
+                    ClassicMenuItem::Slot("zotero.addEditCitation"),
+                    ClassicMenuItem::Slot("zotero.insertBibliography"),
+                    ClassicMenuItem::Slot("zotero.refresh"),
+                    ClassicMenuItem::Slot("zotero.documentPrefs"),
+                    ClassicMenuItem::Slot("zotero.unlinkCitations"),
+                    ClassicMenuItem::Separator,
+                    ClassicMenuItem::Slot("zotero.togglePane"),
+                ],
+            },
             ClassicMenuItem::Separator,
             ClassicMenuItem::Slot("insert.image"),
             ClassicMenuItem::Slot("insert.shape"),

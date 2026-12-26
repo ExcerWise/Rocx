@@ -132,28 +132,51 @@ use self::past_participle_token::{
     mixed_case_suggestions,
 };
 
+/// Lazily computed per-paragraph context shared across all built-in grammar and style rules.
+pub(crate) struct ParagraphRuleContext<'a> {
+    pub(crate) flattened: &'a FlattenedParagraph,
+    excluded: Option<Vec<Range<usize>>>,
+    tokens: Option<Vec<WordToken<'a>>>,
+}
+
+impl<'a> ParagraphRuleContext<'a> {
+    pub(crate) const fn new(flattened: &'a FlattenedParagraph) -> Self {
+        Self {
+            flattened,
+            excluded: None,
+            tokens: None,
+        }
+    }
+
+    fn excluded(&mut self) -> &[Range<usize>] {
+        self.excluded
+            .get_or_insert_with(|| collect_excluded_ranges(&self.flattened.text))
+    }
+
+    fn tokens(&mut self) -> &[WordToken<'a>] {
+        if self.tokens.is_none() {
+            let excluded = self
+                .excluded
+                .get_or_insert_with(|| collect_excluded_ranges(&self.flattened.text));
+            self.tokens = Some(collect_word_tokens(self.flattened, excluded));
+        }
+        self.tokens.as_deref().unwrap_or(&[])
+    }
+}
+
 /// Built-in grammar rule flagging English `"a"` / `"an"` article mismatches.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ArticleAnRule;
 
-impl ProofRule for ArticleAnRule {
-    fn id(&self) -> &'static str {
-        "grammar.article_an"
-    }
-
-    fn category(&self) -> ProofCategory {
-        ProofCategory::Grammar
-    }
-
-    fn check_paragraph(
+impl ArticleAnRule {
+    pub(crate) fn check_with_ctx(
         &self,
         paragraph_id: NodeId,
-        runs: &[ProofRunInput<'_>],
+        ctx: &mut ParagraphRuleContext<'_>,
         out: &mut Vec<ProofSpan>,
     ) {
-        let flattened = FlattenedParagraph::from_runs(runs);
-        let excluded = collect_excluded_ranges(&flattened.text);
-        let tokens = collect_word_tokens(&flattened, &excluded);
+        let flattened = ctx.flattened;
+        let tokens = ctx.tokens();
 
         for (idx, pair) in tokens.windows(2).enumerate() {
             if out.len() >= MAX_SPANS_PER_PARAGRAPH {
@@ -161,7 +184,7 @@ impl ProofRule for ArticleAnRule {
             }
             let article = &pair[0];
             let next = &pair[1];
-            if article.skip || next.skip || !is_english_at(&flattened, article.start) {
+            if article.skip || next.skip || !is_english_at(flattened, article.start) {
                 continue;
             }
             if !is_horizontal_whitespace_only(&flattened.text[article.end..next.start]) {
@@ -170,7 +193,7 @@ impl ProofRule for ArticleAnRule {
             if !matches!(article.text, "a" | "A" | "an" | "An") {
                 continue;
             }
-            if article.text == "A" && is_mid_sentence_label(&flattened.text, &tokens, idx) {
+            if article.text == "A" && is_mid_sentence_label(&flattened.text, tokens, idx) {
                 continue;
             }
             if is_non_article_follower(&next.lower) {
@@ -188,7 +211,7 @@ impl ProofRule for ArticleAnRule {
 
             let suggestion = match_leading_case(article.text, expected);
             push_span(
-                &flattened,
+                flattened,
                 out,
                 ProofSpanRequest {
                     paragraph_id,
@@ -204,9 +227,87 @@ impl ProofRule for ArticleAnRule {
     }
 }
 
+impl ProofRule for ArticleAnRule {
+    fn id(&self) -> &'static str {
+        "grammar.article_an"
+    }
+
+    fn category(&self) -> ProofCategory {
+        ProofCategory::Grammar
+    }
+
+    fn check_paragraph(
+        &self,
+        paragraph_id: NodeId,
+        runs: &[ProofRunInput<'_>],
+        out: &mut Vec<ProofSpan>,
+    ) {
+        let flattened = FlattenedParagraph::from_runs(runs);
+        let mut ctx = ParagraphRuleContext::new(&flattened);
+        self.check_with_ctx(paragraph_id, &mut ctx, out);
+    }
+}
+
 /// Built-in grammar rule flagging lowercase sentence starts after terminal punctuation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SentenceCapitalizationRule;
+
+impl SentenceCapitalizationRule {
+    pub(crate) fn check_with_ctx(
+        &self,
+        paragraph_id: NodeId,
+        ctx: &mut ParagraphRuleContext<'_>,
+        out: &mut Vec<ProofSpan>,
+    ) {
+        let flattened = ctx.flattened;
+        let excluded = ctx.excluded();
+        let text = &flattened.text;
+
+        for (byte_idx, ch) in text.char_indices() {
+            if out.len() >= MAX_SPANS_PER_PARAGRAPH {
+                break;
+            }
+            if !matches!(ch, '.' | '!' | '?') {
+                continue;
+            }
+            if is_excluded(byte_idx..byte_idx + 1, excluded)
+                || flattened.overlaps_no_proof(byte_idx..byte_idx + 1)
+            {
+                continue;
+            }
+            if ch == '.' && should_skip_sentence_dot(text, byte_idx) {
+                continue;
+            }
+
+            let Some((word_start, word_end, word)) =
+                next_sentence_word(text, byte_idx + ch.len_utf8())
+            else {
+                continue;
+            };
+            if is_excluded(word_start..word_end, excluded)
+                || flattened.overlaps_no_proof(word_start..word_end)
+            {
+                continue;
+            }
+            if is_lowercase_sentence_candidate(word) {
+                let capitalized = capitalize_first(word);
+                push_span(
+                    flattened,
+                    out,
+                    ProofSpanRequest {
+                        paragraph_id,
+                        byte_range: word_start..word_end,
+                        category: ProofCategory::Grammar,
+                        severity: ProofSeverity::Warning,
+                        code: self.id(),
+                        message: format!("Capitalize sentence start \"{word}\""),
+                        suggestions: vec![capitalized],
+                    },
+                );
+            }
+        }
+    }
+}
 
 impl ProofRule for SentenceCapitalizationRule {
     fn id(&self) -> &'static str {
@@ -224,52 +325,8 @@ impl ProofRule for SentenceCapitalizationRule {
         out: &mut Vec<ProofSpan>,
     ) {
         let flattened = FlattenedParagraph::from_runs(runs);
-        let excluded = collect_excluded_ranges(&flattened.text);
-        let text = &flattened.text;
-
-        for (byte_idx, ch) in text.char_indices() {
-            if out.len() >= MAX_SPANS_PER_PARAGRAPH {
-                break;
-            }
-            if !matches!(ch, '.' | '!' | '?') {
-                continue;
-            }
-            if is_excluded(byte_idx..byte_idx + 1, &excluded)
-                || flattened.overlaps_no_proof(byte_idx..byte_idx + 1)
-            {
-                continue;
-            }
-            if ch == '.' && should_skip_sentence_dot(text, byte_idx) {
-                continue;
-            }
-
-            let Some((word_start, word_end, word)) =
-                next_sentence_word(text, byte_idx + ch.len_utf8())
-            else {
-                continue;
-            };
-            if is_excluded(word_start..word_end, &excluded)
-                || flattened.overlaps_no_proof(word_start..word_end)
-            {
-                continue;
-            }
-            if is_lowercase_sentence_candidate(word) {
-                let capitalized = capitalize_first(word);
-                push_span(
-                    &flattened,
-                    out,
-                    ProofSpanRequest {
-                        paragraph_id,
-                        byte_range: word_start..word_end,
-                        category: ProofCategory::Grammar,
-                        severity: ProofSeverity::Warning,
-                        code: self.id(),
-                        message: format!("Capitalize sentence start \"{word}\""),
-                        suggestions: vec![capitalized],
-                    },
-                );
-            }
-        }
+        let mut ctx = ParagraphRuleContext::new(&flattened);
+        self.check_with_ctx(paragraph_id, &mut ctx, out);
     }
 }
 
@@ -277,23 +334,15 @@ impl ProofRule for SentenceCapitalizationRule {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UnpairedBracketsRule;
 
-impl ProofRule for UnpairedBracketsRule {
-    fn id(&self) -> &'static str {
-        "grammar.unpaired_brackets"
-    }
-
-    fn category(&self) -> ProofCategory {
-        ProofCategory::Grammar
-    }
-
-    fn check_paragraph(
+impl UnpairedBracketsRule {
+    pub(crate) fn check_with_ctx(
         &self,
         paragraph_id: NodeId,
-        runs: &[ProofRunInput<'_>],
+        ctx: &mut ParagraphRuleContext<'_>,
         out: &mut Vec<ProofSpan>,
     ) {
-        let flattened = FlattenedParagraph::from_runs(runs);
-        let excluded = collect_excluded_ranges(&flattened.text);
+        let flattened = ctx.flattened;
+        let excluded = ctx.excluded();
         let text = &flattened.text;
         let mut stack: Vec<(char, usize, usize)> = Vec::new();
         let mut open_quote: Option<(usize, usize)> = None;
@@ -305,7 +354,7 @@ impl ProofRule for UnpairedBracketsRule {
                 continue;
             }
             let end = byte_idx + ch.len_utf8();
-            if is_excluded(byte_idx..end, &excluded) || flattened.overlaps_no_proof(byte_idx..end) {
+            if is_excluded(byte_idx..end, excluded) || flattened.overlaps_no_proof(byte_idx..end) {
                 continue;
             }
 
@@ -324,11 +373,11 @@ impl ProofRule for UnpairedBracketsRule {
                 continue;
             }
             if matches!(ch, '«' | '»') {
-                handle_guillemet(&flattened, ch, byte_idx, end, &mut stack, &mut unmatched);
+                handle_guillemet(flattened, ch, byte_idx, end, &mut stack, &mut unmatched);
                 continue;
             }
             if matches!(ch, ')' | ']' | '}') {
-                handle_closing_bracket(&flattened, ch, byte_idx, end, &mut stack, &mut unmatched);
+                handle_closing_bracket(flattened, ch, byte_idx, end, &mut stack, &mut unmatched);
             }
         }
 
@@ -342,7 +391,7 @@ impl ProofRule for UnpairedBracketsRule {
 
         for (start, end, symbol) in unmatched {
             if !push_span(
-                &flattened,
+                flattened,
                 out,
                 ProofSpanRequest {
                     paragraph_id,
@@ -360,9 +409,67 @@ impl ProofRule for UnpairedBracketsRule {
     }
 }
 
+impl ProofRule for UnpairedBracketsRule {
+    fn id(&self) -> &'static str {
+        "grammar.unpaired_brackets"
+    }
+
+    fn category(&self) -> ProofCategory {
+        ProofCategory::Grammar
+    }
+
+    fn check_paragraph(
+        &self,
+        paragraph_id: NodeId,
+        runs: &[ProofRunInput<'_>],
+        out: &mut Vec<ProofSpan>,
+    ) {
+        let flattened = FlattenedParagraph::from_runs(runs);
+        let mut ctx = ParagraphRuleContext::new(&flattened);
+        self.check_with_ctx(paragraph_id, &mut ctx, out);
+    }
+}
+
 /// Built-in grammar rule flagging accidental Caps-Lock or Shift-slip mixed-case typos.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MixedCaseWordRule;
+
+impl MixedCaseWordRule {
+    pub(crate) fn check_with_ctx(
+        &self,
+        paragraph_id: NodeId,
+        ctx: &mut ParagraphRuleContext<'_>,
+        out: &mut Vec<ProofSpan>,
+    ) {
+        let flattened = ctx.flattened;
+        let tokens = ctx.tokens();
+
+        for tok in tokens {
+            if out.len() >= MAX_SPANS_PER_PARAGRAPH {
+                break;
+            }
+            if tok.skip {
+                continue;
+            }
+            let Some(suggestions) = mixed_case_suggestions(tok.text, &tok.lower) else {
+                continue;
+            };
+            push_span(
+                flattened,
+                out,
+                ProofSpanRequest {
+                    paragraph_id,
+                    byte_range: tok.start..tok.end,
+                    category: ProofCategory::Grammar,
+                    severity: ProofSeverity::Warning,
+                    code: self.id(),
+                    message: format!("Unexpected mixed casing in \"{}\"", tok.text),
+                    suggestions,
+                },
+            );
+        }
+    }
+}
 
 impl ProofRule for MixedCaseWordRule {
     fn id(&self) -> &'static str {
@@ -380,39 +487,73 @@ impl ProofRule for MixedCaseWordRule {
         out: &mut Vec<ProofSpan>,
     ) {
         let flattened = FlattenedParagraph::from_runs(runs);
-        let excluded = collect_excluded_ranges(&flattened.text);
-        let tokens = collect_word_tokens(&flattened, &excluded);
-
-        for tok in tokens {
-            if out.len() >= MAX_SPANS_PER_PARAGRAPH {
-                break;
-            }
-            if tok.skip {
-                continue;
-            }
-            let Some(suggestions) = mixed_case_suggestions(tok.text, &tok.lower) else {
-                continue;
-            };
-            push_span(
-                &flattened,
-                out,
-                ProofSpanRequest {
-                    paragraph_id,
-                    byte_range: tok.start..tok.end,
-                    category: ProofCategory::Grammar,
-                    severity: ProofSeverity::Warning,
-                    code: self.id(),
-                    message: format!("Unexpected mixed casing in \"{}\"", tok.text),
-                    suggestions,
-                },
-            );
-        }
+        let mut ctx = ParagraphRuleContext::new(&flattened);
+        self.check_with_ctx(paragraph_id, &mut ctx, out);
     }
 }
 
 /// Built-in grammar rule flagging clear English pronoun/auxiliary agreement errors.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SubjectVerbCommonRule;
+
+impl SubjectVerbCommonRule {
+    pub(crate) fn check_with_ctx(
+        &self,
+        paragraph_id: NodeId,
+        ctx: &mut ParagraphRuleContext<'_>,
+        out: &mut Vec<ProofSpan>,
+    ) {
+        let flattened = ctx.flattened;
+        let tokens = ctx.tokens();
+
+        for (idx, pair) in tokens.windows(2).enumerate() {
+            if out.len() >= MAX_SPANS_PER_PARAGRAPH {
+                break;
+            }
+            let subj = &pair[0];
+            let verb = &pair[1];
+            if subj.skip || verb.skip || !is_english_at(flattened, subj.start) {
+                continue;
+            }
+            if !is_horizontal_whitespace_only(&flattened.text[subj.end..verb.start]) {
+                continue;
+            }
+
+            let replacement_verb = match (subj.lower.as_str(), verb.lower.as_str()) {
+                ("they" | "we" | "you", "was") => Some("were"),
+                ("he" | "she" | "it", "were")
+                    if !is_compound_subject_preceded(&flattened.text, tokens, idx)
+                        && !has_subjunctive_trigger(
+                            &flattened.text,
+                            &tokens[..idx],
+                            subj.start,
+                        ) =>
+                {
+                    Some("was")
+                }
+                _ => None,
+            };
+
+            if let Some(target_verb) = replacement_verb {
+                let suggestion =
+                    match_leading_case(subj.text, &format!("{} {target_verb}", subj.lower));
+                push_span(
+                    flattened,
+                    out,
+                    ProofSpanRequest {
+                        paragraph_id,
+                        byte_range: subj.start..verb.end,
+                        category: ProofCategory::Grammar,
+                        severity: ProofSeverity::Warning,
+                        code: self.id(),
+                        message: format!("Subject-verb agreement: consider \"{suggestion}\""),
+                        suggestions: vec![suggestion],
+                    },
+                );
+            }
+        }
+    }
+}
 
 impl ProofRule for SubjectVerbCommonRule {
     fn id(&self) -> &'static str {
@@ -430,55 +571,8 @@ impl ProofRule for SubjectVerbCommonRule {
         out: &mut Vec<ProofSpan>,
     ) {
         let flattened = FlattenedParagraph::from_runs(runs);
-        let excluded = collect_excluded_ranges(&flattened.text);
-        let tokens = collect_word_tokens(&flattened, &excluded);
-
-        for (idx, pair) in tokens.windows(2).enumerate() {
-            if out.len() >= MAX_SPANS_PER_PARAGRAPH {
-                break;
-            }
-            let subj = &pair[0];
-            let verb = &pair[1];
-            if subj.skip || verb.skip || !is_english_at(&flattened, subj.start) {
-                continue;
-            }
-            if !is_horizontal_whitespace_only(&flattened.text[subj.end..verb.start]) {
-                continue;
-            }
-
-            let replacement_verb = match (subj.lower.as_str(), verb.lower.as_str()) {
-                ("they" | "we" | "you", "was") => Some("were"),
-                ("he" | "she" | "it", "were")
-                    if !is_compound_subject_preceded(&flattened.text, &tokens, idx)
-                        && !has_subjunctive_trigger(
-                            &flattened.text,
-                            &tokens[..idx],
-                            subj.start,
-                        ) =>
-                {
-                    Some("was")
-                }
-                _ => None,
-            };
-
-            if let Some(target_verb) = replacement_verb {
-                let suggestion =
-                    match_leading_case(subj.text, &format!("{} {target_verb}", subj.lower));
-                push_span(
-                    &flattened,
-                    out,
-                    ProofSpanRequest {
-                        paragraph_id,
-                        byte_range: subj.start..verb.end,
-                        category: ProofCategory::Grammar,
-                        severity: ProofSeverity::Warning,
-                        code: self.id(),
-                        message: format!("Subject-verb agreement: consider \"{suggestion}\""),
-                        suggestions: vec![suggestion],
-                    },
-                );
-            }
-        }
+        let mut ctx = ParagraphRuleContext::new(&flattened);
+        self.check_with_ctx(paragraph_id, &mut ctx, out);
     }
 }
 
@@ -486,36 +580,27 @@ impl ProofRule for SubjectVerbCommonRule {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ConfusedWordsRule;
 
-impl ProofRule for ConfusedWordsRule {
-    fn id(&self) -> &'static str {
-        "grammar.confused_words"
-    }
-
-    fn category(&self) -> ProofCategory {
-        ProofCategory::Grammar
-    }
-
-    fn check_paragraph(
+impl ConfusedWordsRule {
+    pub(crate) fn check_with_ctx(
         &self,
         paragraph_id: NodeId,
-        runs: &[ProofRunInput<'_>],
+        ctx: &mut ParagraphRuleContext<'_>,
         out: &mut Vec<ProofSpan>,
     ) {
-        let flattened = FlattenedParagraph::from_runs(runs);
-        let excluded = collect_excluded_ranges(&flattened.text);
-        let tokens = collect_word_tokens(&flattened, &excluded);
+        let flattened = ctx.flattened;
+        let tokens = ctx.tokens();
 
         for (idx, tok) in tokens.iter().enumerate() {
             if out.len() >= MAX_SPANS_PER_PARAGRAPH {
                 break;
             }
-            if tok.skip || !is_english_at(&flattened, tok.start) {
+            if tok.skip || !is_english_at(flattened, tok.start) {
                 continue;
             }
             if tok.lower == "alot" {
                 let suggestion = match_leading_case(tok.text, "a lot");
                 push_span(
-                    &flattened,
+                    flattened,
                     out,
                     ProofSpanRequest {
                         paragraph_id,
@@ -543,7 +628,7 @@ impl ProofRule for ConfusedWordsRule {
             if let Some(phrase) = match_confused_pair(&tok.lower, &next.lower, third) {
                 let suggestion = match_leading_case(tok.text, &phrase);
                 push_span(
-                    &flattened,
+                    flattened,
                     out,
                     ProofSpanRequest {
                         paragraph_id,
@@ -557,6 +642,27 @@ impl ProofRule for ConfusedWordsRule {
                 );
             }
         }
+    }
+}
+
+impl ProofRule for ConfusedWordsRule {
+    fn id(&self) -> &'static str {
+        "grammar.confused_words"
+    }
+
+    fn category(&self) -> ProofCategory {
+        ProofCategory::Grammar
+    }
+
+    fn check_paragraph(
+        &self,
+        paragraph_id: NodeId,
+        runs: &[ProofRunInput<'_>],
+        out: &mut Vec<ProofSpan>,
+    ) {
+        let flattened = FlattenedParagraph::from_runs(runs);
+        let mut ctx = ParagraphRuleContext::new(&flattened);
+        self.check_with_ctx(paragraph_id, &mut ctx, out);
     }
 }
 

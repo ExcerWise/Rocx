@@ -1,4 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Rocx</string>
+    <string name="zotero_citation_title">Zotero Citation</string>
+    <string name="zotero_search_label">Search title, author, or year</string>
+    <string name="zotero_search_button">Search</string>
+    <string name="zotero_prefix">Prefix</string>
+    <string name="zotero_locator">Page / Locator</string>
+    <string name="zotero_suffix">Suffix</string>
+    <string name="zotero_suppress_author">Omit author</string>
+    <string name="zotero_insert_citation">Insert Citation</string>
+    <string name="zotero_prefs_title">Zotero Document Preferences</string>
+    <string name="zotero_locale">Locale</string>
+    <string name="zotero_footnotes">Footnotes</string>
+    <string name="zotero_endnotes">Endnotes</string>
+    <string name="zotero_apply">Apply</string>
+    <string name="zotero_unlink_title">Unlink Zotero Citations</string>
+    <string name="zotero_unlink_warning">Unlinking converts all live Zotero citations and bibliographies in this document into plain static text.</string>
+    <string name="zotero_unlink_confirm">Unlink</string>
+    <string name="zotero_settings_title">Zotero Web API Settings</string>
+    <string name="zotero_enable_web_api">Enable Zotero Web API v3</string>
+    <string name="zotero_web_user_id">Web API user ID</string>
+    <string name="zotero_web_api_key">Web API key</string>
+    <string name="zotero_clear_key">Clear Key</string>
+    <string name="zotero_test_connection">Test Connection</string>
+    <string name="zotero_key_stored">A Web API key is stored encrypted on this device.</string>
+    <string name="zotero_save">Save</string>
+    <string name="zotero_cancel">Cancel</string>
 </resources>

@@ -17,7 +17,7 @@ use rocx_store::{
     CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, DRAWINGML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
     OoxmlPackage, PIC_NS, REL_TYPE_FOOTNOTES, REL_TYPE_HYPERLINK, REL_TYPE_IMAGE,
     REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, RELS_NS,
-    StoreError, WML_NS, WP_NS, WarningCollector, escape_xml, escape_xml_attr, is_valid_xml_text,
+    StoreError, WML_NS, WP_NS, WarningCollector, escape_xml, escape_xml_attr,
     write_zip_deterministic,
 };
 

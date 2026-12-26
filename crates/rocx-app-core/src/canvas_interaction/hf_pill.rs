@@ -426,7 +426,7 @@ pub fn handle_header_footer_double_click(
 pub fn is_comment_authored_by_current_user(comment_author: &str, current_author: &str) -> bool {
     let c = comment_author.trim();
     let u = current_author.trim();
-    !c.is_empty() && !u.is_empty() && c.to_lowercase() == u.to_lowercase()
+    !c.is_empty() && !u.is_empty() && rocx_proof::eq_ignore_unicode_case(c, u)
 }
 
 /// Returns `true` when the canvas is in a read-only viewer mode (`ReadMode` or `PrintPreview`)

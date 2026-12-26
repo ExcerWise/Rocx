@@ -87,10 +87,18 @@ pub fn import_plain_text_to_package(
     drop(raw_text);
     let body_xml = match build_body_paragraphs_xml(&normalized, &opts.limits, &opts.cancel) {
         Err(IoError::LimitExceeded(_))
-            if normalized.bytes().filter(|&b| b == b'\n').nth(100_000).is_some() =>
+            if normalized
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .nth(100_000)
+                .is_some() =>
         {
-            push_txt_warning(&mut warnings, ImportWarningKind::Repair, None,
-                "Large text imported in multiline paragraphs to bound XML size");
+            push_txt_warning(
+                &mut warnings,
+                ImportWarningKind::Repair,
+                None,
+                "Large text imported in multiline paragraphs to bound XML size",
+            );
             build_multiline_xml(&normalized, &opts.limits, &opts.cancel)?
         }
         result => result?,
@@ -399,12 +407,7 @@ fn normalize_line_endings_and_control(raw: &str, warnings: &mut WarningCollector
     out
 }
 
-const fn is_allowed_xml_scalar(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
-    )
-}
+use rocx_store::xml_util::is_valid_xml_char as is_allowed_xml_scalar;
 
 // Keep logical separators in preserved text. Each paragraph boundary replaces
 // exactly one LF, including when a block ends on a blank line.
@@ -418,10 +421,20 @@ fn build_multiline_xml(
     let mut line_start = 0;
     let mut lines = 0;
     let mut nodes = 0usize;
-    for end in text.match_indices('\n').map(|(i, _)| i).chain(std::iter::once(text.len())) {
+    for end in text
+        .match_indices('\n')
+        .map(|(i, _)| i)
+        .chain(std::iter::once(text.len()))
+    {
         let literal = text[line_start..end].contains('\u{2028}');
         if literal && lines > 0 {
-            append_text_block(&mut body, &text[start..line_start-1], &mut nodes, limits, true)?;
+            append_text_block(
+                &mut body,
+                &text[start..line_start - 1],
+                &mut nodes,
+                limits,
+                true,
+            )?;
             start = line_start;
         }
         lines += 1;
@@ -432,7 +445,9 @@ fn build_multiline_xml(
         cancel.check()?;
         append_text_block(&mut body, &text[start..end], &mut nodes, limits, !literal)?;
         if body.len() > limits.max_part_bytes.min(limits.max_package_bytes) {
-            return Err(IoError::LimitExceeded("multiline text exceeds part budget".into()));
+            return Err(IoError::LimitExceeded(
+                "multiline text exceeds part budget".into(),
+            ));
         }
         start = end + 1;
         lines = 0;
@@ -440,18 +455,34 @@ fn build_multiline_xml(
     Ok(body)
 }
 
-fn append_text_block(body: &mut String, text: &str, nodes: &mut usize, limits: &ResourceLimits, compact: bool) -> Result<(), IoError> {
+fn append_text_block(
+    body: &mut String,
+    text: &str,
+    nodes: &mut usize,
+    limits: &ResourceLimits,
+    compact: bool,
+) -> Result<(), IoError> {
     // Tabs expand into layout tokens. Charge their normal representation
     // against the same budget even when they share one text node.
     let tabs = text.bytes().filter(|&b| b == b'\t').count();
-    *nodes = nodes.saturating_add(if compact { 6 } else { 4 })
+    *nodes = nodes
+        .saturating_add(if compact { 6 } else { 4 })
         .saturating_add(tabs.saturating_mul(2));
     if *nodes > limits.max_xml_nodes {
-        return Err(IoError::LimitExceeded("multiline text exceeds XML node budget".into()));
+        return Err(IoError::LimitExceeded(
+            "multiline text exceeds XML node budget".into(),
+        ));
     }
-    let style = if compact { r#"<w:pPr><w:pStyle w:val="RocxTextBlock"/></w:pPr>"# } else { "" };
+    let style = if compact {
+        r#"<w:pPr><w:pStyle w:val="RocxTextBlock"/></w:pPr>"#
+    } else {
+        ""
+    };
     let block = escape_xml(text)?.replace('\n', "\u{2028}");
-    let _ = write!(body, r#"<w:p>{style}<w:r><w:t xml:space="preserve">{block}</w:t></w:r></w:p>"#);
+    let _ = write!(
+        body,
+        r#"<w:p>{style}<w:r><w:t xml:space="preserve">{block}</w:t></w:r></w:p>"#
+    );
     Ok(())
 }
 
@@ -477,7 +508,8 @@ fn build_body_paragraphs_xml(
             if nodes > limits.max_xml_nodes {
                 return Err(IoError::LimitExceeded(format!(
                     "plain text exceeds XML node budget ({}) at line {}. Split the input into smaller files",
-                    limits.max_xml_nodes, index + 1
+                    limits.max_xml_nodes,
+                    index + 1
                 )));
             }
         }
@@ -575,8 +607,12 @@ fn collect_block_lines(
         }
         if elem.kind == NodeKind::Paragraph || elem.is_wml("p") {
             let mut line = clean_projected_text(&project_final_paragraph_text(elem));
-            if elem.children.iter().filter_map(OoxmlNode::as_element)
-                .filter(|e| e.is_wml("pPr")).flat_map(|e| &e.children)
+            if elem
+                .children
+                .iter()
+                .filter_map(OoxmlNode::as_element)
+                .filter(|e| e.is_wml("pPr"))
+                .flat_map(|e| &e.children)
                 .filter_map(OoxmlNode::as_element)
                 .any(|e| e.is_wml("pStyle") && e.wml_attr("val") == Some("RocxTextBlock"))
             {
@@ -687,16 +723,7 @@ fn is_deleted_table_row(tr: &OoxmlElement) -> bool {
         })
 }
 
-fn is_inserted_block_wrapper(elem: &OoxmlElement) -> bool {
-    matches!(
-        elem.kind,
-        NodeKind::RevisionInsert | NodeKind::RevisionMoveTo
-    ) || (elem.namespace == XmlNamespace::Wml
-        && matches!(
-            elem.local_name.as_ref(),
-            "ins" | "moveTo" | "customXml" | "smartTag"
-        ))
-}
+use crate::shared::is_inserted_wrapper as is_inserted_block_wrapper;
 
 #[cfg(test)]
 mod tests;

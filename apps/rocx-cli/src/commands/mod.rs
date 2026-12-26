@@ -41,12 +41,17 @@ pub fn build_api_config(
     version_profile_dir: Option<PathBuf>,
 ) -> Result<ApiConfig, ApiError> {
     let validated_author = author.map(validate_author_identity).transpose()?;
+    let zotero_api_key = std::env::var("ROCX_ZOTERO_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     Ok(ApiConfig {
         sandbox,
         locale: locale.unwrap_or(Locale::En),
         author: validated_author,
         template_open_mode: template_open_mode.unwrap_or(TemplateOpenMode::OpenAsNewDocument),
         version_profile_dir,
+        zotero_api_key,
         ..ApiConfig::default()
     })
 }

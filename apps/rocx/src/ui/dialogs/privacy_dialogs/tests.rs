@@ -52,6 +52,7 @@ fn verify_privacy_dialog_commands() {
         has_printer_settings: true,
         images_with_metadata: 1,
         people_count: 0,
+        zotero_pref_count: 0,
     };
     let mut privacy = PrivacyInspectorDialogState::from_report(report);
     assert!(privacy.has_any_findings());

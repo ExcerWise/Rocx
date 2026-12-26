@@ -13,8 +13,9 @@ use crate::ProofError;
 use crate::compliance::ComplianceRegistry;
 use crate::grammar::{
     ArticleAnRule, ConfusedWordsRule, MixedCaseWordRule, MultilingualPunctuationRule,
-    PassiveVoiceRule, PunctuationSpacingRule, RepeatedPunctuationRule, SentenceCapitalizationRule,
-    SubjectVerbCommonRule, TypographyQuotesDashesRule, UnpairedBracketsRule, WordinessRule,
+    ParagraphRuleContext, PassiveVoiceRule, PunctuationSpacingRule, RepeatedPunctuationRule,
+    SentenceCapitalizationRule, SubjectVerbCommonRule, TypographyQuotesDashesRule,
+    UnpairedBracketsRule, WordinessRule,
 };
 use crate::hunspell::{CustomDictionary, DictionaryProvider, should_skip_token};
 use crate::hyphenation::{HyphenatorRegistry, LiangHyphenator};
@@ -42,6 +43,138 @@ struct CachedProofEntry {
     stamp: u64,
 }
 
+#[derive(Clone, Copy)]
+enum BuiltinProofRule {
+    RepeatedWord,
+    ArticleAn,
+    SentenceCapitalization,
+    UnpairedBrackets,
+    MixedCaseWord,
+    SubjectVerbCommon,
+    ConfusedWords,
+    MultilingualPunctuation,
+    DoubleSpace,
+    PunctuationSpacing,
+    RepeatedPunctuation,
+    PassiveVoice,
+    Wordiness,
+    TypographyQuotesDashes,
+}
+
+impl BuiltinProofRule {
+    const ALL: [Self; 14] = [
+        Self::RepeatedWord,
+        Self::ArticleAn,
+        Self::SentenceCapitalization,
+        Self::UnpairedBrackets,
+        Self::MixedCaseWord,
+        Self::SubjectVerbCommon,
+        Self::ConfusedWords,
+        Self::MultilingualPunctuation,
+        Self::DoubleSpace,
+        Self::PunctuationSpacing,
+        Self::RepeatedPunctuation,
+        Self::PassiveVoice,
+        Self::Wordiness,
+        Self::TypographyQuotesDashes,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::RepeatedWord => RepeatedWordRule.id(),
+            Self::ArticleAn => ArticleAnRule.id(),
+            Self::SentenceCapitalization => SentenceCapitalizationRule.id(),
+            Self::UnpairedBrackets => UnpairedBracketsRule.id(),
+            Self::MixedCaseWord => MixedCaseWordRule.id(),
+            Self::SubjectVerbCommon => SubjectVerbCommonRule.id(),
+            Self::ConfusedWords => ConfusedWordsRule.id(),
+            Self::MultilingualPunctuation => MultilingualPunctuationRule.id(),
+            Self::DoubleSpace => DoubleSpaceRule.id(),
+            Self::PunctuationSpacing => PunctuationSpacingRule.id(),
+            Self::RepeatedPunctuation => RepeatedPunctuationRule.id(),
+            Self::PassiveVoice => PassiveVoiceRule.id(),
+            Self::Wordiness => WordinessRule.id(),
+            Self::TypographyQuotesDashes => TypographyQuotesDashesRule.id(),
+        }
+    }
+
+    fn category(self) -> ProofCategory {
+        match self {
+            Self::RepeatedWord => RepeatedWordRule.category(),
+            Self::ArticleAn => ArticleAnRule.category(),
+            Self::SentenceCapitalization => SentenceCapitalizationRule.category(),
+            Self::UnpairedBrackets => UnpairedBracketsRule.category(),
+            Self::MixedCaseWord => MixedCaseWordRule.category(),
+            Self::SubjectVerbCommon => SubjectVerbCommonRule.category(),
+            Self::ConfusedWords => ConfusedWordsRule.category(),
+            Self::MultilingualPunctuation => MultilingualPunctuationRule.category(),
+            Self::DoubleSpace => DoubleSpaceRule.category(),
+            Self::PunctuationSpacing => PunctuationSpacingRule.category(),
+            Self::RepeatedPunctuation => RepeatedPunctuationRule.category(),
+            Self::PassiveVoice => PassiveVoiceRule.category(),
+            Self::Wordiness => WordinessRule.category(),
+            Self::TypographyQuotesDashes => TypographyQuotesDashesRule.category(),
+        }
+    }
+
+    fn check(
+        self,
+        paragraph_id: NodeId,
+        ctx: &mut ParagraphRuleContext<'_>,
+        out: &mut Vec<ProofSpan>,
+    ) {
+        match self {
+            Self::RepeatedWord => {
+                RepeatedWordRule.check_flattened(paragraph_id, ctx.flattened, out)
+            }
+            Self::ArticleAn => ArticleAnRule.check_with_ctx(paragraph_id, ctx, out),
+            Self::SentenceCapitalization => {
+                SentenceCapitalizationRule.check_with_ctx(paragraph_id, ctx, out)
+            }
+            Self::UnpairedBrackets => UnpairedBracketsRule.check_with_ctx(paragraph_id, ctx, out),
+            Self::MixedCaseWord => MixedCaseWordRule.check_with_ctx(paragraph_id, ctx, out),
+            Self::SubjectVerbCommon => SubjectVerbCommonRule.check_with_ctx(paragraph_id, ctx, out),
+            Self::ConfusedWords => ConfusedWordsRule.check_with_ctx(paragraph_id, ctx, out),
+            Self::MultilingualPunctuation => {
+                MultilingualPunctuationRule.check_with_ctx(paragraph_id, ctx, out)
+            }
+            Self::DoubleSpace => DoubleSpaceRule.check_flattened(paragraph_id, ctx.flattened, out),
+            Self::PunctuationSpacing => {
+                PunctuationSpacingRule.check_with_ctx(paragraph_id, ctx, out)
+            }
+            Self::RepeatedPunctuation => {
+                RepeatedPunctuationRule.check_with_ctx(paragraph_id, ctx, out)
+            }
+            Self::PassiveVoice => PassiveVoiceRule.check_with_ctx(paragraph_id, ctx, out),
+            Self::Wordiness => WordinessRule.check_with_ctx(paragraph_id, ctx, out),
+            Self::TypographyQuotesDashes => {
+                TypographyQuotesDashesRule.check_with_ctx(paragraph_id, ctx, out)
+            }
+        }
+    }
+}
+
+enum RegisteredRule {
+    Builtin(BuiltinProofRule),
+    Custom(Box<dyn ProofRule>),
+}
+
+impl RegisteredRule {
+    fn id(&self) -> &str {
+        match self {
+            Self::Builtin(rule) => rule.id(),
+            Self::Custom(rule) => rule.id(),
+        }
+    }
+
+    fn category(&self) -> ProofCategory {
+        match self {
+            Self::Builtin(rule) => rule.category(),
+            Self::Custom(rule) => rule.category(),
+        }
+    }
+}
+
 /// Stateful paragraph proofing coordinator combining Hunspell spellchecking,
 /// [`CustomDictionary`] exclusions, pluggable [`ProofRule`] checks, and dirty-paragraph caching.
 pub struct ProofEngine {
@@ -57,7 +190,7 @@ pub struct ProofEngine {
     compliance_config: ComplianceConfig,
     ignored_rules: BTreeSet<String>,
     ignored_compliance_occurrences: BTreeSet<(NodeId, String, u64)>,
-    rules: Vec<Box<dyn ProofRule>>,
+    rules: Vec<RegisteredRule>,
     languagetool_config: LanguageToolConfig,
     languagetool_overlays: BTreeMap<NodeId, (u64, Arc<[ProofSpan]>)>,
     cache: BTreeMap<NodeId, CachedProofEntry>,
@@ -121,7 +254,7 @@ impl ProofEngine {
         if self.rule_config.check_spelling {
             self.spellcheck_paragraph(paragraph_id, &flattened, &mut spans, include_suggestions);
         }
-        self.run_rules(paragraph_id, runs, &mut spans);
+        self.run_rules(paragraph_id, runs, &flattened, &mut spans);
         let mut compliance_spans = Vec::new();
         if self.compliance_config.enabled {
             self.compliance_registry.check_flattened_paragraph(

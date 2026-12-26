@@ -424,7 +424,10 @@ fn continues_latin_token(left: char, right: char) -> bool {
         return false;
     }
     (left.is_ascii_uppercase() && right.is_ascii_uppercase())
-        || matches!(right, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '’' | '—')
+        || matches!(
+            right,
+            ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '’' | '—'
+        )
         || matches!(left, '(' | '[' | '‘' | '—')
 }
 
@@ -638,64 +641,6 @@ pub(super) fn peek_cross_atom_kinsoku_split(
     Ok(None)
 }
 
-pub(super) fn scan_linebreaks_for_split(
-    ctx: &LineBuildCtx<'_>,
-    txt: &TextAtom,
-    remaining_w: f64,
-) -> Result<(Option<usize>, Option<usize>), LayoutError> {
-    let mut best_fit: Option<usize> = None;
-    let mut whole_word = None;
-    let mut overflow_end: Option<usize> = None;
-    let wrap_trail = ctx.compat.applies(CompatibilityRule::WrapTrailSpaces);
-    let allow_hang = is_overflow_punct_enabled(ctx);
-    let max_hang_w = f64::from(effective_run_font_size(&txt.style)) * 1.05;
-
-    for byte_idx in collect_text_break_candidates(ctx, &txt.text, |_| &txt.style) {
-        let cand = if wrap_trail {
-            &txt.text[..byte_idx]
-        } else {
-            txt.text[..byte_idx].trim_end_matches(' ')
-        };
-        let w = measure_text_advance(ctx, cand, &txt.style)?;
-        let fits = if w <= remaining_w + 1e-6 {
-            true
-        } else if allow_hang
-            && let Some(last_ch) = cand.chars().next_back()
-            && is_ea_overflow_punct(last_ch)
-        {
-            let without_last = &cand[..cand.len() - last_ch.len_utf8()];
-            let w_before = measure_text_advance(ctx, without_last, &txt.style)?;
-            let punct_w = (w - w_before).max(0.0);
-            w_before <= remaining_w + 1e-6 && punct_w <= max_hang_w + 1e-6
-        } else {
-            false
-        };
-        if fits {
-            best_fit = Some(byte_idx);
-            if txt.text[..byte_idx].ends_with(' ')
-                && !cand
-                    .trim_end()
-                    .ends_with(['-', '/', '\u{2013}', '\u{2014}', '(', '[', '‘', '“'])
-                && !txt.text[byte_idx..].starts_with([',', '.', ';', ':', ')', ']', '’', '”', '—'])
-            {
-                whole_word = best_fit;
-            }
-        } else {
-            overflow_end = Some(byte_idx);
-            break;
-        }
-    }
-    if ctx.para_style.suppress_auto_hyphens()
-        && let Some(end) = best_fit
-        && should_prefer_whole_word_break(&txt.text, end)
-    {
-        // Prefer a whole word when a reflowed line would split a token or end
-        // with an ambiguous separator. Retain the normal fallback when no space fits.
-        best_fit = whole_word.or(best_fit);
-    }
-    Ok((best_fit, overflow_end))
-}
-
 pub(super) fn should_prefer_whole_word_break(text: &str, end: usize) -> bool {
     if text[..end]
         .trim_end()
@@ -713,7 +658,9 @@ pub(super) fn should_prefer_whole_word_break(text: &str, end: usize) -> bool {
     else {
         return false;
     };
-    !prev.is_whitespace() && !is_cjk_kinsoku_candidate_char(prev) && !is_cjk_kinsoku_candidate_char(next)
+    !prev.is_whitespace()
+        && !is_cjk_kinsoku_candidate_char(prev)
+        && !is_cjk_kinsoku_candidate_char(next)
 }
 
 pub(super) fn measure_text_spaces_w(

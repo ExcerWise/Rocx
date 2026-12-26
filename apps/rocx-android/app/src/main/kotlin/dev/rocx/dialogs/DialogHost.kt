@@ -112,6 +112,18 @@ fun DialogHost(
             onDismiss = onDismiss,
         )
 
+        is ActiveTabletDialog.ZoteroCitation,
+        is ActiveTabletDialog.ZoteroPrefs,
+        is ActiveTabletDialog.ZoteroUnlinkConfirm,
+        is ActiveTabletDialog.ZoteroSettings,
+        -> ZoteroDialogContent(
+            dialog = activeDialog,
+            dispatchCommand = dispatchCommand,
+            onOpenDialog = onOpenDialog,
+            isExternalNetworkBlocked = isExternalNetworkBlocked,
+            onDismiss = onDismiss,
+        )
+
         is ActiveTabletDialog.FindReplace,
         is ActiveTabletDialog.GoTo,
         is ActiveTabletDialog.WordCount,

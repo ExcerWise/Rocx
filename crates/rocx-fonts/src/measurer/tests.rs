@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use unicode_script::Script;
 
-use super::{BorrowedTextMeasurer, ShapedTextMeasurer, TextMeasurer};
+use super::{BorrowedTextMeasurer, CachedBorrowedTextMeasurer, ShapedTextMeasurer, TextMeasurer};
 use crate::{DiscoveryMode, FontFallbackSpec, FontRegistry, ShapingOptions};
 
 #[test]
@@ -104,4 +104,76 @@ fn shaped_and_borrowed_measurers_cover_caching_eviction_and_metric_bounds() {
     assert!(horz.width_pt > 0.0 && horz.vertical_advance_pt() == 0.0);
     assert!(vert.vertical_advance_pt() > 0.0 && vert.width_pt == 0.0);
     assert!(!measurer.supports_vert_subst('A', &spec, Script::Latin, &opts));
+}
+
+#[test]
+fn cached_borrowed_measurer_caches_evicts_and_matches_lazy_and_fallback_shaping() {
+    let reg = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let cached = CachedBorrowedTextMeasurer::with_capacity(&reg, 2);
+    let borrowed = BorrowedTextMeasurer::new(&reg);
+    let spec = FontFallbackSpec {
+        ascii: Some("Calibri"),
+        h_ansi: Some("Calibri"),
+        ..Default::default()
+    };
+    let opts = ShapingOptions {
+        font_size_pt: 11.0,
+        ..Default::default()
+    };
+
+    // Single-face fast path + cache hit + LRU eviction.
+    let r1 = cached
+        .shape_text("Hello world", &spec, false, Script::Latin, &opts)
+        .expect("shape fast path");
+    let r2 = cached
+        .shape_text("Hello world", &spec, false, Script::Latin, &opts)
+        .expect("cache hit");
+    assert_eq!(r1, r2);
+    assert_eq!(
+        r1,
+        borrowed
+            .shape_text("Hello world", &spec, false, Script::Latin, &opts)
+            .expect("borrowed parity")
+    );
+    assert_eq!(cached.cache_len(), 1);
+
+    // Empty run hits primary fast path cleanly.
+    let empty = cached
+        .shape_text("", &spec, false, Script::Latin, &opts)
+        .expect("empty shape");
+    assert!(empty.glyphs.is_empty());
+    assert_eq!(cached.cache_len(), 2);
+
+    // Third distinct entry evicts LRU while keeping capacity bounded at 2.
+    let _ = cached
+        .shape_text("Evict oldest", &spec, false, Script::Latin, &opts)
+        .expect("evict");
+    assert_eq!(cached.cache_len(), 2);
+
+    // Multi-face fallback path (unmapped glyph forces lazy resolution of fallback candidates)
+    // stays deterministic and matches BorrowedTextMeasurer bit-for-bit.
+    let mixed = "Latin \u{2192} \u{25A0} text";
+    let m_cached = cached
+        .shape_text(mixed, &spec, false, Script::Latin, &opts)
+        .expect("fallback shape cached");
+    let m_borrowed = borrowed
+        .shape_text(mixed, &spec, false, Script::Latin, &opts)
+        .expect("fallback shape borrowed");
+    assert_eq!(m_cached, m_borrowed);
+
+    // Metrics, space width, and math trait methods delegate identically to FontRegistry.
+    assert_eq!(
+        cached.font_line_metrics("Calibri", 11.0, false),
+        borrowed.font_line_metrics("Calibri", 11.0, false)
+    );
+    assert_eq!(
+        cached.space_width_pt("Calibri", 11.0),
+        borrowed.space_width_pt("Calibri", 11.0)
+    );
+    assert_eq!(
+        cached.math_metrics(&spec, 11.0),
+        borrowed.math_metrics(&spec, 11.0)
+    );
+    let default_cached = CachedBorrowedTextMeasurer::new(&reg);
+    assert_eq!(default_cached.cache_len(), 0);
 }

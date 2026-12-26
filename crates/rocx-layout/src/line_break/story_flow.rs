@@ -108,6 +108,7 @@ pub(crate) struct PrewalkedSection {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DocumentFieldDeps {
+    pub(crate) has_any_field: bool,
     pub(crate) has_filesize: bool,
     pub(crate) has_word_char_stats: bool,
     pub(crate) has_toa: bool,

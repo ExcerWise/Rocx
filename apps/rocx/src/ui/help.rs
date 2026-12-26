@@ -239,6 +239,7 @@ const fn panel_slug(panel: ActivePanel) -> Option<&'static str> {
         ActivePanel::ImageSettings => Some("image-settings"),
         ActivePanel::TableSettings => Some("table-settings"),
         ActivePanel::EditionSidePanel => Some("edition-side-panel"),
+        ActivePanel::Zotero => Some("zotero-library"),
     }
 }
 
@@ -328,6 +329,9 @@ const fn dialog_slug(dialog: ActiveDialog) -> Option<&'static str> {
         ActiveDialog::MailMerge => Some("mail-merge"),
         ActiveDialog::OnboardingWizard => Some("onboarding-wizard"),
         ActiveDialog::UpdateCheck => Some("check-for-updates"),
+        ActiveDialog::ZoteroCitation => Some("zotero-citation"),
+        ActiveDialog::ZoteroPrefs => Some("zotero-prefs"),
+        ActiveDialog::ZoteroUnlinkConfirm => Some("zotero-unlink"),
         ActiveDialog::EditionAction => None,
         ActiveDialog::LibraryBatchRename => None,
         ActiveDialog::RenameWorkspace => None,

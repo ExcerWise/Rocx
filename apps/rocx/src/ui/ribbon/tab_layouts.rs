@@ -265,6 +265,19 @@ pub(super) const REFERENCES_CITATIONS_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSp
     ],
 }];
 
+pub(super) const REFERENCES_ZOTERO_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
+    top: &[
+        RibbonItemSpec::Slot("zotero.addEditCitation"),
+        RibbonItemSpec::Slot("zotero.insertBibliography"),
+        RibbonItemSpec::Slot("zotero.refresh"),
+    ],
+    bottom: &[
+        RibbonItemSpec::Slot("zotero.documentPrefs"),
+        RibbonItemSpec::Slot("zotero.unlinkCitations"),
+        RibbonItemSpec::Slot("zotero.togglePane"),
+    ],
+}];
+
 pub(super) const REFERENCES_INDEX_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
     top: &[
         RibbonItemSpec::Slot("insert.markIndexEntry"),

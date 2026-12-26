@@ -451,6 +451,7 @@ pub(super) fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) 
         | TreeDocOp::InsertTcEntry { paragraph_id, .. }
         | TreeDocOp::InsertXeEntry { paragraph_id, .. }
         | TreeDocOp::InsertCitation { paragraph_id, .. }
+        | TreeDocOp::InsertZoteroCitation { paragraph_id, .. }
         | TreeDocOp::InsertEquation { paragraph_id, .. }
         | TreeDocOp::InsertDrawing { paragraph_id, .. }
         | TreeDocOp::InsertShape { paragraph_id, .. }
@@ -600,6 +601,12 @@ pub(super) fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) 
         TreeDocOp::ReplaceBibliographyResult {
             bibliography_id, ..
         } => out.push(*bibliography_id),
+        TreeDocOp::UpdateZoteroCitation {
+            begin_fld_char_id, ..
+        }
+        | TreeDocOp::ReplaceZoteroBibliography {
+            begin_fld_char_id, ..
+        } => out.push(*begin_fld_char_id),
         TreeDocOp::UpdateEquation { equation_id, .. }
         | TreeDocOp::RemoveEquation { equation_id } => out.push(*equation_id),
         TreeDocOp::SetLegacyCheckbox { fld_char_id, .. }
@@ -649,7 +656,16 @@ pub(super) fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) 
         }
         TreeDocOp::UpdateEmbeddedObject { node_id, .. }
         | TreeDocOp::DeleteEmbeddedObject { node_id } => out.push(*node_id),
-        TreeDocOp::MoveBodyBlockRange { .. }
+        TreeDocOp::InsertZoteroBibliography {
+            insert_after_paragraph_id: Some(paragraph_id),
+            ..
+        } => out.push(*paragraph_id),
+        TreeDocOp::InsertZoteroBibliography {
+            insert_after_paragraph_id: None,
+            ..
+        }
+        | TreeDocOp::UnlinkZoteroFields
+        | TreeDocOp::MoveBodyBlockRange { .. }
         | TreeDocOp::ReplaceStoryBlocks { .. }
         | TreeDocOp::SetDocumentLanguage { .. }
         | TreeDocOp::SetSectionPageNumberStart { .. }

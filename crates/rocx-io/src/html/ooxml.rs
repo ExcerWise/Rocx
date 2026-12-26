@@ -400,78 +400,13 @@ pub(super) fn build_ooxml_core_xml(ast: &HtmlDocAst) -> Result<String, IoError> 
     Ok(xml)
 }
 
-pub(super) fn build_ooxml_content_types(
-    media_exts: &BTreeMap<String, &'static str>,
-    has_footnotes: bool,
-    has_core: bool,
-) -> String {
-    let mut xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/>"#
-    );
-    for (ext, mime) in media_exts {
-        let _ = write!(xml, r#"<Default Extension="{ext}" ContentType="{mime}"/>"#);
-    }
-    let _ = write!(
-        xml,
-        r#"<Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/numbering.xml" ContentType="{CONTENT_TYPE_NUMBERING}"/>"#
-    );
-    if has_footnotes {
-        let _ = write!(
-            xml,
-            r#"<Override PartName="/word/footnotes.xml" ContentType="{CONTENT_TYPE_FOOTNOTES}"/>"#
-        );
-    }
-    if has_core {
-        let _ = write!(
-            xml,
-            r#"<Override PartName="/docProps/core.xml" ContentType="{CONTENT_TYPE_CORE_PROPERTIES}"/>"#
-        );
-    }
-    xml.push_str("</Types>");
-    xml
-}
-
-pub(super) fn build_ooxml_root_rels(has_core: bool) -> String {
-    let mut xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/>"#
-    );
-    if has_core {
-        let _ = write!(
-            xml,
-            r#"<Relationship Id="rId2" Type="{REL_TYPE_CORE_PROPERTIES}" Target="docProps/core.xml"/>"#
-        );
-    }
-    xml.push_str("</Relationships>");
-    xml
-}
+pub(super) use crate::shared::{build_ooxml_content_types, build_ooxml_root_rels};
 
 pub(super) fn build_ooxml_doc_rels(
     dynamic: &[(String, &'static str, String, bool)],
     has_footnotes: bool,
 ) -> Result<String, IoError> {
-    let mut xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rId3" Type="{REL_TYPE_NUMBERING}" Target="numbering.xml"/>"#
-    );
-    if has_footnotes {
-        let _ = write!(
-            xml,
-            r#"<Relationship Id="rId4" Type="{REL_TYPE_FOOTNOTES}" Target="footnotes.xml"/>"#
-        );
-    }
-    for (id, rel_type, target, external) in dynamic {
-        let esc_t = escape_clean_xml_attr(target)?;
-        let mode = if *external {
-            r#" TargetMode="External""#
-        } else {
-            ""
-        };
-        let _ = write!(
-            xml,
-            r#"<Relationship Id="{id}" Type="{rel_type}" Target="{esc_t}"{mode}/>"#
-        );
-    }
-    xml.push_str("</Relationships>");
-    Ok(xml)
+    crate::shared::build_ooxml_doc_rels(dynamic, has_footnotes, true)
 }
 
 pub(crate) fn export_package_to_html_bundle(

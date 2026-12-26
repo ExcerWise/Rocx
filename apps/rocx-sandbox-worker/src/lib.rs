@@ -2,11 +2,11 @@
 
 //! Reusable sandboxed document import worker library for `Rocx` and derivative editions.
 
-use std::io::{stdin, stdout};
+use std::io::{Read, Write, stdin, stdout};
 use std::process::ExitCode;
 
 use rocx_io::FormatRegistry;
-use rocx_os_sandbox::{OsSandboxLimits, enter_worker_sandbox};
+use rocx_os_sandbox::{OsSandboxError, OsSandboxLimits, enter_worker_sandbox};
 use rocx_sandbox::{FrameKind, RetryTier, WorkerRequest, read_frame, write_postcard_frame};
 pub use rocx_sandbox::{handle_import_with_registry, handle_import_with_registry_resolver};
 
@@ -45,19 +45,24 @@ where
     limits
 }
 
-/// Enters OS sandbox confinement, decodes one framed request using `resolve_registry`, and writes the response.
-pub fn run_worker_with_registry_resolver<F>(resolve_registry: F) -> ExitCode
+fn run_worker_with_io<R, W, S, F>(
+    reader: &mut R,
+    writer: &mut W,
+    enter_sandbox: S,
+    resolve_registry: F,
+) -> ExitCode
 where
+    R: Read,
+    W: Write,
+    S: FnOnce() -> Result<(), OsSandboxError>,
     F: FnOnce(Option<&[u8]>, bool) -> Result<FormatRegistry, String>,
 {
-    let os_limits = parse_cli_limits_from(std::env::args());
-    if enter_worker_sandbox(&os_limits).is_err() {
+    if enter_sandbox().is_err() {
         return ExitCode::from(EXIT_CONFINEMENT_FAILED);
     }
 
-    let mut stdin_lock = stdin().lock();
     let Ok(mut req_bytes) = read_frame(
-        &mut stdin_lock,
+        reader,
         FrameKind::Request,
         MAX_WORKER_IPC_BYTES,
         RetryTier::Standard,
@@ -75,9 +80,8 @@ where
 
     let resp = handle_import_with_registry_resolver(req, resolve_registry);
 
-    let mut stdout_lock = stdout().lock();
     if write_postcard_frame(
-        &mut stdout_lock,
+        writer,
         FrameKind::Response,
         &resp,
         MAX_WORKER_IPC_BYTES,
@@ -90,6 +94,22 @@ where
     }
 
     ExitCode::SUCCESS
+}
+
+/// Enters OS sandbox confinement, decodes one framed request using `resolve_registry`, and writes the response.
+pub fn run_worker_with_registry_resolver<F>(resolve_registry: F) -> ExitCode
+where
+    F: FnOnce(Option<&[u8]>, bool) -> Result<FormatRegistry, String>,
+{
+    let os_limits = parse_cli_limits_from(std::env::args());
+    let mut stdin_lock = stdin().lock();
+    let mut stdout_lock = stdout().lock();
+    run_worker_with_io(
+        &mut stdin_lock,
+        &mut stdout_lock,
+        || enter_worker_sandbox(&os_limits),
+        resolve_registry,
+    )
 }
 
 /// Enters OS sandbox confinement, decodes one framed request using `registry`, and writes the response.

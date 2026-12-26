@@ -36,6 +36,7 @@ pub const DARKMODE_BASIC_LOGO_ASSET_PATH: &str = "rocx/darkmode-basic-logo.svg";
 pub const ICON_ASSET_PATH: &str = "rocx/icon.svg";
 
 const MAX_RASTER_EDGE_PX: u32 = 8192;
+const MAX_BRAND_CACHE_ENTRIES: usize = 32;
 const LOGO_VIEWBOX_WIDTH: u32 = 800;
 const LOGO_VIEWBOX_HEIGHT: u32 = 320;
 const ICO_SIZES_PX: [u32; 6] = [16, 32, 48, 64, 128, 256];
@@ -194,6 +195,25 @@ fn fit_aspect_size(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> Option<(i3
     Some((fit_w, fit_h))
 }
 
+fn insert_bounded_cache_entry<K: Ord, V: Clone>(
+    cache: &mut BTreeMap<K, V>,
+    key: K,
+    value: V,
+    max_entries: usize,
+) -> V {
+    if let Some(existing) = cache.get(&key) {
+        return existing.clone();
+    }
+    if max_entries == 0 {
+        return value;
+    }
+    if cache.len() >= max_entries {
+        cache.clear();
+    }
+    cache.insert(key, value.clone());
+    value
+}
+
 /// Rasterizes and caches the full-color `Rocx` wordmark logo for `is_dark` within target bounds.
 #[must_use]
 pub fn render_brand_logo(
@@ -236,8 +256,12 @@ pub fn render_brand_logo(
         .ok()?;
 
     if let Ok(mut guard) = cache.lock() {
-        let entry = guard.entry(key).or_insert_with(|| Arc::clone(&image));
-        return Some(Arc::clone(entry));
+        return Some(insert_bounded_cache_entry(
+            &mut guard,
+            key,
+            image,
+            MAX_BRAND_CACHE_ENTRIES,
+        ));
     }
     Some(image)
 }
@@ -268,8 +292,12 @@ pub fn render_brand_icon(size_px: u32, cx: &App) -> Option<Arc<RenderImage>> {
         .ok()?;
 
     if let Ok(mut guard) = cache.lock() {
-        let entry = guard.entry(clamped).or_insert_with(|| Arc::clone(&image));
-        return Some(Arc::clone(entry));
+        return Some(insert_bounded_cache_entry(
+            &mut guard,
+            clamped,
+            image,
+            MAX_BRAND_CACHE_ENTRIES,
+        ));
     }
     Some(image)
 }

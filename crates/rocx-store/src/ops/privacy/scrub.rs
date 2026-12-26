@@ -253,7 +253,8 @@ pub(crate) fn apply_scrub_privacy_metadata_with_summary(
         report.cleared_app_fields = scrub_app_properties_part(pkg, &mut touched_parts)?;
     }
     if opts.strip_custom_properties {
-        report.removed_custom_properties = scrub_custom_properties(pkg, &mut touched_parts)?;
+        report.removed_custom_properties =
+            scrub_custom_properties(pkg, opts.preserve_zotero_prefs, &mut touched_parts)?;
     }
     if opts.strip_comments {
         report.removed_comments = scrub_comments(pkg, &mut touched_parts)?;

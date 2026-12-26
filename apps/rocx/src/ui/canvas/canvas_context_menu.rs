@@ -518,6 +518,54 @@ pub(super) fn build_canvas_context_menu(
             },
         ));
     }
+    let zotero_hit = {
+        let ordered = ws.state.session.ordered_selection();
+        let pkg = ws.state.session.package();
+        match ws.state.session.selection().story() {
+            rocx_store::StoryScope::Body => rocx_store::find_zotero_citation_at_cursor(
+                pkg.main_part(),
+                ws.state.session.store().body().index(),
+                ordered.start.paragraph_id,
+                usize::try_from(ordered.start.utf16_offset).unwrap_or(0),
+            )
+            .is_some(),
+            _ => false,
+        }
+    };
+    if zotero_hit {
+        let ws_edit = ws_weak.clone();
+        let ws_ref = ws_weak.clone();
+        let ws_un = ws_weak.clone();
+        menu = menu
+            .separator()
+            .item(
+                PopupMenuItem::new(cat.translate("contextMenu.editZoteroCitation")).on_click(
+                    move |_, window, app| {
+                        let _ = ws_edit.update(app, |view, cx| {
+                            view.activate_chrome_slot("zotero.addEditCitation", None, window, cx);
+                        });
+                    },
+                ),
+            )
+            .item(
+                PopupMenuItem::new(cat.translate("contextMenu.refreshZoteroCitations")).on_click(
+                    move |_, window, app| {
+                        let _ = ws_ref.update(app, |view, cx| {
+                            view.activate_chrome_slot("zotero.refresh", None, window, cx);
+                        });
+                    },
+                ),
+            )
+            .item(
+                PopupMenuItem::new(cat.translate("contextMenu.unlinkZoteroCitations")).on_click(
+                    move |_, window, app| {
+                        let _ = ws_un.update(app, |view, cx| {
+                            view.activate_chrome_slot("zotero.unlinkCitations", None, window, cx);
+                        });
+                    },
+                ),
+            );
+    }
     let show_review_group = vis.is_enabled(FeatureGroup::Reviewing);
     let menu = if show_review_group || snap.active_comment_id.is_some() {
         add_review_menu_items(

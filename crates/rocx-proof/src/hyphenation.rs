@@ -7,8 +7,8 @@ use crate::hunspell::should_skip_token;
 use crate::language::LanguageTag;
 use crate::limits::{MAX_HYPHEN_PATTERNS_BYTES, MAX_HYPHEN_WORD_CHARS, MAX_INSTALLED_DICTIONARIES};
 use crate::packs::{
-    is_valid_canonical_bcp47, parse_strict_bcp47_tag, read_bounded_utf8_file_labeled,
-    read_sorted_dir_entries, validate_dictionary_dir,
+    is_valid_canonical_bcp47, merged_language_keys, parse_strict_bcp47_tag,
+    read_bounded_utf8_file_labeled, read_sorted_dir_entries, validate_dictionary_dir,
 };
 
 /// Canonical BCP-47 language tags for all 8 bundled offline Liang hyphenation packs.
@@ -904,14 +904,7 @@ impl HyphenatorRegistry {
     }
 
     fn all_language_keys(&self) -> BTreeSet<String> {
-        let mut keys = BTreeSet::new();
-        for key in self.bundled.keys() {
-            keys.insert(key.clone());
-        }
-        for key in self.user.keys() {
-            keys.insert(key.clone());
-        }
-        keys
+        merged_language_keys(&self.bundled, &self.user)
     }
 }
 

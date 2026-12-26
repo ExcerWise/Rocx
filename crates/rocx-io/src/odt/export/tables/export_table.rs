@@ -1,5 +1,16 @@
 use super::*;
 
+const MAX_ODT_EXPORT_COLS: usize = 1_024;
+
+fn check_odt_export_cols(cols: usize) -> Result<usize, IoError> {
+    if cols > MAX_ODT_EXPORT_COLS {
+        return Err(IoError::LimitExceeded(format!(
+            "ODT export table column count {cols} exceeds maximum {MAX_ODT_EXPORT_COLS}"
+        )));
+    }
+    Ok(cols)
+}
+
 /// Exports `<w:tbl>` into `out` as `<table:table>`.
 pub(in super::super) fn export_table(
     tbl: &OoxmlElement,
@@ -42,17 +53,19 @@ pub(in super::super) fn export_table(
     let tbl_scope = ctx.mce_scope.push_element(tbl).into_owned();
     let rows_raw = collect_logical_table_children(tbl, &tbl_scope, &mce, "tr");
     let mut grid_cols = parse_grid_cols(tbl);
-    let mut planned = plan_rows(&rows_raw, grid_cols.len(), &mce);
+    check_odt_export_cols(grid_cols.len())?;
+    let mut planned = plan_rows(&rows_raw, grid_cols.len(), &mce)?;
     let max_cols = planned
         .iter()
         .map(|r| {
             r.cells
                 .last()
-                .map_or(r.grid_before, |c| c.col_start + c.grid_span)
-                + r.grid_after
+                .map_or(r.grid_before, |c| c.col_start.saturating_add(c.grid_span))
+                .saturating_add(r.grid_after)
         })
         .max()
         .unwrap_or(0);
+    check_odt_export_cols(max_cols)?;
     while grid_cols.len() < max_cols {
         grid_cols.push(1440);
     }
@@ -282,7 +295,8 @@ pub(super) fn plan_rows<'a>(
     rows: &[(&'a OoxmlElement, MceScope)],
     grid_len: usize,
     mce: &MceContext,
-) -> Vec<PlannedRow<'a>> {
+) -> Result<Vec<PlannedRow<'a>>, IoError> {
+    check_odt_export_cols(grid_len)?;
     let mut planned: Vec<PlannedRow<'a>> = Vec::with_capacity(rows.len());
     let mut active_vmerge: Vec<Option<(usize, usize)>> = vec![None; grid_len.max(1)];
 
@@ -291,14 +305,18 @@ pub(super) fn plan_rows<'a>(
         let is_header = tr_pr
             .and_then(|p| find_wml_child(p, "tblHeader"))
             .is_some_and(wml_on_off);
-        let grid_before = tr_pr
-            .and_then(|p| find_wml_child(p, "gridBefore"))
-            .and_then(|e| parse_wml_u32(e, "val"))
-            .unwrap_or(0) as usize;
-        let grid_after = tr_pr
-            .and_then(|p| find_wml_child(p, "gridAfter"))
-            .and_then(|e| parse_wml_u32(e, "val"))
-            .unwrap_or(0) as usize;
+        let grid_before = check_odt_export_cols(
+            tr_pr
+                .and_then(|p| find_wml_child(p, "gridBefore"))
+                .and_then(|e| parse_wml_u32(e, "val"))
+                .unwrap_or(0) as usize,
+        )?;
+        let grid_after = check_odt_export_cols(
+            tr_pr
+                .and_then(|p| find_wml_child(p, "gridAfter"))
+                .and_then(|e| parse_wml_u32(e, "val"))
+                .unwrap_or(0) as usize,
+        )?;
 
         let mut cells: Vec<PlannedCell<'a>> = Vec::new();
         let mut seen_row_origins: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -312,9 +330,10 @@ pub(super) fn plan_rows<'a>(
                 .unwrap_or(1)
                 .clamp(1, 63) as usize;
             let vmerge = parse_vmerge(tc_pr);
+            let col_end = check_odt_export_cols(col.saturating_add(grid_span))?;
 
-            if active_vmerge.len() < col + grid_span {
-                active_vmerge.resize(col + grid_span, None);
+            if active_vmerge.len() < col_end {
+                active_vmerge.resize(col_end, None);
             }
 
             let cell_idx = cells.len();
@@ -333,12 +352,12 @@ pub(super) fn plan_rows<'a>(
                     }
                 }
                 VMergeKind::Restart => {
-                    for slot in &mut active_vmerge[col..col + grid_span] {
+                    for slot in &mut active_vmerge[col..col_end] {
                         *slot = Some((r_idx, cell_idx));
                     }
                 }
                 VMergeKind::None => {
-                    for slot in &mut active_vmerge[col..col + grid_span] {
+                    for slot in &mut active_vmerge[col..col_end] {
                         *slot = None;
                     }
                 }
@@ -352,8 +371,9 @@ pub(super) fn plan_rows<'a>(
                 row_span: 1,
                 is_covered_vmerge: is_covered,
             });
-            col += grid_span;
+            col = col_end;
         }
+        check_odt_export_cols(col.saturating_add(grid_after))?;
 
         for slot in active_vmerge.iter_mut().take(grid_before) {
             *slot = None;
@@ -373,7 +393,7 @@ pub(super) fn plan_rows<'a>(
         });
     }
 
-    planned
+    Ok(planned)
 }
 
 pub(super) fn parse_vmerge(tc_pr: Option<&OoxmlElement>) -> VMergeKind {

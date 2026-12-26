@@ -760,10 +760,4 @@ pub(super) const fn is_pdf_delim_or_ws(b: u8) -> bool {
     )
 }
 
-pub(super) fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
-
-pub(super) fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).rposition(|w| w == needle)
-}
+pub(super) use crate::shared::{find_subslice, rfind_subslice};

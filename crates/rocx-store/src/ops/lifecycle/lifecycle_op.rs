@@ -701,6 +701,9 @@ pub(crate) fn apply_lifecycle_op(
         }
         LifecycleOp::SetCoreProperties(props) => apply_set_core_properties(pkg, props),
         LifecycleOp::SetCustomProperties(props) => apply_set_custom_properties(pkg, props),
+        LifecycleOp::SetZoteroDocumentPrefs(prefs) => {
+            crate::zotero_prefs::apply_set_zotero_document_prefs(pkg, prefs.as_ref())
+        }
         LifecycleOp::SetParagraphComposer(mode) => apply_set_paragraph_composer(pkg, *mode),
         LifecycleOp::SetDefaultTabStop { twips } => apply_set_default_tab_stop(pkg, *twips),
         LifecycleOp::SetHyphenationSettings(settings) => {

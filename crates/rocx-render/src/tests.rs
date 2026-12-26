@@ -199,3 +199,210 @@ fn build_var_sfnt_for_render_test() -> Vec<u8> {
 mod layer_blend_mode;
 mod rasterizes_display_list;
 mod synthetic_image_exceeding;
+
+#[test]
+fn nan_miter_limit_stroke_and_transformed_squiggle_and_off_tile_image_behave_correctly() {
+    use rocx_paint_ir::{
+        BrushStrokePath, BrushStrokeStyle, PaintBrush, StrokeCap, StrokeDash, StrokeJoin,
+    };
+
+    // 1. StrokePathBrush with NaN miter_limit must fall back to default 4.0 and NOT be culled.
+    let mut path = kurbo::BezPath::new();
+    path.move_to((5.0, 20.0));
+    path.line_to((35.0, 20.0));
+    let page_stroke = PageDisplayList {
+        page_index: 0,
+        width_pt: 40.0,
+        height_pt: 40.0,
+        commands: vec![DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+            path,
+            style: BrushStrokeStyle {
+                brush: PaintBrush::Solid(Rgba8::rgb(220, 0, 0)),
+                width_pt: 4.0,
+                cap: StrokeCap::Butt,
+                join: StrokeJoin::Miter,
+                miter_limit: f32::NAN,
+                dash: StrokeDash::Solid,
+                custom_dash: None,
+            },
+        }))],
+        paper_tray_id: None,
+    };
+    let req = TileRequest {
+        scale_factor: 1.0,
+        origin_px: (0, 0),
+        width_px: 40,
+        height_px: 40,
+    };
+    let tile = rasterize_page_tile(&page_stroke, &req, &NoopGlyphProvider).expect("stroke renders");
+    let has_red = tile
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[0] > 180 && px[1] < 40 && px[2] < 40);
+    assert!(has_red, "NaN miter_limit stroke must not be culled");
+
+    // 2. SpellSquiggle positioned outside tile in local coords, translated into tile via PushTransform.
+    let page_squiggle = PageDisplayList {
+        page_index: 0,
+        width_pt: 40.0,
+        height_pt: 40.0,
+        commands: vec![
+            DisplayCommand::PushTransform(kurbo::Affine::translate((-200.0, -200.0))),
+            DisplayCommand::SpellSquiggle {
+                start_x: 205.0,
+                end_x: 235.0,
+                baseline_y: 220.0,
+                color: Rgba8::rgb(200, 0, 0),
+            },
+            DisplayCommand::PopTransform,
+        ],
+        paper_tray_id: None,
+    };
+    let sq_tile =
+        rasterize_page_tile(&page_squiggle, &req, &NoopGlyphProvider).expect("squiggle renders");
+    let sq_red = sq_tile
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[0] > 120 && px[1] < 180 && px[2] < 180);
+    assert!(
+        sq_red,
+        "transformed SpellSquiggle must not be falsely culled"
+    );
+
+    // 3. Off-tile invalid image still returns validation error; off-tile valid image renders cleanly white.
+    let valid_img = Arc::new(RasterImageData {
+        id: 42,
+        width_px: 2,
+        height_px: 2,
+        rgba8: Arc::from([0, 0, 255, 255].repeat(4)),
+    });
+    let off_tile_page = PageDisplayList {
+        page_index: 0,
+        width_pt: 400.0,
+        height_pt: 400.0,
+        commands: vec![DisplayCommand::DrawImage {
+            rect: kurbo::Rect::new(200.0, 200.0, 250.0, 250.0),
+            image: valid_img,
+            opacity: 1.0,
+        }],
+        paper_tray_id: None,
+    };
+    let off_tile = rasterize_page_tile(&off_tile_page, &req, &NoopGlyphProvider).expect("off-tile");
+    assert!(
+        off_tile
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [255, 255, 255, 255])
+    );
+
+    let bad_img = Arc::new(RasterImageData {
+        id: 43,
+        width_px: 2,
+        height_px: 2,
+        rgba8: Arc::from(vec![0u8; 3]),
+    });
+    let off_tile_bad = PageDisplayList {
+        page_index: 0,
+        width_pt: 400.0,
+        height_pt: 400.0,
+        commands: vec![DisplayCommand::DrawImage {
+            rect: kurbo::Rect::new(200.0, 200.0, 250.0, 250.0),
+            image: bad_img,
+            opacity: 1.0,
+        }],
+        paper_tray_id: None,
+    };
+    assert!(matches!(
+        rasterize_page_tile(&off_tile_bad, &req, &NoopGlyphProvider),
+        Err(RenderError::InvalidDimensions(_))
+    ));
+
+    // 4. Transformed DrawImage positioned outside tile in local coords, translated into tile via PushTransform.
+    let blue_img = Arc::new(RasterImageData {
+        id: 44,
+        width_px: 2,
+        height_px: 2,
+        rgba8: Arc::from([0, 0, 255, 255].repeat(4)),
+    });
+    let xform_img_page = PageDisplayList {
+        page_index: 0,
+        width_pt: 400.0,
+        height_pt: 400.0,
+        commands: vec![
+            DisplayCommand::PushTransform(kurbo::Affine::translate((-200.0, -200.0))),
+            DisplayCommand::DrawImage {
+                rect: kurbo::Rect::new(205.0, 205.0, 235.0, 235.0),
+                image: blue_img,
+                opacity: 1.0,
+            },
+            DisplayCommand::PopTransform,
+        ],
+        paper_tray_id: None,
+    };
+    let xform_tile =
+        rasterize_page_tile(&xform_img_page, &req, &NoopGlyphProvider).expect("xform img");
+    let has_blue = xform_tile
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[2] > 200 && px[0] < 40 && px[1] < 40);
+    assert!(has_blue, "transformed DrawImage must not be falsely culled");
+
+    // 5. Double-stroked glyph run renders visible pixels using hoisted stroke setup.
+    struct BoxGlyphProvider;
+    impl GlyphOutlineProvider for BoxGlyphProvider {
+        fn glyph_outline(&self, _: u64, _: u32, _: f32) -> Option<kurbo::BezPath> {
+            let mut p = kurbo::BezPath::new();
+            p.move_to((0.0, 0.0));
+            p.line_to((18.0, 0.0));
+            p.line_to((18.0, 18.0));
+            p.line_to((0.0, 18.0));
+            p.close_path();
+            Some(p)
+        }
+    }
+    let dbl_glyph_page = PageDisplayList {
+        page_index: 0,
+        width_pt: 40.0,
+        height_pt: 40.0,
+        commands: vec![DisplayCommand::StrokeGlyphRun(Box::new(
+            rocx_paint_ir::StrokedGlyphRun {
+                font_key: 1,
+                size_pt: 18.0,
+                synthesis_flags: 0,
+                variations: Vec::new(),
+                glyphs: vec![PositionedGlyph {
+                    glyph_id: 1,
+                    x: 10.0,
+                    y: 10.0,
+                }],
+                stroke: BrushStrokeStyle {
+                    brush: PaintBrush::Solid(Rgba8::rgb(0, 180, 0)),
+                    width_pt: 3.0,
+                    cap: StrokeCap::Butt,
+                    join: StrokeJoin::Miter,
+                    miter_limit: 4.0,
+                    dash: StrokeDash::Double,
+                    custom_dash: None,
+                },
+            },
+        ))],
+        paper_tray_id: None,
+    };
+    let dbl_tile =
+        rasterize_page_tile(&dbl_glyph_page, &req, &BoxGlyphProvider).expect("double glyph");
+    let has_green = dbl_tile
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[1] > 140 && px[0] < 60 && px[2] < 60);
+    assert!(has_green, "double-stroked glyph run must render visibly");
+}

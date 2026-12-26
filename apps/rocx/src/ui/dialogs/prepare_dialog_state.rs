@@ -154,6 +154,50 @@ pub(super) fn prepare_dialog_state_and_inputs(
                 window,
                 cx,
             );
+            let zcfg = ws.state.session.zotero_config().clone();
+            let zdata = zcfg.zotero_data_dir.clone().unwrap_or_default();
+            sync_input_pair(
+                ws,
+                "settings.zotero.localEndpoint",
+                &zcfg.local_endpoint,
+                rocx_contracts::ZOTERO_DEFAULT_LOCAL_ENDPOINT,
+                window,
+                cx,
+            );
+            sync_input_pair(ws, "settings.zotero.dataDir", &zdata, "", window, cx);
+            sync_input_pair(
+                ws,
+                "settings.zotero.webUserId",
+                &zcfg.web_user_id,
+                "",
+                window,
+                cx,
+            );
+            sync_input_pair(ws, "settings.zotero.webApiKey", "", "", window, cx);
+            sync_input_pair(
+                ws,
+                "settings.zotero.timeoutMs",
+                &zcfg.timeout_ms.to_string(),
+                "5000",
+                window,
+                cx,
+            );
+            sync_input_pair(
+                ws,
+                "settings.zotero.defaultStyle",
+                &zcfg.default_style_id,
+                rocx_contracts::ZOTERO_DEFAULT_STYLE_ID,
+                window,
+                cx,
+            );
+            sync_input_pair(
+                ws,
+                "settings.zotero.defaultLocale",
+                &zcfg.default_locale,
+                rocx_contracts::ZOTERO_DEFAULT_LOCALE,
+                window,
+                cx,
+            );
             ws.dialog_host.settings = st;
             None
         }
@@ -444,6 +488,65 @@ pub(super) fn prepare_dialog_state_and_inputs(
             );
             Some("mail_merge.output_path")
         }
+        ActiveDialog::ZoteroCitation => {
+            let cat = catalog(ws.state.session.locale());
+            crate::zotero_bridge::sync_zotero_document_state(ws);
+            let search_ph = cat.translate("dialogs.zotero.searchPlaceholder");
+            let q = ws.dialog_host.zotero.search_query.clone();
+            sync_input_pair(ws, "zotero.citation.search", &q, &search_ph, window, cx);
+            sync_input_pair(ws, "zotero.chip.prefix", "", "", window, cx);
+            sync_input_pair(ws, "zotero.chip.locator", "", "", window, cx);
+            sync_input_pair(ws, "zotero.chip.suffix", "", "", window, cx);
+            super::zotero_dialogs::sync_zotero_chip_inputs(ws, window, cx);
+            let cfg = ws.state.session.zotero_config().clone();
+            let pdir = ws
+                .state
+                .session
+                .zotero_profile_dir()
+                .map(std::path::Path::to_path_buf);
+            ws.dialog_host
+                .zotero
+                .recompute_preview(&cfg, pdir.as_deref());
+            crate::zotero_bridge::trigger_zotero_connection_probe(ws, None, cx);
+            crate::zotero_bridge::trigger_zotero_search(ws, q, None, None, cx);
+            Some("zotero.citation.search")
+        }
+        ActiveDialog::ZoteroPrefs => {
+            crate::zotero_bridge::sync_zotero_document_state(ws);
+            let cfg = ws.state.session.zotero_config().clone();
+            let pdir = ws.state.session.zotero_profile_dir();
+            let registry = rocx_zotero::CslStyleRegistry::from_config(&cfg, pdir);
+            ws.dialog_host.zotero.styles = registry.list_available_styles();
+            let (style_id, locale, note_type, auto_abbr) =
+                ws.dialog_host.zotero.document_prefs.as_ref().map_or_else(
+                    || {
+                        (
+                            cfg.default_style_id.clone(),
+                            cfg.default_locale.clone(),
+                            rocx_contracts::ZoteroNoteType::Footnotes,
+                            true,
+                        )
+                    },
+                    |p| {
+                        (
+                            p.style_id.clone(),
+                            p.locale.clone(),
+                            p.note_type,
+                            p.automatic_journal_abbreviations,
+                        )
+                    },
+                );
+            ws.dialog_host.zotero.prefs_style_id = style_id;
+            ws.dialog_host.zotero.prefs_locale = locale.clone();
+            ws.dialog_host.zotero.prefs_note_type = note_type;
+            ws.dialog_host.zotero.prefs_auto_abbr = auto_abbr;
+            ws.dialog_host.zotero.style_filter.clear();
+            ws.dialog_host.zotero.error_message = None;
+            sync_input_pair(ws, "zotero.prefs.styleFilter", "", "", window, cx);
+            sync_input_pair(ws, "zotero.prefs.locale", &locale, "en-US", window, cx);
+            Some("zotero.prefs.styleFilter")
+        }
+        ActiveDialog::ZoteroUnlinkConfirm => None,
         ActiveDialog::About => {
             ws.dialog_host.about = proofing_templates::AboutDialogState {
                 edition_lines: ws.state.edition_hooks.about_info_lines(&ws.state.profile),

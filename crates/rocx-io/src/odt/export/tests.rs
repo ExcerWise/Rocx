@@ -283,3 +283,39 @@ fn assert_reimported_m20_features(pkg: &rocx_store::OoxmlPackage) {
 
 mod bookmarks_omml_loss;
 mod xml_sanitize_escape;
+
+#[test]
+fn odt_export_rejects_excessive_grid_before_and_grid_after_without_oom() {
+    for attr_xml in [
+        r#"<w:gridBefore w:val="1000000000"/>"#,
+        r#"<w:gridAfter w:val="1000000000"/>"#,
+    ] {
+        let doc_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:tbl>
+      <w:tr>
+        <w:trPr>{attr_xml}</w:trPr>
+        <w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>"#
+        );
+        let pkg = build_test_package(&[("word/document.xml", &doc_xml)], "", &[]);
+        let err = export_document_to_odt(
+            &ExportContext {
+                package: &pkg,
+                layout: None,
+                fonts: None,
+            },
+            &ExportOptions::default(),
+        )
+        .expect_err("extreme gridBefore/gridAfter must be rejected");
+        assert!(
+            matches!(err, IoError::LimitExceeded(_)),
+            "expected LimitExceeded for {attr_xml}, got {err:?}"
+        );
+    }
+}

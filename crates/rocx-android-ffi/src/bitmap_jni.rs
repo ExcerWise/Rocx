@@ -2,6 +2,21 @@
 
 use rocx_render::RgbaTile;
 
+/// Validates that `stride * height` neither overflows `usize` nor exceeds `isize::MAX`
+/// (a precondition of `std::slice::from_raw_parts_mut`).
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn checked_bitmap_byte_len(stride: usize, height: usize) -> Result<usize, String> {
+    let dst_len = stride
+        .checked_mul(height)
+        .ok_or_else(|| "destination bitmap byte length overflow".to_owned())?;
+    if dst_len > isize::MAX as usize {
+        return Err(format!(
+            "destination bitmap byte length {dst_len} exceeds isize::MAX"
+        ));
+    }
+    Ok(dst_len)
+}
+
 /// Copies `tile` row-major straight RGBA8 pixels into `dst` honoring `dst_stride` and bounds.
 pub fn copy_rgba_tile_into_slice(
     tile: &RgbaTile,
@@ -81,7 +96,7 @@ mod android_jni {
     use jni::sys::{JNI_FALSE, JNI_TRUE, JNIEnv, jboolean, jint, jobject};
     use rocx_render::RgbaTile;
 
-    use super::copy_rgba_tile_into_slice;
+    use super::{checked_bitmap_byte_len, copy_rgba_tile_into_slice};
 
     const ANDROID_BITMAP_RESULT_SUCCESS: i32 = 0;
     const ANDROID_BITMAP_FORMAT_RGBA_8888: i32 = 1;
@@ -155,15 +170,15 @@ mod android_jni {
         }
 
         let stride = info.stride as usize;
-        let dst_len = stride
-            .checked_mul(info.height as usize)
-            .ok_or_else(|| "destination bitmap byte length overflow".to_owned())?;
+        let dst_len = checked_bitmap_byte_len(stride, info.height as usize)?;
 
         let mut addr: *mut c_void = std::ptr::null_mut();
         // SAFETY: `addr` receives the locked pixel buffer pointer owned by AndroidBitmap until unlockPixels.
         let lock_rc = unsafe { AndroidBitmap_lockPixels(env, bitmap_raw, &raw mut addr) };
         if lock_rc != ANDROID_BITMAP_RESULT_SUCCESS || addr.is_null() {
-            return Err(format!("AndroidBitmap_lockPixels failed with code {lock_rc}"));
+            return Err(format!(
+                "AndroidBitmap_lockPixels failed with code {lock_rc}"
+            ));
         }
         let _guard = LockedBitmapGuard {
             env,
@@ -171,8 +186,8 @@ mod android_jni {
             locked: true,
         };
 
-        // SAFETY: `AndroidBitmap_lockPixels` succeeded, `addr` is non-null, and Android guarantees
-        // `info.stride * info.height` writable bytes while pixels are locked.
+        // SAFETY: `AndroidBitmap_lockPixels` succeeded, `addr` is non-null, `dst_len <= isize::MAX`,
+        // and Android guarantees `info.stride * info.height` writable bytes while pixels are locked.
         let dst = unsafe { std::slice::from_raw_parts_mut(addr.cast::<u8>(), dst_len) };
         copy_rgba_tile_into_slice(tile, dst, stride, info.width, info.height)
     }
@@ -180,9 +195,7 @@ mod android_jni {
     /// Blits straight RGBA8 tile bytes directly into a locked `android.graphics.Bitmap` (`ARGB_8888`).
     #[allow(unsafe_code)]
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_rocx_canvas_NativeTileBlitter_nativeBlitRgbaToBitmap<
-        'local,
-    >(
+    pub extern "system" fn Java_dev_rocx_canvas_NativeTileBlitter_nativeBlitRgbaToBitmap<'local>(
         mut unowned_env: EnvUnowned<'local>,
         _class: JClass<'local>,
         bitmap: JObject<'local>,

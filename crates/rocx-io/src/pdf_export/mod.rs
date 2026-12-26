@@ -21,7 +21,9 @@ use rocx_contracts::{
     FidelityDiagnosticKind, FidelityDiagnostics, ImportWarning, ImportWarningKind, MarkupFilter,
     MarkupViewMode, PageSize,
 };
-use rocx_fonts::{BorrowedTextMeasurer, DiscoveryMode, FontKey, FontRegistry, ShapedTextMeasurer};
+use rocx_fonts::{
+    CachedBorrowedTextMeasurer, DiscoveryMode, FontKey, FontRegistry, ShapedTextMeasurer,
+};
 use rocx_layout::{DocumentLayout, LayoutOptions, MediaProbeMap, layout_document_full};
 use rocx_paint_ir::painter::PaintOptions;
 use rocx_paint_ir::{
@@ -317,7 +319,12 @@ pub fn export_document_to_pdf_with_diagnostics(
         opts.cancel.check()?;
         let mut attempt_diagnostics = FidelityDiagnostics::new();
         let render_res = catch_unwind(AssertUnwindSafe(|| {
-            render_semantic_attempt(&input, &mut font_cache, &outlined_fonts, &mut attempt_diagnostics)
+            render_semantic_attempt(
+                &input,
+                &mut font_cache,
+                &outlined_fonts,
+                &mut attempt_diagnostics,
+            )
         }));
 
         let inner = match render_res {
@@ -332,15 +339,15 @@ pub fn export_document_to_pdf_with_diagnostics(
 
         match inner {
             Ok(bytes) => {
-                let is_compliance =
-                    opts.pdf.compliance_profile != PdfComplianceProfile::Standard;
+                let is_compliance = opts.pdf.compliance_profile != PdfComplianceProfile::Standard;
                 let final_bytes = if is_compliance {
                     if opts.pdf.interactive_forms && forms::has_form_widgets(layout) {
                         warnings.push(ImportWarning {
                             kind: ImportWarningKind::Loss,
                             part: None,
-                            message: "interactive PDF form widgets were flattened for compliance export"
-                                .to_owned(),
+                            message:
+                                "interactive PDF form widgets were flattened for compliance export"
+                                    .to_owned(),
                         });
                     }
                     bytes
@@ -402,9 +409,7 @@ fn format_validation_errors(errors: &[(ValidationError, krilla::configure::Valid
             ValidationError::MissingHeadingTitle => "heading missing title".to_owned(),
             ValidationError::MissingTagging => "document tagging is required".to_owned(),
             ValidationError::MissingDocumentDate => "missing document date".to_owned(),
-            ValidationError::RestrictedLicense(_) => {
-                "font license restricts embedding".to_owned()
-            }
+            ValidationError::RestrictedLicense(_) => "font license restricts embedding".to_owned(),
             other => format!("{other:?}"),
         };
         if !parts.contains(&label) {
@@ -469,7 +474,7 @@ fn compute_export_layout(
         let measurer = ShapedTextMeasurer::new(Arc::clone(arc));
         layout_document_full(pkg, &measurer, None, &layout_opts)
     } else {
-        let measurer = BorrowedTextMeasurer::new(fonts);
+        let measurer = CachedBorrowedTextMeasurer::new(fonts);
         layout_document_full(pkg, &measurer, None, &layout_opts)
     }
     .map_err(|err| IoError::PdfExport(err.to_string()))

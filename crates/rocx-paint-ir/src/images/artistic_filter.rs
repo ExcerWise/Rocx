@@ -119,10 +119,15 @@ pub(super) fn decode_jxl_image(bytes: &[u8]) -> Result<RasterImageData, PaintErr
     let mut raw = vec![0u8; expected_len];
     let bytes_per_row = (width_px as usize) * 4;
     let mut output = jxl::api::JxlOutputBuffer::new(&mut raw, height_px as usize, bytes_per_row);
-    loop {
+    const MAX_JXL_DECODE_EVENTS: usize = 64;
+    let mut decoded_frame = false;
+    for _ in 0..MAX_JXL_DECODE_EVENTS {
         match decoder.process(&mut input, Some(std::slice::from_mut(&mut output)), None) {
             Ok(jxl::api::Event::FrameHeader | jxl::api::Event::BasicInfo) => continue,
-            Ok(jxl::api::Event::FrameComplete { .. }) => break,
+            Ok(jxl::api::Event::FrameComplete { .. }) => {
+                decoded_frame = true;
+                break;
+            }
             Ok(jxl::api::Event::NeedMoreInput { .. }) => {
                 return Err(PaintError::InvalidRasterImage(
                     "truncated JPEG XL image".to_owned(),
@@ -135,6 +140,11 @@ pub(super) fn decode_jxl_image(bytes: &[u8]) -> Result<RasterImageData, PaintErr
             }
             Err(err) => return Err(PaintError::InvalidRasterImage(err.to_string())),
         }
+    }
+    if !decoded_frame {
+        return Err(PaintError::InvalidRasterImage(
+            "JPEG XL decoder exceeded event limit".to_owned(),
+        ));
     }
 
     let id = compute_raster_id(width_px, height_px, &raw);

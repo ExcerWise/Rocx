@@ -542,16 +542,7 @@ pub(super) fn allocate_unique_hf_part_id(
 }
 
 pub(super) fn rel_target_from_owner(owner: &PartId, target: &PartId) -> String {
-    match owner.as_str().rsplit_once('/') {
-        Some((dir, _)) => {
-            let prefix = format!("{dir}/");
-            target
-                .as_str()
-                .strip_prefix(&prefix)
-                .map_or_else(|| format!("/{}", target.as_str()), str::to_owned)
-        }
-        None => target.as_str().to_owned(),
-    }
+    crate::package_edit::relative_target_from(owner, target)
 }
 
 pub(super) fn is_diagram_or_chart_rel_type(rel_type: &str) -> bool {

@@ -214,3 +214,35 @@ fn stops_immediately_on_fatal_error_and_exhausts_transient_retries() {
     assert_eq!(zero_res, Err("still busy".to_owned()));
     assert_eq!(zero_max_attempts, 1);
 }
+
+#[test]
+fn parse_dist_args_and_missing_binaries_handle_edge_cases() {
+    assert!(parse_dist_args(["--help"].into_iter()).is_err());
+    assert!(parse_dist_args(["-h"].into_iter()).is_err());
+    assert!(parse_dist_args(["--target-os"].into_iter()).is_err());
+    assert!(parse_dist_args(["--bin-dir"].into_iter()).is_err());
+    assert!(parse_dist_args(["--out-dir"].into_iter()).is_err());
+    assert!(parse_dist_args(["--target-os", "freebsd"].into_iter()).is_err());
+    assert!(parse_dist_args(["--bogus"].into_iter()).is_err());
+
+    let mac = parse_dist_args(["--target-os", "darwin", "--bin-dir", "bins"].into_iter()).unwrap();
+    assert_eq!(mac.target_os, PlatformKind::Macos);
+    assert_eq!(mac.bin_dir.as_deref(), Some(Path::new("bins")));
+
+    let win = parse_dist_args(["--target-os", "WINDOWS"].into_iter()).unwrap();
+    assert_eq!(win.target_os, PlatformKind::Windows);
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let missing_dir = std::env::temp_dir().join("rocx-dist-missing-bins-xyz");
+    let err = run_dist_in_repo(
+        repo_root,
+        &DistOptions {
+            target_os: PlatformKind::Windows,
+            skip_build: true,
+            bin_dir: Some(missing_dir),
+            out_dir: Some(std::env::temp_dir().join("rocx-dist-missing-out-xyz")),
+        },
+    )
+    .expect_err("missing built binaries must fail");
+    assert!(err.contains("missing built binary"));
+}

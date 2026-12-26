@@ -97,7 +97,8 @@ fn verify_docprops_settings_and_table_core(cat: &rocx_i18n::Catalog, profile: &P
     props.keywords = "ok\u{0001}".to_owned();
     assert!(props.to_command(cat).is_err(), "must reject XML 1.0 ctrl");
 
-    assert_eq!(SettingsTab::ALL.len(), 7);
+    assert_eq!(SettingsTab::ALL.len(), 8);
+    assert!(SettingsTab::ALL.contains(&SettingsTab::References));
     assert!(SettingsTab::ALL.contains(&SettingsTab::Keyboard));
     assert!(SettingsTab::ALL.contains(&SettingsTab::FileAssociations));
     assert!(SettingsTab::ALL.contains(&SettingsTab::Features));

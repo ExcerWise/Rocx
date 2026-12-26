@@ -212,6 +212,9 @@ pub fn is_allowed_field_instruction(instr: &str) -> bool {
     let rest = split.next().unwrap_or("").trim();
     let keyword = raw_kw.to_ascii_uppercase();
 
+    if keyword == "ADDIN" {
+        return super::is_allowed_zotero_addin_instruction(trimmed);
+    }
     if DISALLOWED_FIELD_KEYWORDS.contains(&keyword.as_str()) {
         return false;
     }

@@ -923,8 +923,7 @@ pub(super) fn encode_png_buffer(
     color_type: ColorType,
 ) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    let encoder =
-        PngEncoder::new_with_quality(&mut out, CompressionType::Default, FilterType::Adaptive);
+    let encoder = PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub);
     encoder
         .write_image(pixels, width, height, color_type.into())
         .ok()?;

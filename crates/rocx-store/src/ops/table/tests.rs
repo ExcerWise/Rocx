@@ -86,3 +86,31 @@ fn collect_text(elem: &OoxmlElement, out: &mut String) {
 
 mod convert_text_table;
 mod delete_row_col;
+
+#[test]
+fn table_matrix_rejects_excessive_grid_span_column_bomb() {
+    let mut cells = String::new();
+    for _ in 0..4 {
+        cells.push_str(r#"<w:tc><w:tcPr><w:gridSpan w:val="1024"/></w:tcPr><w:p/></w:tc>"#);
+    }
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body><w:tbl><w:tr>{cells}</w:tr></w:tbl></w:body></w:document>"#
+    );
+    let pkg = fixture_pkg(&doc_xml);
+    let tbl = pkg
+        .main_part()
+        .root
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml("body"))
+        .and_then(|b| {
+            b.children
+                .iter()
+                .filter_map(OoxmlNode::as_element)
+                .find(|e| e.kind == NodeKind::Table)
+        })
+        .expect("table element");
+    let err = super::TableMatrix::from_table(tbl).expect_err("must reject excessive gridSpan sum");
+    assert!(matches!(err, StoreRejection::InvalidOperation(_)));
+}

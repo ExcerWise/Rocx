@@ -1,6 +1,18 @@
 use rocx_render::RgbaTile;
 
-use super::copy_rgba_tile_into_slice;
+use super::{checked_bitmap_byte_len, copy_rgba_tile_into_slice};
+
+#[test]
+fn checked_bitmap_byte_len_rejects_overflow_and_exceeding_isize_max() {
+    assert_eq!(checked_bitmap_byte_len(64, 32), Ok(2048));
+    assert_eq!(checked_bitmap_byte_len(0, 32), Ok(0));
+    assert_eq!(
+        checked_bitmap_byte_len(isize::MAX as usize, 1),
+        Ok(isize::MAX as usize)
+    );
+    assert!(checked_bitmap_byte_len((isize::MAX as usize) + 1, 1).is_err());
+    assert!(checked_bitmap_byte_len(usize::MAX, 2).is_err());
+}
 
 #[test]
 fn copies_rgba_rows_with_stride_padding() {

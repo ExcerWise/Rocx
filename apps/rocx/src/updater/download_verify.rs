@@ -73,6 +73,24 @@ pub(super) fn validate_request_url(url: &str, is_api: bool) -> Result<(), Update
     }
 }
 
+fn contains_encoded_path_escape(path_only: &str) -> bool {
+    let bytes = path_only.as_bytes();
+    bytes.windows(3).any(|w| {
+        w.eq_ignore_ascii_case(b"%2e")
+            || w.eq_ignore_ascii_case(b"%2f")
+            || w.eq_ignore_ascii_case(b"%5c")
+    })
+}
+
+fn path_starts_with_boundary(path: &str, prefix: &str) -> bool {
+    path.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        && matches!(
+            path.as_bytes().get(prefix.len()),
+            None | Some(b'/' | b'?' | b'#')
+        )
+}
+
 pub(super) fn parse_https_host_and_path(url: &str) -> Result<(String, &str), UpdateError> {
     if url.is_empty() || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(UpdateError::UntrustedUrl(
@@ -110,6 +128,15 @@ pub(super) fn parse_https_host_and_path(url: &str) -> Result<(String, &str), Upd
             "invalid host in `{url}`"
         )));
     }
+    let path_only = path.split(['?', '#']).next().unwrap_or("");
+    if path_only.contains('\\')
+        || path_only.split('/').any(|seg| seg == ".." || seg == ".")
+        || contains_encoded_path_escape(path_only)
+    {
+        return Err(UpdateError::UntrustedUrl(format!(
+            "path traversal disallowed in `{url}`"
+        )));
+    }
     Ok((host.to_ascii_lowercase(), path))
 }
 
@@ -121,10 +148,7 @@ pub fn validate_api_url(url: &str) -> Result<(), UpdateError> {
             "API host `{host}` is not allowlisted"
         )));
     }
-    if !path
-        .to_ascii_lowercase()
-        .starts_with("/repos/excerwise/rocx/releases")
-    {
+    if !path_starts_with_boundary(path, "/repos/excerwise/rocx/releases") {
         return Err(UpdateError::UntrustedUrl(format!(
             "API path `{path}` is outside ExcerWise/Rocx releases"
         )));
@@ -142,8 +166,8 @@ pub fn validate_download_url(url: &str) -> Result<(), UpdateError> {
     }
     if host == "github.com"
         && !path
-            .to_ascii_lowercase()
-            .starts_with("/excerwise/rocx/releases/")
+            .get(.."/excerwise/rocx/releases/".len())
+            .is_some_and(|head| head.eq_ignore_ascii_case("/excerwise/rocx/releases/"))
     {
         return Err(UpdateError::UntrustedUrl(format!(
             "github.com path `{path}` is outside ExcerWise/Rocx releases"
@@ -158,9 +182,7 @@ pub fn validate_release_page_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Ok((host, path)) = parse_https_host_and_path(trimmed)
         && host == "github.com"
-        && path
-            .to_ascii_lowercase()
-            .starts_with("/excerwise/rocx/releases")
+        && path_starts_with_boundary(path, "/excerwise/rocx/releases")
     {
         return trimmed.to_owned();
     }
@@ -197,18 +219,34 @@ pub fn sanitize_release_notes(raw: Option<&str>) -> String {
     let Some(raw) = raw else {
         return String::new();
     };
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let mut out = String::new();
-    for ch in normalized.chars() {
-        if out.chars().count() >= MAX_RELEASE_NOTES_CHARS {
+    let mut out = String::with_capacity(raw.len().min(MAX_RELEASE_NOTES_CHARS + 4));
+    let mut chars = raw.chars().peekable();
+    let mut char_count = 0usize;
+    while let Some(raw_ch) = chars.next() {
+        let ch = if raw_ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            '\n'
+        } else {
+            raw_ch
+        };
+        if !(ch == '\n' || ch == '\t' || !ch.is_control()) {
+            continue;
+        }
+        if char_count >= MAX_RELEASE_NOTES_CHARS {
             out.push('…');
             break;
         }
-        if ch == '\n' || ch == '\t' || !ch.is_control() {
-            out.push(ch);
-        }
+        out.push(ch);
+        char_count += 1;
     }
-    out.trim().to_owned()
+    let trimmed = out.trim();
+    if trimmed.len() == out.len() {
+        out
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// Selects the highest published release strictly newer than `current_version` for `(os, arch)`.

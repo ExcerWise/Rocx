@@ -218,7 +218,7 @@ fn select_target_devices_handles_auto_explicit_all_env_and_errors() {
     };
     let avds = vec!["Pixel_Tablet_API33".to_owned()];
 
-    let sole = select_target_devices(&[emu.clone()], &DeviceTarget::Auto, None, &avds)
+    let sole = select_target_devices(std::slice::from_ref(&emu), &DeviceTarget::Auto, None, &avds)
         .expect("single device auto-selected");
     assert_eq!(sole, vec![emu.clone()]);
 
@@ -250,7 +250,7 @@ fn select_target_devices_handles_auto_explicit_all_env_and_errors() {
     assert_eq!(all, vec![emu.clone(), tablet.clone()]);
 
     let unauth_err = select_target_devices(
-        &[unauth.clone()],
+        std::slice::from_ref(&unauth),
         &DeviceTarget::Serial("UNAUTH1".to_owned()),
         None,
         &avds,
@@ -410,4 +410,143 @@ fn format_device_table_renders_devices_and_avds() {
     );
     assert!(rendered.contains("emulator-5554 [virtual] (Pixel_Tablet)"));
     assert!(rendered.contains("Pixel_Tablet_API33"));
+
+    let empty = format_device_table(&[], &[]);
+    assert!(empty.contains("(none)"));
+}
+
+#[test]
+fn android_cli_args_properties_sdk_tools_and_selection_cover_edge_cases() {
+    use super::{parse_local_properties_sdk_dir, run_android_cli};
+
+    // Help, missing values, empty values, conflicts, unknown flags.
+    assert!(
+        run_android_cli(["--help"].into_iter())
+            .expect_err("--help returns help text")
+            .contains("usage:")
+    );
+    assert!(parse_android_args(["-h"].into_iter()).is_err());
+    assert!(parse_android_args(["--variant"].into_iter()).is_err());
+    assert!(parse_android_args(["--variant", "profile"].into_iter()).is_err());
+    assert!(parse_android_args(["--debug", "--release"].into_iter()).is_err());
+    assert!(parse_android_args(["--device"].into_iter()).is_err());
+    assert!(parse_android_args(["--device", "   "].into_iter()).is_err());
+    assert!(parse_android_args(["--avd"].into_iter()).is_err());
+    assert!(parse_android_args(["--avd", ""].into_iter()).is_err());
+    assert!(parse_android_args(["--all-devices", "--avd", "Pixel"].into_iter()).is_err());
+    assert!(parse_android_args(["--bogus-flag"].into_iter()).is_err());
+
+    let parsed = parse_android_args(
+        [
+            "--variant",
+            "RELEASE",
+            "--all-devices",
+            "--list-devices",
+            "--rebuild-rust",
+            "--reinstall",
+            "--no-local-release-signing",
+            "--build-only",
+            "--no-launch",
+        ]
+        .into_iter(),
+    )
+    .expect("parse all valid flags");
+    assert_eq!(parsed.variant, AndroidBuildVariant::Release);
+    assert_eq!(parsed.target, DeviceTarget::All);
+    assert!(parsed.list_devices && parsed.rebuild_rust && parsed.reinstall && parsed.build_only);
+    assert!(!parsed.local_release_signing && !parsed.launch);
+
+    // local.properties parsing with comments, escapes, trailing backslash, empty.
+    assert_eq!(
+        parse_local_properties_sdk_dir(
+            "# comment\n! alt\nnoequals\nsdk.dir=C\\:\\\\Android\\\\Sdk\n"
+        ),
+        Some(PathBuf::from(r"C:\Android\Sdk"))
+    );
+    assert_eq!(parse_local_properties_sdk_dir("sdk.dir=   \n"), None);
+    assert_eq!(
+        parse_local_properties_sdk_dir("sdk.dir=trailing\\"),
+        Some(PathBuf::from("trailing\\"))
+    );
+}
+
+#[test]
+fn android_sdk_tools_and_device_selection_cover_edge_cases() {
+    use super::{discover_sdk_root, resolve_sdk_tools};
+
+    // resolve_sdk_tools with existing/missing files and unix/windows naming.
+    let temp_sdk = make_temp_dir("sdk-tools-edge");
+    fs::create_dir_all(temp_sdk.join("platform-tools")).unwrap();
+    fs::create_dir_all(temp_sdk.join("emulator")).unwrap();
+    fs::write(temp_sdk.join("platform-tools").join("adb.exe"), b"exe").unwrap();
+    fs::write(temp_sdk.join("emulator").join("emulator.exe"), b"exe").unwrap();
+    let win_tools = resolve_sdk_tools(Some(&temp_sdk), true);
+    assert_eq!(
+        win_tools.adb,
+        temp_sdk.join("platform-tools").join("adb.exe")
+    );
+    assert!(win_tools.emulator.is_some());
+    let unix_fallback = resolve_sdk_tools(Some(&temp_sdk), false);
+    assert_eq!(unix_fallback.adb, PathBuf::from("adb"));
+    assert!(unix_fallback.emulator.is_none());
+    let no_sdk = resolve_sdk_tools(None, false);
+    assert_eq!(no_sdk.adb, PathBuf::from("adb"));
+
+    // discover_sdk_root via local.properties when temp dir exists.
+    let fake_proj = make_temp_dir("android-proj");
+    let escaped = temp_sdk
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace(':', "\\:");
+    fs::write(
+        fake_proj.join("local.properties"),
+        format!("sdk.dir={escaped}\n"),
+    )
+    .unwrap();
+    let _ = discover_sdk_root(&fake_proj);
+
+    // select_target_devices edge cases: multiple online, env_serial, missing serial with known devices, Avd, All empty.
+    let d1 = AdbDevice {
+        serial: "emulator-5554".to_owned(),
+        state: "device".to_owned(),
+        kind: DeviceKind::Virtual,
+        model: None,
+        device_name: None,
+        transport_id: None,
+    };
+    let d2 = AdbDevice {
+        serial: "R5CT999".to_owned(),
+        state: "device".to_owned(),
+        kind: DeviceKind::Physical,
+        model: Some("Tab".to_owned()),
+        device_name: None,
+        transport_id: None,
+    };
+    assert!(
+        select_target_devices(&[d1.clone(), d2.clone()], &DeviceTarget::Auto, None, &[]).is_err()
+    );
+    assert_eq!(
+        select_target_devices(
+            &[d1.clone(), d2.clone()],
+            &DeviceTarget::Auto,
+            Some("R5CT999"),
+            &[]
+        )
+        .unwrap(),
+        vec![d2.clone()]
+    );
+    assert!(
+        select_target_devices(
+            std::slice::from_ref(&d1),
+            &DeviceTarget::Serial("NOPE".to_owned()),
+            None,
+            &[]
+        )
+        .is_err()
+    );
+    assert!(select_target_devices(&[], &DeviceTarget::All, None, &[]).is_err());
+    assert!(select_target_devices(&[d1], &DeviceTarget::Avd("Pix".to_owned()), None, &[]).is_err());
+
+    let _ = fs::remove_dir_all(&temp_sdk);
+    let _ = fs::remove_dir_all(&fake_proj);
 }

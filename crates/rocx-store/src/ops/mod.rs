@@ -32,9 +32,13 @@ pub(crate) use drawing::{linked_txbx_affected_drawing_ids, require_editable_draw
 pub use fields::{
     CaptionPosition, CompiledIndexParagraph, EquationInput, IndexEntrySpec, LegacyFormFieldKind,
     LegacyFormFieldSpec, MAX_LEGACY_DROPDOWN_ENTRIES, MAX_LEGACY_TEXT_MAX_LENGTH, PageFieldKind,
-    TocEntry, extract_citation_tag, field_switch_takes_value, first_field_positional_arg,
-    is_bibliography_sdt_updatable, is_field_updatable, is_index_sdt_updatable,
-    is_table_formula_updatable, is_toc_sdt_updatable, read_doc_variables, set_doc_variable,
+    ScannedZoteroBibliography, ScannedZoteroCitation, TocEntry, extract_citation_tag,
+    field_switch_takes_value, find_zotero_citation_at_cursor, first_field_positional_arg,
+    format_zotero_bibl_instruction, format_zotero_citation_instruction,
+    is_allowed_zotero_addin_instruction, is_bibliography_sdt_updatable, is_field_updatable,
+    is_index_sdt_updatable, is_table_formula_updatable, is_toc_sdt_updatable,
+    parse_zotero_bibl_instruction, parse_zotero_citation_instruction, read_doc_variables,
+    scan_zotero_bibliographies, scan_zotero_citations, set_doc_variable,
 };
 pub use formatting::{
     is_non_content_block_marker, read_drop_cap_spec, read_rpr_opentype, read_rpr_variations,

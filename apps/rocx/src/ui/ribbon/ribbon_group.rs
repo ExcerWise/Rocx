@@ -271,6 +271,7 @@ pub fn ribbon_group_layout_spec(group_id: &str) -> Option<&'static [RibbonItemSp
         "references.footnotes" => REFERENCES_FOOTNOTES_LAYOUT,
         "references.captions" => REFERENCES_CAPTIONS_LAYOUT,
         "references.citations" => REFERENCES_CITATIONS_LAYOUT,
+        "references.zotero" => REFERENCES_ZOTERO_LAYOUT,
         "references.index" => REFERENCES_INDEX_LAYOUT,
         "references.master" => REFERENCES_MASTER_LAYOUT,
         "review.comments" => REVIEW_COMMENTS_LAYOUT,

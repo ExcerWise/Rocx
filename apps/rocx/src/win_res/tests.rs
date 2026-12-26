@@ -152,4 +152,20 @@ fn compiles_multi_size_ico_into_valid_pe_res_with_group_icon_id_1() {
         ],
     );
     verify_invalid_ico_rejections(&ico);
+
+    // Count exceeding MAX_ICO_ENTRIES (65), truncated directory table, overlapping offset, and IHDR mismatch.
+    let mut too_many = ico.clone();
+    too_many[4..6].copy_from_slice(&65u16.to_le_bytes());
+    let err = compile_ico_to_res(&too_many).expect_err("65 entries must fail");
+    assert!(err.to_string().contains("out of range"));
+
+    let short_dir = vec![0, 0, 1, 0, 2, 0, 16, 16];
+    assert!(compile_ico_to_res(&short_dir).is_err());
+
+    let mut overlap = build_synthetic_ico(&[(16, synthetic_png(16, 16))]);
+    overlap[6 + 12..6 + 16].copy_from_slice(&6u32.to_le_bytes());
+    assert!(compile_ico_to_res(&overlap).is_err());
+
+    let dim_mismatch = build_synthetic_ico(&[(16, synthetic_png(32, 32))]);
+    assert!(compile_ico_to_res(&dim_mismatch).is_err());
 }

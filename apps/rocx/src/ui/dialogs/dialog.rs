@@ -89,6 +89,9 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
         ActiveDialog::UpdateCheck => "update_check",
         ActiveDialog::LibraryBatchRename => "library_batch_rename",
         ActiveDialog::RenameWorkspace => "rename_workspace",
+        ActiveDialog::ZoteroCitation => "zotero_citation",
+        ActiveDialog::ZoteroPrefs => "zotero_prefs",
+        ActiveDialog::ZoteroUnlinkConfirm => "zotero_unlink_confirm",
     }
 }
 
@@ -158,6 +161,9 @@ pub(super) const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32
         ActiveDialog::ColorPicker => color_picker::COLOR_PICKER_DIALOG_HEIGHT_PX,
         ActiveDialog::FontViewer => font_viewer::FONT_VIEWER_DIALOG_HEIGHT_PX,
         ActiveDialog::MailMerge => mail_merge_dialog::MAIL_MERGE_DIALOG_HEIGHT_PX,
+        ActiveDialog::ZoteroCitation => zotero_dialogs::ZOTERO_CITATION_DIALOG_HEIGHT_PX,
+        ActiveDialog::ZoteroPrefs => zotero_dialogs::ZOTERO_PREFS_DIALOG_HEIGHT_PX,
+        ActiveDialog::ZoteroUnlinkConfirm => zotero_dialogs::ZOTERO_UNLINK_DIALOG_HEIGHT_PX,
         ActiveDialog::Compliance => compliance_dialog::COMPLIANCE_DIALOG_HEIGHT_PX,
         ActiveDialog::ComplianceCorrect => compliance_dialog::COMPLIANCE_CORRECT_DIALOG_HEIGHT_PX,
         ActiveDialog::LanguagesOverview => {

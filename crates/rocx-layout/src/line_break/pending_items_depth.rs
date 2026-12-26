@@ -35,11 +35,13 @@ pub(super) fn scan_element_field_deps(root: &OoxmlElement, deps: &mut DocumentFi
             return;
         }
         let mut instr_buf: Option<String> = None;
-        if matches!(el.kind, NodeKind::FldSimple)
-            && let Some(instr) = el.wml_attr("instr")
-        {
-            instr_buf = Some(instr.to_owned());
-        } else if matches!(el.kind, NodeKind::InstrText) {
+        if matches!(el.kind, NodeKind::FldSimple) {
+            deps.has_any_field = true;
+            if let Some(instr) = el.wml_attr("instr") {
+                instr_buf = Some(instr.to_owned());
+            }
+        } else if matches!(el.kind, NodeKind::InstrText) || el.is_wml("delInstrText") {
+            deps.has_any_field = true;
             let mut s = String::new();
             for ch in &el.children {
                 if let OoxmlNode::Text(t) = ch {
@@ -49,6 +51,8 @@ pub(super) fn scan_element_field_deps(root: &OoxmlElement, deps: &mut DocumentFi
             if !s.is_empty() {
                 instr_buf = Some(s);
             }
+        } else if matches!(el.kind, NodeKind::FldChar) {
+            deps.has_any_field = true;
         }
         if let Some(txt) = instr_buf {
             deps.has_filesize |= contains_ascii_ci(&txt, "FILESIZE");
@@ -69,21 +73,31 @@ pub(super) fn scan_paragraph_instr_tokens(tokens: &[InlineToken], deps: &mut Doc
     for tok in tokens {
         match tok {
             InlineToken::FldSimple { instr, .. } => {
+                deps.has_any_field = true;
                 deps.has_filesize |= contains_ascii_ci(instr, "FILESIZE");
                 deps.has_word_char_stats |=
                     contains_ascii_ci(instr, "NUMWORDS") || contains_ascii_ci(instr, "NUMCHARS");
                 deps.has_toa |= contains_ascii_ci(instr, "TOA");
             }
-            InlineToken::InstrText { text, .. } => active_instr.push_str(text),
+            InlineToken::InstrText { text, .. } => {
+                deps.has_any_field = true;
+                active_instr.push_str(text);
+            }
             InlineToken::FldChar {
                 kind: crate::walker::FldCharKind::Separate | crate::walker::FldCharKind::End,
                 ..
-            } if !active_instr.is_empty() => {
-                deps.has_filesize |= contains_ascii_ci(&active_instr, "FILESIZE");
-                deps.has_word_char_stats |= contains_ascii_ci(&active_instr, "NUMWORDS")
-                    || contains_ascii_ci(&active_instr, "NUMCHARS");
-                deps.has_toa |= contains_ascii_ci(&active_instr, "TOA");
-                active_instr.clear();
+            } => {
+                deps.has_any_field = true;
+                if !active_instr.is_empty() {
+                    deps.has_filesize |= contains_ascii_ci(&active_instr, "FILESIZE");
+                    deps.has_word_char_stats |= contains_ascii_ci(&active_instr, "NUMWORDS")
+                        || contains_ascii_ci(&active_instr, "NUMCHARS");
+                    deps.has_toa |= contains_ascii_ci(&active_instr, "TOA");
+                    active_instr.clear();
+                }
+            }
+            InlineToken::FldChar { .. } => {
+                deps.has_any_field = true;
             }
             _ => {}
         }
@@ -103,7 +117,7 @@ pub(crate) fn scan_document_field_deps(
                     scan_element_field_deps(&p.story.element, &mut deps);
                 }
                 PrewalkedBlock::Table(t) => scan_element_field_deps(&t.element, &mut deps),
-                PrewalkedBlock::SubDocument(_) => {}
+                PrewalkedBlock::SubDocument(_) => deps.has_any_field = true,
             }
             if deps.has_filesize && deps.has_word_char_stats && deps.has_toa {
                 return deps;

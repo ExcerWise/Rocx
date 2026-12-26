@@ -101,7 +101,9 @@ pub(crate) fn selection_state(
     let (utf16_start, utf16_end) = DocumentImeController::selected_text_range(session)
         .map_or((0, 0), |r| (to_u32(r.range.start), to_u32(r.range.end)));
     let (composing_start, composing_end) = DocumentImeController::marked_text_range(session)
-        .map_or((None, None), |r| (Some(to_u32(r.start)), Some(to_u32(r.end))));
+        .map_or((None, None), |r| {
+            (Some(to_u32(r.start)), Some(to_u32(r.end)))
+        });
 
     let has_selection = !session.selection().is_collapsed();
     let selected_text = if !session.selection().is_caret_collapsed() {
@@ -162,12 +164,8 @@ pub(crate) fn ime_set_composing_in_range(
 ) -> Result<(), AndroidFfiError> {
     let lo = start_utf16.min(end_utf16) as usize;
     let hi = start_utf16.max(end_utf16) as usize;
-    let _ = DocumentImeController::replace_and_mark_text_in_range(
-        session,
-        Some(lo..hi),
-        text,
-        None,
-    )?;
+    let _ =
+        DocumentImeController::replace_and_mark_text_in_range(session, Some(lo..hi), text, None)?;
     Ok(())
 }
 
@@ -191,7 +189,7 @@ pub(crate) fn ime_delete_surrounding(
     if session.ime().is_active() {
         ime_finish_composing(session)?;
     }
-    let Some(para_text) = DocumentImeController::active_paragraph_text(session) else {
+    let Some(mut para_text) = DocumentImeController::active_paragraph_text(session) else {
         return Ok(());
     };
     let Some(sel) = DocumentImeController::selected_text_range(session) else {
@@ -201,21 +199,38 @@ pub(crate) fn ime_delete_surrounding(
     let len_u16 = para_text.encode_utf16().count();
     let mut new_start = sel.range.start.min(len_u16);
     let mut new_end = sel.range.end.min(len_u16);
+    let mut deleted_after = false;
 
     if after_utf16 > 0 && new_end < len_u16 {
         let raw_end = new_end.saturating_add(after_utf16 as usize).min(len_u16);
-        let del_start = DocumentSelection::snap_to_grapheme(&para_text, to_u32(new_end), false) as usize;
-        let del_end = DocumentSelection::snap_to_grapheme(&para_text, to_u32(raw_end), true) as usize;
+        let del_start =
+            DocumentSelection::snap_to_grapheme(&para_text, to_u32(new_end), false) as usize;
+        let del_end =
+            DocumentSelection::snap_to_grapheme(&para_text, to_u32(raw_end), true) as usize;
         if del_end > del_start {
             let _ = DocumentImeController::replace_text_in_range(
                 session,
                 Some(del_start..del_end),
                 "",
             )?;
+            // If `new_end` lay inside a multi-UTF16 grapheme cluster, `del_start` snapped
+            // backwards before `new_end` (and possibly before `new_start`), so clamp both.
+            new_end = new_end.min(del_start);
+            new_start = new_start.min(new_end);
+            deleted_after = true;
         }
     }
 
     if before_utf16 > 0 && new_start > 0 {
+        if deleted_after {
+            let Some(updated) = DocumentImeController::active_paragraph_text(session) else {
+                return Ok(());
+            };
+            para_text = updated;
+            let updated_len = para_text.encode_utf16().count();
+            new_end = new_end.min(updated_len);
+            new_start = new_start.min(new_end);
+        }
         let raw_start = new_start.saturating_sub(before_utf16 as usize);
         let del_start =
             DocumentSelection::snap_to_grapheme(&para_text, to_u32(raw_start), false) as usize;
@@ -479,7 +494,10 @@ pub(crate) fn insert_image_bytes(
     let content_type = infer_image_mime(filename, bytes);
     let name = sanitize_image_name(filename);
     let mut map = serde_json::Map::new();
-    map.insert("bytesBase64".to_owned(), Value::String(encode_base64(bytes)));
+    map.insert(
+        "bytesBase64".to_owned(),
+        Value::String(encode_base64(bytes)),
+    );
     map.insert(
         "contentType".to_owned(),
         Value::String(content_type.to_owned()),
@@ -489,7 +507,8 @@ pub(crate) fn insert_image_bytes(
         map.insert("altText".to_owned(), Value::String(alt.to_owned()));
     }
 
-    let cmd = CommandId::new("image.insert").map_err(|e| AndroidFfiError::internal(e.to_string()))?;
+    let cmd =
+        CommandId::new("image.insert").map_err(|e| AndroidFfiError::internal(e.to_string()))?;
     let _ = session.execute_command(CommandRequest::new(cmd, Value::Object(map)))?;
     Ok(())
 }

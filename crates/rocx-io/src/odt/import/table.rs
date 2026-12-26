@@ -366,16 +366,10 @@ pub(super) fn row_grid_span_sum(cells: &[ParsedCellItem<'_>]) -> usize {
     let mut sum = 0usize;
     let mut skip_covered = 0usize;
     for c in cells {
-        if c.covered {
-            let unskipped = c.repeat.saturating_sub(skip_covered);
-            skip_covered = skip_covered.saturating_sub(c.repeat);
-            sum = sum.saturating_add(unskipped);
-        } else {
-            for _ in 0..c.repeat {
-                sum = sum.saturating_add(c.span_cols);
-                skip_covered = skip_covered.saturating_add(c.span_cols.saturating_sub(1));
-            }
-        }
+        let (need, next_skip) =
+            compute_cell_col_need(c.covered, c.repeat, c.span_cols, skip_covered);
+        sum = sum.saturating_add(need);
+        skip_covered = next_skip;
     }
     sum
 }
@@ -429,8 +423,14 @@ pub(super) fn resolve_grid_widths_twips(
 
     if !unspecified_weights.is_empty() {
         let pool = remaining_twips.max((unspecified_weights.len() as i32) * 360);
+        let equal_share = 1.0 / (unspecified_weights.len() as f64);
         for (idx, weight) in unspecified_weights {
-            let share = ((f64::from(pool)) * (weight / total_weight.max(1.0))).round() as i32;
+            let ratio = if total_weight.is_finite() && total_weight > 0.0 {
+                weight / total_weight
+            } else {
+                equal_share
+            };
+            let share = (f64::from(pool) * ratio).round() as i32;
             widths[idx] = share.max(60);
         }
     }

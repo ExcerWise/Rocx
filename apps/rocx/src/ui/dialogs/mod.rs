@@ -25,6 +25,7 @@ pub mod steppers_previews;
 pub mod style_dialogs;
 pub mod style_format_editors;
 pub mod update_dialog;
+pub mod zotero_dialogs;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -189,6 +190,7 @@ pub(crate) struct DialogHost {
     pub(crate) mail_merge: mail_merge_dialog::MailMergeDialogState,
     pub(crate) about: proofing_templates::AboutDialogState,
     pub(crate) update: update_dialog::UpdateDialogState,
+    pub(crate) zotero: crate::zotero_bridge::ZoteroUiState,
 }
 
 impl DialogHost {
@@ -327,6 +329,13 @@ impl DialogHost {
 
     pub(crate) fn take_restore_modeless_edition_on_modal_close(&mut self) -> bool {
         std::mem::replace(&mut self.restore_modeless_edition_on_modal_close, false)
+    }
+
+    pub(crate) fn input_text(&self, key: &'static str, cx: &App) -> String {
+        self.inputs
+            .get(key)
+            .map(|e| e.read(cx).value().to_string())
+            .unwrap_or_default()
     }
 
     pub(crate) fn set_input_text(

@@ -1,13 +1,11 @@
 use super::{
-    Arc, ArcBytes, BUNDLED_FALLBACK_FAMILIES, CandidateFace, DiscoveryMode, EngineError,
-    FAUX_BOLD_EM_RATIO, FontData, FontError, FontFallbackSpec, FontRef, FontRegistry,
-    FontResolveQuery, FontVariationCoord, FontWeight, GlyphSynthesis, MAX_CHAR_SCALE_PCT,
-    MAX_FALLBACK_CHAIN, MAX_PARAGRAPH_SHAPE_BYTES, MAX_SHAPE_FONT_SIZE_PT, MAX_TRACKING_PT,
-    MetadataProvider, OpenTypeLigatures, OpenTypeNumForm, OpenTypeNumSpacing, ResolvedFace,
-    SMALL_CAPS_SCALE, SYMBOL_FALLBACK_FAMILIES, SYSTEM_ARABIC_FALLBACKS, SYSTEM_EA_FALLBACKS,
-    SYSTEM_HANGUL_FALLBACKS, SYSTEM_HEBREW_FALLBACKS, SYSTEM_SYMBOL_FALLBACKS, Script,
-    ShapedFontSpan, ShapedGlyph, ShapedRun, ShapingOptions, SmallCapsSegment, SubRun,
-    SubRunShapeCtx, SymbolEncoding, TableProvider, detect_symbol_encoding, remap_symbol_char,
+    Arc, BUNDLED_FALLBACK_FAMILIES, CandidateFace, DiscoveryMode, EngineError, FontData, FontError,
+    FontFallbackSpec, FontRef, FontRegistry, FontResolveQuery, FontWeight, GlyphSynthesis,
+    MAX_CHAR_SCALE_PCT, MAX_FALLBACK_CHAIN, MAX_PARAGRAPH_SHAPE_BYTES, MAX_SHAPE_FONT_SIZE_PT,
+    MAX_TRACKING_PT, MetadataProvider, ResolvedFace, SYMBOL_FALLBACK_FAMILIES,
+    SYSTEM_ARABIC_FALLBACKS, SYSTEM_EA_FALLBACKS, SYSTEM_HANGUL_FALLBACKS, SYSTEM_HEBREW_FALLBACKS,
+    SYSTEM_SYMBOL_FALLBACKS, Script, ShapedFontSpan, ShapedRun, ShapingOptions, SubRun,
+    SymbolEncoding, detect_symbol_encoding, remap_symbol_char, shape_sub_run_into,
     word_line_metrics_override,
 };
 
@@ -26,21 +24,111 @@ pub fn shape_run(
     let primary_slot = font_spec.effective_slot_for_run(text, script, is_rtl);
     let primary_requested = font_spec.family_for_slot(primary_slot);
     let symbol_encoding = detect_symbol_encoding(primary_requested);
-    let candidates = resolve_candidates(
+    let weight = if opts.bold {
+        FontWeight::BOLD
+    } else {
+        FontWeight::NORMAL
+    };
+    let custom_families = registry.registered_custom_families();
+    let fallback_tail = build_fallback_tail(registry.mode(), script, symbol_encoding);
+    let family_names = build_candidate_family_names(
         registry,
         font_spec,
         primary_slot,
-        script,
-        symbol_encoding,
-        opts,
-    )?;
+        &fallback_tail,
+        &custom_families,
+    );
 
-    if text.is_empty() {
-        return Ok(empty_shaped_run(&candidates[0]));
+    // Lazily resolve the primary candidate first; >99% of runs only need candidate 0.
+    let mut primary_cand: Option<(usize, CandidateFace)> = None;
+    for (idx, family) in family_names.iter().enumerate() {
+        let Some(face) = registry.resolve(&FontResolveQuery {
+            family,
+            weight,
+            italic: opts.italic,
+            fallback_chain: &[],
+        }) else {
+            continue;
+        };
+        if let Some(cand) = inspect_candidate(registry, face, family, weight, opts.font_size_pt) {
+            primary_cand = Some((idx, cand));
+            break;
+        }
     }
 
-    let primary = &candidates[0];
+    let Some((first_idx, primary)) = primary_cand else {
+        return Err(FontError::FontNotFound(format!(
+            "no font face resolved for `{}`",
+            font_spec.family_for_slot(primary_slot)
+        )));
+    };
+
+    if text.is_empty() {
+        return Ok(empty_shaped_run(&primary));
+    }
+
     let remap_enc = symbol_encoding.filter(|_| !primary.is_native_symbol);
+
+    // Fast path: check if candidate 0 covers every effective char without resolving fallback faces.
+    if let Some(primary_chars) =
+        try_build_single_face_chars(registry, &primary, text, remap_enc, opts.all_caps)
+    {
+        let mut run = ShapedRun {
+            font_key: primary.face.key,
+            synthesis: GlyphSynthesis {
+                faux_bold: primary.face.faux_bold,
+                faux_italic: primary.face.faux_italic,
+            },
+            is_vertical: opts.vertical,
+            width_pt: 0.0,
+            ascent_pt: primary.line_metrics.0,
+            descent_pt: primary.line_metrics.1,
+            line_gap_pt: primary.line_metrics.2,
+            glyphs: Vec::with_capacity(primary_chars.len()),
+            font_spans: Vec::with_capacity(1),
+        };
+        let sub = SubRun {
+            cand_idx: 0,
+            chars: primary_chars,
+        };
+        shape_sub_run_into(registry, &primary, &sub, is_rtl, script, opts, &mut run)?;
+        let glyph_end = run.glyphs.len();
+        if glyph_end > 0 {
+            run.font_spans.push(ShapedFontSpan {
+                glyph_start: 0,
+                glyph_end,
+                font_key: primary.face.key,
+                synthesis: GlyphSynthesis {
+                    faux_bold: primary.face.faux_bold,
+                    faux_italic: primary.face.faux_italic,
+                },
+            });
+        }
+        return Ok(run);
+    }
+
+    // Fallback path: lazily resolve remaining candidate faces and split into sub-runs.
+    let mut candidates = vec![primary];
+    for family in &family_names[first_idx + 1..] {
+        let Some(face) = registry.resolve(&FontResolveQuery {
+            family,
+            weight,
+            italic: opts.italic,
+            fallback_chain: &[],
+        }) else {
+            continue;
+        };
+        if candidates
+            .iter()
+            .any(|existing: &CandidateFace| existing.face.key == face.key)
+        {
+            continue;
+        }
+        if let Some(cand) = inspect_candidate(registry, face, family, weight, opts.font_size_pt) {
+            candidates.push(cand);
+        }
+    }
+
     let mut sub_runs = build_sub_runs(registry, &candidates, text, remap_enc, opts.all_caps);
 
     let primary_idx = sub_runs.first().map_or(0, |sr| sr.cand_idx);
@@ -89,6 +177,60 @@ pub fn shape_run(
     }
 
     Ok(run)
+}
+
+fn try_build_single_face_chars(
+    registry: &FontRegistry,
+    primary: &CandidateFace,
+    text: &str,
+    remap_enc: Option<SymbolEncoding>,
+    all_caps: bool,
+) -> Option<Vec<(u32, char)>> {
+    let (bytes, face_index) = registry.font_bytes(primary.face.key)?;
+    let font_ref = FontRef::from_index(bytes.as_slice(), face_index).ok()?;
+    let charmap = font_ref.charmap();
+
+    let cap = if text.is_ascii() {
+        text.len()
+    } else {
+        text.len() / 2
+    };
+    let mut chars = Vec::with_capacity(cap);
+    let mut utf16_offset: u32 = 0;
+
+    for ch in text.chars() {
+        let char_utf16 = ch.len_utf16() as u32;
+        if let Some(enc) = remap_enc {
+            let eff_ch = remap_symbol_char(enc, ch);
+            if !single_face_accepts(&charmap, eff_ch, !chars.is_empty()) {
+                return None;
+            }
+            chars.push((utf16_offset, eff_ch));
+        } else if all_caps {
+            for upper in ch.to_uppercase() {
+                if !single_face_accepts(&charmap, upper, !chars.is_empty()) {
+                    return None;
+                }
+                chars.push((utf16_offset, upper));
+            }
+        } else {
+            if !single_face_accepts(&charmap, ch, !chars.is_empty()) {
+                return None;
+            }
+            chars.push((utf16_offset, ch));
+        }
+        utf16_offset = utf16_offset.saturating_add(char_utf16);
+    }
+
+    Some(chars)
+}
+
+#[inline]
+fn single_face_accepts(charmap: &skrifa::charmap::Charmap<'_>, ch: char, has_prior: bool) -> bool {
+    if has_prior && is_combining_or_ignorable(ch) {
+        return true;
+    }
+    charmap.map(ch).is_some()
 }
 
 pub(super) fn push_font_span(spans: &mut Vec<ShapedFontSpan>, span: ShapedFontSpan) {
@@ -286,19 +428,16 @@ pub(crate) fn classified_fallback_families(
     &[]
 }
 
-pub(super) fn resolve_candidates(
+pub(super) fn build_candidate_family_names<'a>(
     registry: &FontRegistry,
-    font_spec: &FontFallbackSpec<'_>,
+    font_spec: &FontFallbackSpec<'a>,
     primary_slot: crate::script::WordFontSlot,
-    script: Script,
-    symbol_encoding: Option<SymbolEncoding>,
-    opts: &ShapingOptions,
-) -> Result<Vec<CandidateFace>, FontError> {
+    fallback_tail: &[&'a str],
+    custom_families: &'a [Arc<str>],
+) -> Vec<&'a str> {
     use crate::script::WordFontSlot;
 
-    let custom_families = registry.registered_custom_families();
-    let fallback_tail = build_fallback_tail(registry.mode(), script, symbol_encoding);
-    let mut family_names: Vec<&str> = Vec::new();
+    let mut family_names: Vec<&'a str> = Vec::with_capacity(MAX_FALLBACK_CHAIN);
     if matches!(primary_slot, WordFontSlot::Ascii | WordFontSlot::HighAnsi)
         && has_latin_slot(font_spec)
     {
@@ -314,7 +453,7 @@ pub(super) fn resolve_candidates(
         let primary_requested = font_spec.family_for_slot(primary_slot);
         let classified = classified_fallback_families(primary_requested, registry.mode());
         push_unique_families(&mut family_names, classified, MAX_FALLBACK_CHAIN);
-        push_unique_families(&mut family_names, &fallback_tail, MAX_FALLBACK_CHAIN);
+        push_unique_families(&mut family_names, fallback_tail, MAX_FALLBACK_CHAIN);
         for cand in [font_spec.east_asia, font_spec.cs] {
             if let Some(name) = cand.map(str::trim).filter(|s| !s.is_empty()) {
                 push_unique_families(&mut family_names, &[name], MAX_FALLBACK_CHAIN);
@@ -322,45 +461,21 @@ pub(super) fn resolve_candidates(
         }
     } else {
         family_names = font_spec.candidate_families(primary_slot);
-        push_unique_families(&mut family_names, &fallback_tail, MAX_FALLBACK_CHAIN);
+        push_unique_families(&mut family_names, fallback_tail, MAX_FALLBACK_CHAIN);
     }
-    let custom_refs: Vec<&str> = custom_families.iter().map(Arc::as_ref).collect();
-    push_unique_families(&mut family_names, &custom_refs, MAX_FALLBACK_CHAIN);
-
-    let weight = if opts.bold {
-        FontWeight::BOLD
-    } else {
-        FontWeight::NORMAL
-    };
-    let mut candidates = Vec::new();
-
-    for family in family_names {
-        let Some(face) = registry.resolve(&FontResolveQuery {
-            family,
-            weight,
-            italic: opts.italic,
-            fallback_chain: &[],
-        }) else {
-            continue;
-        };
-        if candidates
+    for custom in custom_families {
+        if family_names.len() >= MAX_FALLBACK_CHAIN {
+            break;
+        }
+        let name: &str = custom.as_ref();
+        if !family_names
             .iter()
-            .any(|existing: &CandidateFace| existing.face.key == face.key)
+            .any(|existing| existing.eq_ignore_ascii_case(name))
         {
-            continue;
-        }
-        if let Some(cand) = inspect_candidate(registry, face, family, weight, opts.font_size_pt) {
-            candidates.push(cand);
+            family_names.push(name);
         }
     }
-
-    if candidates.is_empty() {
-        return Err(FontError::FontNotFound(format!(
-            "no font face resolved for `{}`",
-            font_spec.family_for_slot(primary_slot)
-        )));
-    }
-    Ok(candidates)
+    family_names
 }
 
 pub(super) fn build_fallback_tail(
@@ -424,37 +539,25 @@ pub(super) fn inspect_candidate(
     weight: FontWeight,
     font_size_pt: f64,
 ) -> Option<CandidateFace> {
-    let (bytes, face_index) = registry.font_bytes(face.key)?;
-    let font_ref = FontRef::from_index(bytes.as_slice(), face_index).ok()?;
-    let upem = font_ref.head().ok().map_or(0, |h| h.units_per_em());
-    if upem == 0 {
-        return None;
-    }
-
+    let meta = registry.face_meta(face.key)?;
     let is_native_symbol = detect_symbol_encoding(&face.family).is_some()
-        || font_ref.charmap().is_symbol()
+        || meta.is_symbol_charmap
         || requested_family.eq_ignore_ascii_case(&face.family)
             && detect_symbol_encoding(requested_family).is_some();
-    let supports_smcp = font_supports_smcp(&font_ref);
-    let line_metrics = compute_line_metrics(
-        &font_ref,
-        &face,
-        requested_family,
-        weight.0,
-        font_size_pt,
-        upem,
-    );
+    let line_metrics =
+        compute_line_metrics_from_meta(meta, &face, requested_family, weight.0, font_size_pt);
 
     Some(CandidateFace {
         face,
         requested_family: requested_family.to_owned(),
         is_native_symbol,
-        supports_smcp,
-        upem,
+        supports_smcp: meta.supports_smcp,
+        upem: meta.upem,
         line_metrics,
     })
 }
 
+#[cfg(test)]
 pub(crate) fn compute_line_metrics(
     font_ref: &FontRef<'_>,
     face: &ResolvedFace,
@@ -463,7 +566,38 @@ pub(crate) fn compute_line_metrics(
     font_size_pt: f64,
     upem: u16,
 ) -> (f64, f64, f64) {
-    if !font_size_pt.is_finite() || font_size_pt <= 0.0 || upem == 0 {
+    use skrifa::raw::TableProvider as _;
+
+    let hhea_metrics = font_ref.hhea().ok().and_then(|hhea| {
+        let asc = f64::from(hhea.ascender().to_i16());
+        let desc = f64::from(hhea.descender().to_i16());
+        let gap = f64::from(hhea.line_gap().to_i16());
+        (asc != 0.0 || desc != 0.0).then_some((asc.max(0.0), (-desc).max(0.0), gap.max(0.0)))
+    });
+    let win_metrics = font_ref.os2().ok().map(|os2| {
+        let win_asc = f64::from(os2.us_win_ascent());
+        let win_desc = f64::from(os2.us_win_descent());
+        let use_typo_metrics = (os2.fs_selection().bits() & 0x0080) != 0;
+        (win_asc, win_desc, use_typo_metrics)
+    });
+    let meta = crate::registry::CachedFaceMeta {
+        upem,
+        is_symbol_charmap: false,
+        supports_smcp: false,
+        hhea_metrics,
+        win_metrics,
+    };
+    compute_line_metrics_from_meta(meta, face, requested_family, weight, font_size_pt)
+}
+
+pub(crate) fn compute_line_metrics_from_meta(
+    meta: crate::registry::CachedFaceMeta,
+    face: &ResolvedFace,
+    requested_family: &str,
+    weight: u16,
+    font_size_pt: f64,
+) -> (f64, f64, f64) {
+    if !font_size_pt.is_finite() || font_size_pt <= 0.0 || meta.upem == 0 {
         return (0.0, 0.0, 0.0);
     }
 
@@ -479,53 +613,30 @@ pub(crate) fn compute_line_metrics(
         );
     }
 
-    let scale = font_size_pt / f64::from(upem);
-    let hhea_metrics = font_ref.hhea().ok().and_then(|hhea| {
-        let asc = f64::from(hhea.ascender().to_i16());
-        let desc = f64::from(hhea.descender().to_i16());
-        let gap = f64::from(hhea.line_gap().to_i16());
-        (asc != 0.0 || desc != 0.0).then_some((asc.max(0.0), (-desc).max(0.0), gap.max(0.0)))
-    });
+    let scale = font_size_pt / f64::from(meta.upem);
 
     // When OS/2 USE_TYPO_METRICS (bit 7) is clear, Word/Windows GDI positions baselines
     // using usWinAscent/usWinDescent rather than hhea ascender (notably Calibri's large hhea lineGap).
-    if let Ok(os2) = font_ref.os2() {
-        let win_asc = f64::from(os2.us_win_ascent());
-        let win_desc = f64::from(os2.us_win_descent());
-        let use_typo_metrics = (os2.fs_selection().bits() & 0x0080) != 0;
-        if !use_typo_metrics && (win_asc > 0.0 || win_desc > 0.0) {
-            let win_total = win_asc + win_desc;
-            let ext_gap = hhea_metrics.map_or(0.0, |(h_asc, h_desc, h_gap)| {
-                (h_asc + h_desc + h_gap - win_total).max(0.0)
-            });
-            return (win_asc * scale, win_desc * scale, ext_gap * scale);
-        }
+    if let Some((win_asc, win_desc, use_typo_metrics)) = meta.win_metrics
+        && !use_typo_metrics
+        && (win_asc > 0.0 || win_desc > 0.0)
+    {
+        let win_total = win_asc + win_desc;
+        let ext_gap = meta.hhea_metrics.map_or(0.0, |(h_asc, h_desc, h_gap)| {
+            (h_asc + h_desc + h_gap - win_total).max(0.0)
+        });
+        return (win_asc * scale, win_desc * scale, ext_gap * scale);
     }
 
-    if let Some((asc, desc, gap)) = hhea_metrics {
+    if let Some((asc, desc, gap)) = meta.hhea_metrics {
         return (asc * scale, desc * scale, gap * scale);
     }
 
-    if let Ok(os2) = font_ref.os2() {
-        let asc = f64::from(os2.us_win_ascent());
-        let desc = f64::from(os2.us_win_descent());
-        return ((asc * scale).max(0.0), (desc * scale).max(0.0), 0.0);
+    if let Some((win_asc, win_desc, _)) = meta.win_metrics {
+        return ((win_asc * scale).max(0.0), (win_desc * scale).max(0.0), 0.0);
     }
 
     (font_size_pt * 0.8, font_size_pt * 0.2, 0.0)
-}
-
-pub(super) fn font_supports_smcp(font_ref: &FontRef<'_>) -> bool {
-    let Ok(gsub) = font_ref.gsub() else {
-        return false;
-    };
-    let Ok(feature_list) = gsub.feature_list() else {
-        return false;
-    };
-    feature_list
-        .feature_records()
-        .iter()
-        .any(|rec| rec.feature_tag() == skrifa::Tag::new(b"smcp"))
 }
 
 pub(super) fn push_sub_run_char(
@@ -625,361 +736,4 @@ pub(super) fn is_combining_or_ignorable(ch: char) -> bool {
             ch,
             '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
         )
-}
-
-pub(super) fn shape_sub_run_into(
-    registry: &FontRegistry,
-    cand: &CandidateFace,
-    sub: &SubRun,
-    is_rtl: bool,
-    script: Script,
-    opts: &ShapingOptions,
-    out: &mut ShapedRun,
-) -> Result<(), FontError> {
-    let vars = opts.active_variations();
-    let owned_hf;
-    let cached_hf;
-    let hf_font: &harfrust::Font = if vars.is_empty() {
-        cached_hf = registry
-            .cached_harfrust_font(cand.face.key)
-            .ok_or_else(|| FontError::FontNotFound(cand.requested_family.clone()))?;
-        &cached_hf
-    } else {
-        let (bytes, face_index) = registry
-            .font_bytes(cand.face.key)
-            .ok_or_else(|| FontError::FontNotFound(cand.requested_family.clone()))?;
-        owned_hf = make_harfrust_font(&bytes, face_index, vars)?;
-        &owned_hf
-    };
-    let ctx = SubRunShapeCtx {
-        cand,
-        hf_font,
-        is_rtl,
-        script,
-        opts,
-    };
-
-    if opts.all_caps {
-        shape_chunk(&ctx, &sub.chars, opts.font_size_pt, false, out)
-    } else if opts.small_caps && !cand.supports_smcp {
-        shape_synthetic_small_caps(&ctx, &sub.chars, out)
-    } else {
-        let use_smcp = opts.small_caps && cand.supports_smcp;
-        shape_chunk(&ctx, &sub.chars, opts.font_size_pt, use_smcp, out)
-    }
-}
-
-pub(super) fn shape_synthetic_small_caps(
-    ctx: &SubRunShapeCtx<'_>,
-    chars: &[(u32, char)],
-    out: &mut ShapedRun,
-) -> Result<(), FontError> {
-    let mut segments: Vec<SmallCapsSegment> = Vec::new();
-
-    for &(cluster_utf16, ch) in chars {
-        let is_lower = if is_combining_or_ignorable(ch) {
-            segments.last().is_some_and(|seg| seg.is_lower)
-        } else {
-            ch.is_lowercase()
-        };
-        if segments.last().is_none_or(|seg| seg.is_lower != is_lower) {
-            segments.push(SmallCapsSegment {
-                is_lower,
-                chars: Vec::new(),
-            });
-        }
-        let seg = segments.last_mut().expect("segment just pushed");
-        if is_lower {
-            for upper in ch.to_uppercase() {
-                seg.chars.push((cluster_utf16, upper));
-            }
-        } else {
-            seg.chars.push((cluster_utf16, ch));
-        }
-    }
-
-    if ctx.is_rtl && segments.len() > 1 {
-        segments.reverse();
-    }
-
-    for seg in &segments {
-        let size = if seg.is_lower {
-            ctx.opts.font_size_pt * SMALL_CAPS_SCALE
-        } else {
-            ctx.opts.font_size_pt
-        };
-        shape_chunk(ctx, &seg.chars, size, false, out)?;
-    }
-
-    Ok(())
-}
-
-pub(super) fn shape_chunk(
-    ctx: &SubRunShapeCtx<'_>,
-    chars: &[(u32, char)],
-    effective_size_pt: f64,
-    use_smcp: bool,
-    out: &mut ShapedRun,
-) -> Result<(), FontError> {
-    let mut buffer = harfrust::Buffer::new();
-    buffer.set_direction(if ctx.opts.vertical {
-        harfrust::Direction::TopToBottom
-    } else if ctx.is_rtl {
-        harfrust::Direction::RightToLeft
-    } else {
-        harfrust::Direction::LeftToRight
-    });
-    let tag = harfrust::Tag::from_be_bytes(ctx.script.as_iso15924_tag().to_be_bytes());
-    if let Some(hf_script) = harfrust::Script::from_iso15924_tag(tag) {
-        buffer.set_script(Some(hf_script));
-    }
-
-    for &(cluster_utf16, ch) in chars {
-        buffer.push(ch as u32, cluster_utf16);
-    }
-
-    let features = build_opentype_features(ctx.opts, use_smcp);
-    let shaper_font = harfrust::ShaperFont::new(ctx.hf_font);
-    let shape_opts = harfrust::ShapeOptions::new()
-        .features(&features)
-        .point_size(Some(effective_size_pt as f32));
-
-    harfrust::shape(&shaper_font, &mut buffer, shape_opts).map_err(|err| {
-        FontError::InvalidFontData(format!(
-            "harfrust shaping failed for `{}`: {err:?}",
-            ctx.cand.face.family
-        ))
-    })?;
-
-    append_shaped_buffer(ctx.cand, &buffer, effective_size_pt, ctx.opts, out);
-    Ok(())
-}
-
-pub(super) fn ligature_flags(lig: OpenTypeLigatures) -> (bool, bool, bool, bool) {
-    match lig {
-        OpenTypeLigatures::None => (false, false, false, false),
-        OpenTypeLigatures::Standard => (true, false, false, false),
-        OpenTypeLigatures::Contextual => (false, true, false, false),
-        OpenTypeLigatures::Historical => (false, false, true, false),
-        OpenTypeLigatures::Discretional => (false, false, false, true),
-        OpenTypeLigatures::StandardContextual => (true, true, false, false),
-        OpenTypeLigatures::StandardHistorical => (true, false, true, false),
-        OpenTypeLigatures::ContextualHistorical => (false, true, true, false),
-        OpenTypeLigatures::StandardDiscretional => (true, false, false, true),
-        OpenTypeLigatures::ContextualDiscretional => (false, true, false, true),
-        OpenTypeLigatures::HistoricalDiscretional => (false, false, true, true),
-        OpenTypeLigatures::StandardContextualHistorical => (true, true, true, false),
-        OpenTypeLigatures::StandardContextualDiscretional => (true, true, false, true),
-        OpenTypeLigatures::StandardHistoricalDiscretional => (true, false, true, true),
-        OpenTypeLigatures::ContextualHistoricalDiscretional => (false, true, true, true),
-        OpenTypeLigatures::All => (true, true, true, true),
-    }
-}
-
-pub(super) fn push_feature(features: &mut Vec<harfrust::Feature>, tag: &[u8; 4], value: u32) {
-    features.push(harfrust::Feature::new(harfrust::Tag::new(tag), value, ..));
-}
-
-pub(super) fn build_opentype_features(
-    opts: &ShapingOptions,
-    use_smcp: bool,
-) -> Vec<harfrust::Feature> {
-    let mut features = Vec::new();
-    match opts.opentype.ligatures {
-        Some(lig) => {
-            let (std_lig, ctx_lig, hist_lig, disc_lig) = ligature_flags(lig);
-            push_feature(&mut features, b"liga", u32::from(std_lig));
-            push_feature(&mut features, b"clig", u32::from(ctx_lig));
-            push_feature(&mut features, b"hlig", u32::from(hist_lig));
-            push_feature(&mut features, b"dlig", u32::from(disc_lig));
-        }
-        None => {
-            let liga_val = u32::from(opts.optional_ligatures);
-            push_feature(&mut features, b"liga", liga_val);
-            push_feature(&mut features, b"clig", liga_val);
-        }
-    }
-
-    let calt_val = u32::from(
-        opts.opentype
-            .contextual_alternates
-            .unwrap_or(opts.optional_ligatures),
-    );
-    push_feature(&mut features, b"calt", calt_val);
-
-    let kern_val = u32::from(
-        opts.kerning_min_pt
-            .is_some_and(|min_pt| opts.font_size_pt >= min_pt),
-    );
-    push_feature(&mut features, b"kern", kern_val);
-
-    match opts.opentype.num_form {
-        OpenTypeNumForm::Default => {}
-        OpenTypeNumForm::Lining => {
-            push_feature(&mut features, b"lnum", 1);
-            push_feature(&mut features, b"onum", 0);
-        }
-        OpenTypeNumForm::OldStyle => {
-            push_feature(&mut features, b"lnum", 0);
-            push_feature(&mut features, b"onum", 1);
-        }
-    }
-
-    match opts.opentype.num_spacing {
-        OpenTypeNumSpacing::Default => {}
-        OpenTypeNumSpacing::Proportional => {
-            push_feature(&mut features, b"pnum", 1);
-            push_feature(&mut features, b"tnum", 0);
-        }
-        OpenTypeNumSpacing::Tabular => {
-            push_feature(&mut features, b"pnum", 0);
-            push_feature(&mut features, b"tnum", 1);
-        }
-    }
-
-    let ss_mask = opts.opentype.masked_stylistic_sets();
-    for idx in 0..20_u8 {
-        if (ss_mask & (1 << idx)) != 0 {
-            let num = idx + 1;
-            let tag = [b's', b's', b'0' + (num / 10), b'0' + (num % 10)];
-            push_feature(&mut features, &tag, 1);
-        }
-    }
-
-    if use_smcp {
-        push_feature(&mut features, b"smcp", 1);
-    }
-    if opts.vertical {
-        push_feature(&mut features, b"vert", 1);
-        push_feature(&mut features, b"vkrn", kern_val);
-        if opts.use_vrt2 {
-            push_feature(&mut features, b"vrt2", 1);
-        }
-    }
-    features
-}
-
-/// Returns true if `font_spec` shapes `ch` to a distinct vertical presentation glyph under `vert`.
-#[must_use]
-pub fn font_substitutes_vert(
-    registry: &FontRegistry,
-    font_spec: &FontFallbackSpec<'_>,
-    ch: char,
-    script: Script,
-    opts: &ShapingOptions,
-) -> bool {
-    let mut utf8 = [0u8; 4];
-    let text = ch.encode_utf8(&mut utf8);
-    let horz_opts = ShapingOptions {
-        vertical: false,
-        use_vrt2: false,
-        optional_ligatures: false,
-        kerning_min_pt: None,
-        ..*opts
-    };
-    let vert_opts = ShapingOptions {
-        vertical: true,
-        use_vrt2: false,
-        ..horz_opts
-    };
-    let Ok(horz) = shape_run(registry, text, font_spec, false, script, &horz_opts) else {
-        return false;
-    };
-    let Ok(vert) = shape_run(registry, text, font_spec, false, script, &vert_opts) else {
-        return false;
-    };
-    horz.glyphs.len() == 1
-        && vert.glyphs.len() == 1
-        && vert.glyphs[0].glyph_id != 0
-        && vert.glyphs[0].glyph_id != horz.glyphs[0].glyph_id
-}
-
-pub(super) fn append_shaped_buffer(
-    cand: &CandidateFace,
-    buffer: &harfrust::Buffer,
-    effective_size_pt: f64,
-    opts: &ShapingOptions,
-    out: &mut ShapedRun,
-) {
-    let unit_to_pt = effective_size_pt / f64::from(cand.upem);
-    let char_scale = opts.char_scale_pct / 100.0;
-
-    for (info, pos) in buffer
-        .glyph_infos()
-        .iter()
-        .zip(buffer.glyph_positions().iter())
-    {
-        let (x_advance_pt, y_advance_pt, x_offset_pt, y_offset_pt) = if opts.vertical {
-            let base_y_adv = if pos.y_advance != 0 {
-                f64::from(pos.y_advance) * unit_to_pt
-            } else {
-                // Fallback vertical pitch when font lacks usable `vmtx`/`vhea` advance.
-                -(cand.line_metrics.0 + cand.line_metrics.1).max(effective_size_pt)
-            };
-            let tracking = if base_y_adv != 0.0 {
-                opts.tracking_pt
-            } else {
-                0.0
-            };
-            let y_adv = base_y_adv * char_scale - tracking;
-            let x_adv = f64::from(pos.x_advance) * unit_to_pt;
-            let x_off = f64::from(pos.x_offset) * unit_to_pt * char_scale;
-            let y_off = f64::from(pos.y_offset) * unit_to_pt;
-            (x_adv, y_adv, x_off, y_off)
-        } else {
-            let base_x_adv = f64::from(pos.x_advance) * unit_to_pt;
-            let faux_bold_extra = if cand.face.faux_bold && base_x_adv > 0.0 {
-                effective_size_pt * FAUX_BOLD_EM_RATIO
-            } else {
-                0.0
-            };
-            let tracking = if pos.x_advance != 0 {
-                opts.tracking_pt
-            } else {
-                0.0
-            };
-            let x_adv = (base_x_adv + faux_bold_extra) * char_scale + tracking;
-            let y_adv = f64::from(pos.y_advance) * unit_to_pt;
-            let x_off = f64::from(pos.x_offset) * unit_to_pt * char_scale;
-            let y_off = f64::from(pos.y_offset) * unit_to_pt;
-            out.width_pt += x_adv;
-            (x_adv, y_adv, x_off, y_off)
-        };
-
-        out.glyphs.push(ShapedGlyph {
-            glyph_id: info.glyph_id,
-            cluster_utf16: info.cluster,
-            x_advance_pt,
-            y_advance_pt,
-            x_offset_pt,
-            y_offset_pt,
-        });
-    }
-}
-
-pub(crate) fn make_harfrust_font(
-    bytes: &FontData,
-    face_index: u32,
-    variations: &[FontVariationCoord],
-) -> Result<harfrust::Font, FontError> {
-    let blob = match bytes {
-        FontData::Static(slice) => harfrust::font::Blob::from(*slice),
-        FontData::Owned(arc) => {
-            let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(ArcBytes(Arc::clone(arc)));
-            harfrust::font::Blob::from(shared)
-        }
-    };
-    let font = harfrust::Font::new(blob, face_index).ok_or_else(|| {
-        FontError::InvalidFontData(format!(
-            "failed to load harfrust font at index {face_index}"
-        ))
-    })?;
-    if variations.is_empty() {
-        return Ok(font);
-    }
-    let vars = variations
-        .iter()
-        .filter(|coord| coord.value.is_finite())
-        .map(|coord| (harfrust::Tag::new(&coord.tag), coord.value));
-    Ok(font.instance_builder().variations(vars).build())
 }

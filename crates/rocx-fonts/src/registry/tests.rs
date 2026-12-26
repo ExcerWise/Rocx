@@ -38,10 +38,7 @@ fn system_cache_at_capacity_never_returns_dangling_font_key() {
         for idx in 0..MAX_REGISTERED_FACES {
             cache.faces.insert(
                 FontKey(idx as u64 + 1),
-                FontDataEntry {
-                    bytes: FontData::Static(sample),
-                    face_index: 0,
-                },
+                FontDataEntry::new(FontData::Static(sample), 0),
             );
         }
     }
@@ -225,4 +222,55 @@ fn custom_metric_twin_alias_resolves_case_insensitively_and_enforces_limits() {
         reg.register_metric_twin_alias("OverflowAlias", "Carlito", None),
         Err(FontError::ResourceLimitExceeded(_))
     ));
+}
+
+#[test]
+fn cached_harfrust_font_and_face_meta_cache_lock_free_for_bundled_and_system_entries() {
+    let reg = FontRegistry::new(DiscoveryMode::BundledAndSystem);
+    let resolved = reg
+        .resolve(&FontResolveQuery {
+            family: "Carlito",
+            weight: FontWeight::NORMAL,
+            italic: false,
+            fallback_chain: &[],
+        })
+        .expect("resolve bundled Carlito");
+
+    // Bundled entry initializes and returns the same cached Arc<harfrust::Font> and CachedFaceMeta.
+    let hf1 = reg
+        .cached_harfrust_font(resolved.key)
+        .expect("bundled harfrust");
+    let hf2 = reg
+        .cached_harfrust_font(resolved.key)
+        .expect("bundled harfrust cached");
+    assert!(std::sync::Arc::ptr_eq(&hf1, &hf2));
+    let meta = reg.face_meta(resolved.key).expect("bundled face meta");
+    assert!(meta.upem > 0);
+
+    // System-cache entry also uses per-entry OnceLock without needing a separate RwLock map.
+    let (sample_bytes, sample_idx) = reg.font_bytes(resolved.key).expect("sample bytes");
+    let sys_key = FontKey(0xCAFE_BABE_1234_5678);
+    {
+        let mut cache = reg
+            .system_cache
+            .as_ref()
+            .expect("system cache")
+            .write()
+            .expect("write lock");
+        cache
+            .faces
+            .insert(sys_key, FontDataEntry::new(sample_bytes, sample_idx));
+    }
+    let sys_hf1 = reg.cached_harfrust_font(sys_key).expect("system harfrust");
+    let sys_hf2 = reg
+        .cached_harfrust_font(sys_key)
+        .expect("system harfrust cached");
+    assert!(std::sync::Arc::ptr_eq(&sys_hf1, &sys_hf2));
+    let sys_meta = reg.face_meta(sys_key).expect("system face meta");
+    assert_eq!(sys_meta.upem, meta.upem);
+
+    // Unknown key returns None cleanly.
+    let missing = FontKey(0xDEAD_BEEF_0000_0001);
+    assert!(reg.cached_harfrust_font(missing).is_none());
+    assert!(reg.face_meta(missing).is_none());
 }

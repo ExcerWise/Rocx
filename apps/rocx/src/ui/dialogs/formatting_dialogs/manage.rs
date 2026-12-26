@@ -436,6 +436,7 @@ pub(in super::super) fn build_manage_sources_dialog(
 
     let w_new = weak.clone();
     let w_del = weak.clone();
+    let w_zot = weak.clone();
     let left_col = v_flex()
         .w(px(300.0))
         .flex_shrink_0()
@@ -494,6 +495,38 @@ pub(in super::super) fn build_manage_sources_dialog(
                             }
                         });
                     }),
+                )
+                .child(
+                    Button::new("bib-import-zotero-btn")
+                        .outline()
+                        .disabled(st.read_only)
+                        .icon(lucide_15_icon(IconName::BookOpen))
+                        .label(cat.translate("dialogs.manageSources.importFromZotero"))
+                        .on_click(move |_, window, app| {
+                            let _ = w_zot.update(app, |view, cx| {
+                                let cached =
+                                    crate::zotero_bridge::collect_document_cached_items(view, "");
+                                if cached.is_empty() {
+                                    view.dialog_host.manage_sources.validation_error = Some(
+                                        rocx_i18n::catalog(view.state.session.locale())
+                                            .translate("dialogs.zotero.noResults"),
+                                    );
+                                    cx.notify();
+                                    return;
+                                }
+                                let raw_items: Vec<serde_json::Value> =
+                                    cached.into_iter().map(|i| i.csl_json).collect();
+                                if let Ok(id) =
+                                    rocx_contracts::CommandId::new("zotero.importToOoxmlSources")
+                                {
+                                    let req = rocx_commands::CommandRequest::new(
+                                        id,
+                                        serde_json::json!({ "items": raw_items }),
+                                    );
+                                    run_manage_sources_action(view, req, None, window, cx);
+                                }
+                            });
+                        }),
                 ),
         )
         .child(render_manage_sources_preview(st, cat, cx));

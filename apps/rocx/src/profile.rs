@@ -22,7 +22,8 @@ use rocx_contracts::{
     AuthorIdentity, ComplianceConfig, CompliancePackInfo, DictionaryPackInfo, DictionaryPackSource,
     DocumentViewMode, GridConfig, LanguageToolConfig, MAX_DISABLED_COMPLIANCE_RULES,
     PageSpreadMode, PaneDockSide, ProofRuleConfig, ResourceLimits, UiScale, UiThemePreference,
-    WordCountMethod,
+    WordCountMethod, ZOTERO_DEFAULT_LOCAL_ENDPOINT, ZOTERO_DEFAULT_LOCALE, ZOTERO_DEFAULT_STYLE_ID,
+    ZOTERO_MAX_TIMEOUT_MS, ZOTERO_MIN_TIMEOUT_MS, ZoteroConfig,
 };
 use rocx_fonts::{DiscoveryMode, FontRegistry};
 use rocx_i18n::Locale;
@@ -114,6 +115,7 @@ pub use self::startup_session_registries::{
     open_document_session, resolve_default_author, resolve_version_store,
     sync_profile_custom_dictionary, sync_profile_proofing_settings,
     sync_profile_user_compliance_packs, sync_profile_user_dictionaries,
+    sync_profile_zotero_settings,
 };
 use self::startup_session_registries::{resolve_sandboxed_read_path, resolve_sandboxed_write_path};
 
@@ -488,6 +490,8 @@ pub struct DesktopSettings {
     #[serde(default)]
     pub languagetool: LanguageToolConfig,
     #[serde(default)]
+    pub zotero: ZoteroConfig,
+    #[serde(default)]
     pub toolbar_layouts: ToolbarLayouts,
     #[serde(default)]
     pub default_paste_mode: DefaultPasteMode,
@@ -571,6 +575,7 @@ impl Default for DesktopSettings {
             proofing_rules: ProofRuleConfig::default(),
             compliance: ComplianceConfig::default(),
             languagetool: LanguageToolConfig::default(),
+            zotero: ZoteroConfig::default(),
             toolbar_layouts: ToolbarLayouts::new(),
             default_paste_mode: DefaultPasteMode::default(),
             last_paste_special_mode: None,
@@ -657,6 +662,26 @@ impl DesktopSettings {
         }
     }
 
+    /// Sanitizes non-secret `zotero` integration settings loaded from or saved to disk.
+    pub fn sanitize_zotero_settings(&mut self) {
+        self.zotero.timeout_ms = self
+            .zotero
+            .timeout_ms
+            .clamp(ZOTERO_MIN_TIMEOUT_MS, ZOTERO_MAX_TIMEOUT_MS);
+        self.zotero.local_endpoint = self.zotero.local_endpoint.trim().to_owned();
+        if self.zotero.local_endpoint.is_empty() || self.zotero.validate().is_err() {
+            self.zotero.local_endpoint = ZOTERO_DEFAULT_LOCAL_ENDPOINT.to_owned();
+            self.zotero.allow_remote_local = false;
+        }
+        if self.zotero.default_style_id.trim().is_empty() {
+            self.zotero.default_style_id = ZOTERO_DEFAULT_STYLE_ID.to_owned();
+        }
+        if self.zotero.default_locale.trim().is_empty() {
+            self.zotero.default_locale = ZOTERO_DEFAULT_LOCALE.to_owned();
+        }
+        self.zotero.web_user_id = self.zotero.web_user_id.trim().to_owned();
+    }
+
     /// Loads bounded `settings.json` from `path`, returning `Default` when missing.
     pub fn load(path: &Path) -> Result<Self, ProfileError> {
         reject_if_symlink(path)?;
@@ -685,6 +710,7 @@ impl DesktopSettings {
                     crate::ui::classic::sanitize_classic_toolbar_rows(&parsed.classic_toolbar_rows);
                 parsed.sanitize_pane_fields();
                 parsed.sanitize_proofing_settings();
+                parsed.sanitize_zotero_settings();
                 parsed.document_library =
                     sanitize_document_library_settings(&parsed.document_library);
                 parsed.dismissed_update_version =
@@ -714,6 +740,7 @@ impl DesktopSettings {
         sync_qat_into_toolbar_layouts(&sanitized.qat_slots, &mut sanitized.toolbar_layouts);
         sanitized.sanitize_pane_fields();
         sanitized.sanitize_proofing_settings();
+        sanitized.sanitize_zotero_settings();
         sanitized.document_library =
             sanitize_document_library_settings(&sanitized.document_library);
         sanitized.dismissed_update_version =

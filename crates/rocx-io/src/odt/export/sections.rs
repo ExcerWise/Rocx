@@ -182,19 +182,7 @@ pub(super) fn split_body_sections<'a>(
     out
 }
 
-fn is_bare_sect_break_para(p: &OoxmlElement) -> bool {
-    for child in child_elements(p) {
-        if !child.is_wml("pPr") {
-            return false;
-        }
-        for p_child in child_elements(child) {
-            if !matches!(p_child.local_name.as_ref(), "sectPr" | "rPr" | "pPrChange") {
-                return false;
-            }
-        }
-    }
-    true
-}
+use crate::shared::is_bare_sect_break_para;
 
 fn parse_sect_pr(
     sp: &OoxmlElement,

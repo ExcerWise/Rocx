@@ -546,3 +546,28 @@ fn base64_decode_1x1_png() -> Vec<u8> {
         0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ]
 }
+
+#[test]
+fn dos_stem_and_verbatim_prefix_helpers_cover_boundaries() {
+    for reserved in [
+        "CON", "con", "Prn", "AUX", "nul", "COM1", "com9", "LPT1", "lpt9",
+    ] {
+        assert!(super::is_reserved_dos_stem(reserved), "{reserved}");
+    }
+    for ok in ["", "COM0", "LPT0", "COM10", "CONSOLE", "AUX1", "NULLED"] {
+        assert!(!super::is_reserved_dos_stem(ok), "{ok}");
+    }
+
+    let plain = PathBuf::from("relative/doc.docx");
+    assert_eq!(super::strip_verbatim_disk_prefix(plain.clone()), plain);
+
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            super::strip_verbatim_disk_prefix(PathBuf::from(r"\\?\C:\docs\a.docx")),
+            PathBuf::from(r"C:\docs\a.docx")
+        );
+        let long = PathBuf::from(format!(r"\\?\C:\{}\a.docx", "x".repeat(250)));
+        assert_eq!(super::strip_verbatim_disk_prefix(long.clone()), long);
+    }
+}

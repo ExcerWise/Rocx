@@ -24,3 +24,5 @@ pub mod tile_cache;
 pub mod ui;
 pub mod updater;
 pub mod win_res;
+pub mod zotero_bridge;
+pub mod zotero_secrets;

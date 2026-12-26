@@ -58,8 +58,8 @@ use self::windows_lnk::{
     broadcast_environment_change, create_windows_lnk, from_wide_slice,
     notify_shell_associations_changed, process_image_path, reg_delete_tree, reg_delete_value,
     reg_query_string, reg_set_dword, reg_set_empty_none, reg_set_string_typed, reg_set_sz,
-    register_extra_association, register_prog_id, root_hkey, to_wide,
-    unregister_extra_association, unregister_prog_id_and_exts,
+    register_extra_association, register_prog_id, root_hkey, to_wide, unregister_extra_association,
+    unregister_prog_id_and_exts,
 };
 
 // --- Minimal COM ABI vtable bindings for Shell Link (.lnk) with AppUserModelID ---
@@ -200,34 +200,14 @@ impl SystemBackend for WindowsBackend {
     ) -> Result<Vec<PathBuf>, InstallError> {
         let paths = self.default_paths(identity, scope)?;
         let target_exe = self.desktop_executable_path(identity, install_dir);
-        let mut created = Vec::new();
-        let lnk_name = format!("{}.lnk", identity.edition.display_name);
-
-        if let Some(start_menu) = paths.applications_dir {
-            let lnk = start_menu.join(&lnk_name);
-            create_windows_lnk(
-                &lnk,
-                &target_exe,
-                None,
-                install_dir,
-                &identity.description,
-                &identity.bundle_id,
-            )?;
-            created.push(lnk);
-        }
-        if desktop_shortcut && let Some(desktop) = paths.desktop_dir {
-            let lnk = desktop.join(&lnk_name);
-            create_windows_lnk(
-                &lnk,
-                &target_exe,
-                None,
-                install_dir,
-                &identity.description,
-                &identity.bundle_id,
-            )?;
-            created.push(lnk);
-        }
-        Ok(created)
+        create_shortcuts_in_dirs(
+            identity,
+            install_dir,
+            &target_exe,
+            paths.applications_dir.as_deref(),
+            paths.desktop_dir.as_deref(),
+            desktop_shortcut,
+        )
     }
 
     fn remove_shortcuts_and_links(
@@ -237,19 +217,13 @@ impl SystemBackend for WindowsBackend {
         _install_dir: &Path,
         recorded: &[PathBuf],
     ) -> Result<(), InstallError> {
-        for p in recorded {
-            if p.exists() {
-                let _ = fs::remove_file(p);
-            }
-        }
         let paths = self.default_paths(identity, scope)?;
-        let lnk_name = format!("{}.lnk", identity.edition.display_name);
-        if let Some(start_menu) = paths.applications_dir {
-            let _ = fs::remove_file(start_menu.join(&lnk_name));
-        }
-        if let Some(desktop) = paths.desktop_dir {
-            let _ = fs::remove_file(desktop.join(&lnk_name));
-        }
+        remove_shortcuts_in_dirs(
+            identity,
+            paths.applications_dir.as_deref(),
+            paths.desktop_dir.as_deref(),
+            recorded,
+        );
         Ok(())
     }
 
@@ -264,14 +238,7 @@ impl SystemBackend for WindowsBackend {
             InstallScope::User => "Environment",
             InstallScope::System => r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
         };
-        let existing = reg_query_string(root, subkey, Some("Path")).unwrap_or_default();
-        let dir_str = cli_dir.to_string_lossy();
-        let updated = update_path_env_string(&existing, &dir_str, ';', add, true);
-        if updated != existing {
-            reg_set_string_typed(root, subkey, Some("Path"), &updated, REG_EXPAND_SZ)?;
-            broadcast_environment_change();
-        }
-        Ok(add)
+        update_path_under(root, subkey, cli_dir, add, true)
     }
 
     fn apply_associations(
@@ -283,98 +250,15 @@ impl SystemBackend for WindowsBackend {
         selection: &AssociationSelection,
         previous_handlers: &BTreeMap<String, Option<String>>,
     ) -> Result<AssociationApplyOutcome, InstallError> {
-        let root = root_hkey(scope);
-        let exe_filename = desktop_exe
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(identity.edition.binary_name);
-        let cap_key = format!("Software\\{}\\Capabilities", identity.app_folder_name);
-        let cap_assoc_key = format!("{cap_key}\\FileAssociations");
-        let supported_types_key =
-            format!("Software\\Classes\\Applications\\{exe_filename}\\SupportedTypes");
-
-        for spec in ASSOCIATION_CATALOG {
-            if !selection.contains(&spec.format) {
-                unregister_prog_id_and_exts(
-                    root,
-                    identity,
-                    spec,
-                    &cap_assoc_key,
-                    &supported_types_key,
-                )?;
-            }
-        }
-
-        if selection.is_empty() {
-            reg_delete_value(
-                root,
-                "Software\\RegisteredApplications",
-                &identity.registered_app_name,
-            );
-            reg_delete_tree(root, &cap_key)?;
-            reg_delete_tree(
-                root,
-                &format!("Software\\Classes\\Applications\\{exe_filename}"),
-            )?;
-            notify_shell_associations_changed();
-            return Ok(AssociationApplyOutcome {
-                previous_handlers: previous_handlers.clone(),
-                notes: Vec::new(),
-                requires_os_default_apps_confirmation: false,
-            });
-        }
-
-        reg_set_sz(
-            root,
-            &cap_key,
-            Some("ApplicationName"),
-            identity.edition.display_name,
-        )?;
-        reg_set_sz(
-            root,
-            &cap_key,
-            Some("ApplicationDescription"),
-            &identity.description,
-        )?;
-        reg_set_sz(
-            root,
-            "Software\\RegisteredApplications",
-            Some(&identity.registered_app_name),
-            &cap_key,
-        )?;
-        reg_set_sz(
-            root,
-            &format!("Software\\Classes\\Applications\\{exe_filename}\\shell\\open\\command"),
-            None,
-            &format!("\"{}\" -- \"%1\"", desktop_exe.to_string_lossy()),
-        )?;
-
-        for spec in selection.specs() {
-            let prog_id = identity.windows_prog_id(spec);
-            register_prog_id(root, identity, spec, desktop_exe)?;
-            for ext in spec.extensions {
-                let dotted = format!(".{ext}");
-                reg_set_sz(root, &cap_assoc_key, Some(&dotted), &prog_id)?;
-                reg_set_sz(root, &supported_types_key, Some(&dotted), "")?;
-                reg_set_empty_none(
-                    root,
-                    &format!("Software\\Classes\\{dotted}\\OpenWithProgids"),
-                    &prog_id,
-                )?;
-            }
-        }
-        for extra in &identity.extra_associations {
-            register_extra_association(root, identity, extra, desktop_exe)?;
-        }
-
-        notify_shell_associations_changed();
-        Ok(AssociationApplyOutcome {
-            previous_handlers: previous_handlers.clone(),
-            notes: vec![
-                "Registered ProgIDs, OpenWithProgids, and RegisteredApplications. Windows 10/11 protects UserChoice defaults; use Settings -> Default Apps to confirm defaults if another app currently owns a type.".to_owned(),
-            ],
-            requires_os_default_apps_confirmation: true,
-        })
+        apply_associations_under(
+            root_hkey(scope),
+            "Software",
+            identity,
+            desktop_exe,
+            selection,
+            previous_handlers,
+            true,
+        )
     }
 
     fn remove_associations(
@@ -384,37 +268,7 @@ impl SystemBackend for WindowsBackend {
         _install_dir: &Path,
         _previous_handlers: &BTreeMap<String, Option<String>>,
     ) -> Result<(), InstallError> {
-        let root = root_hkey(scope);
-        let exe_filename = identity.desktop_exe_name(true);
-        let cap_key = format!("Software\\{}\\Capabilities", identity.app_folder_name);
-        let cap_assoc_key = format!("{cap_key}\\FileAssociations");
-        let supported_types_key =
-            format!("Software\\Classes\\Applications\\{exe_filename}\\SupportedTypes");
-
-        for spec in ASSOCIATION_CATALOG {
-            unregister_prog_id_and_exts(
-                root,
-                identity,
-                spec,
-                &cap_assoc_key,
-                &supported_types_key,
-            )?;
-        }
-        for extra in &identity.extra_associations {
-            unregister_extra_association(root, identity, extra)?;
-        }
-        reg_delete_value(
-            root,
-            "Software\\RegisteredApplications",
-            &identity.registered_app_name,
-        );
-        reg_delete_tree(root, &format!("Software\\{}", identity.app_folder_name))?;
-        reg_delete_tree(
-            root,
-            &format!("Software\\Classes\\Applications\\{exe_filename}"),
-        )?;
-        notify_shell_associations_changed();
-        Ok(())
+        remove_associations_under(root_hkey(scope), "Software", identity, true)
     }
 
     fn query_registered_associations(
@@ -423,20 +277,7 @@ impl SystemBackend for WindowsBackend {
         scope: InstallScope,
         _desktop_exe: &Path,
     ) -> Result<AssociationSelection, InstallError> {
-        let root = root_hkey(scope);
-        let cap_assoc_key = format!(
-            "Software\\{}\\Capabilities\\FileAssociations",
-            identity.app_folder_name
-        );
-        let mut formats = Vec::new();
-        for spec in ASSOCIATION_CATALOG {
-            let prog_id = identity.windows_prog_id(spec);
-            let dotted = format!(".{}", spec.extensions[0]);
-            if reg_query_string(root, &cap_assoc_key, Some(&dotted)).is_some_and(|v| v == prog_id) {
-                formats.push(spec.format.clone());
-            }
-        }
-        Ok(AssociationSelection::from_formats(formats))
+        query_registered_associations_under(root_hkey(scope), "Software", identity)
     }
 
     fn register_uninstall_entry(
@@ -446,51 +287,15 @@ impl SystemBackend for WindowsBackend {
         install_dir: &Path,
         estimated_kb: u64,
     ) -> Result<(), InstallError> {
-        let root = root_hkey(scope);
-        let key = format!(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
-            identity.bundle_id
-        );
-        let desktop_exe = self.desktop_executable_path(identity, install_dir);
-        let installer_exe = install_dir.join(identity.installer_exe_name(true));
-        let scope_flag = scope.as_str();
-        let uninstall_cmd = format!(
-            "\"{}\" uninstall --scope {scope_flag}",
-            installer_exe.to_string_lossy()
-        );
-        let modify_cmd = format!("\"{}\"", installer_exe.to_string_lossy());
-
-        reg_set_sz(
-            root,
-            &key,
-            Some("DisplayName"),
-            identity.edition.display_name,
-        )?;
-        reg_set_sz(root, &key, Some("DisplayVersion"), &identity.version)?;
-        reg_set_sz(root, &key, Some("Publisher"), &identity.publisher)?;
-        reg_set_sz(root, &key, Some("URLInfoAbout"), &identity.homepage)?;
-        reg_set_sz(
-            root,
-            &key,
-            Some("DisplayIcon"),
-            &format!("{},0", desktop_exe.to_string_lossy()),
-        )?;
-        reg_set_sz(
-            root,
-            &key,
-            Some("InstallLocation"),
-            &install_dir.to_string_lossy(),
-        )?;
-        reg_set_sz(root, &key, Some("UninstallString"), &uninstall_cmd)?;
-        reg_set_sz(root, &key, Some("ModifyPath"), &modify_cmd)?;
-        reg_set_dword(
-            root,
-            &key,
-            "EstimatedSize",
-            u32::try_from(estimated_kb).unwrap_or(u32::MAX),
-        )?;
-        reg_set_dword(root, &key, "NoRepair", 1)?;
-        Ok(())
+        register_uninstall_entry_under(
+            root_hkey(scope),
+            "Software",
+            identity,
+            scope,
+            install_dir,
+            &self.desktop_executable_path(identity, install_dir),
+            estimated_kb,
+        )
     }
 
     fn remove_uninstall_entry(
@@ -498,12 +303,7 @@ impl SystemBackend for WindowsBackend {
         identity: &InstallIdentity,
         scope: InstallScope,
     ) -> Result<(), InstallError> {
-        let root = root_hkey(scope);
-        let key = format!(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
-            identity.bundle_id
-        );
-        reg_delete_tree(root, &key)
+        remove_uninstall_entry_under(root_hkey(scope), "Software", identity)
     }
 
     fn open_os_default_apps_settings(
@@ -557,3 +357,319 @@ impl SystemBackend for WindowsBackend {
 
 #[cfg(test)]
 mod tests;
+
+fn create_shortcuts_in_dirs(
+    identity: &InstallIdentity,
+    install_dir: &Path,
+    target_exe: &Path,
+    applications_dir: Option<&Path>,
+    desktop_dir: Option<&Path>,
+    desktop_shortcut: bool,
+) -> Result<Vec<PathBuf>, InstallError> {
+    let mut created = Vec::new();
+    let lnk_name = format!("{}.lnk", identity.edition.display_name);
+
+    if let Some(start_menu) = applications_dir {
+        let lnk = start_menu.join(&lnk_name);
+        create_windows_lnk(
+            &lnk,
+            target_exe,
+            None,
+            install_dir,
+            &identity.description,
+            &identity.bundle_id,
+        )?;
+        created.push(lnk);
+    }
+    if desktop_shortcut && let Some(desktop) = desktop_dir {
+        let lnk = desktop.join(&lnk_name);
+        create_windows_lnk(
+            &lnk,
+            target_exe,
+            None,
+            install_dir,
+            &identity.description,
+            &identity.bundle_id,
+        )?;
+        created.push(lnk);
+    }
+    Ok(created)
+}
+
+fn remove_shortcuts_in_dirs(
+    identity: &InstallIdentity,
+    applications_dir: Option<&Path>,
+    desktop_dir: Option<&Path>,
+    recorded: &[PathBuf],
+) {
+    for p in recorded {
+        if p.exists() {
+            let _ = fs::remove_file(p);
+        }
+    }
+    let lnk_name = format!("{}.lnk", identity.edition.display_name);
+    if let Some(start_menu) = applications_dir {
+        let _ = fs::remove_file(start_menu.join(&lnk_name));
+    }
+    if let Some(desktop) = desktop_dir {
+        let _ = fs::remove_file(desktop.join(&lnk_name));
+    }
+}
+
+fn update_path_under(
+    root: HKEY,
+    subkey: &str,
+    cli_dir: &Path,
+    add: bool,
+    broadcast: bool,
+) -> Result<bool, InstallError> {
+    let existing = reg_query_string(root, subkey, Some("Path")).unwrap_or_default();
+    let dir_str = cli_dir.to_string_lossy();
+    let updated = update_path_env_string(&existing, &dir_str, ';', add, true);
+    if updated != existing {
+        reg_set_string_typed(root, subkey, Some("Path"), &updated, REG_EXPAND_SZ)?;
+        if broadcast {
+            broadcast_environment_change();
+        }
+    }
+    Ok(add)
+}
+
+fn apply_associations_under(
+    root: HKEY,
+    software_prefix: &str,
+    identity: &InstallIdentity,
+    desktop_exe: &Path,
+    selection: &AssociationSelection,
+    previous_handlers: &BTreeMap<String, Option<String>>,
+    notify_shell: bool,
+) -> Result<AssociationApplyOutcome, InstallError> {
+    let exe_filename = desktop_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(identity.edition.binary_name);
+    let cap_key = format!(
+        "{software_prefix}\\{}\\Capabilities",
+        identity.app_folder_name
+    );
+    let cap_assoc_key = format!("{cap_key}\\FileAssociations");
+    let classes_prefix = format!("{software_prefix}\\Classes");
+    let supported_types_key =
+        format!("{classes_prefix}\\Applications\\{exe_filename}\\SupportedTypes");
+    let reg_apps_key = format!("{software_prefix}\\RegisteredApplications");
+
+    for spec in ASSOCIATION_CATALOG {
+        if !selection.contains(&spec.format) {
+            unregister_prog_id_and_exts(
+                root,
+                &classes_prefix,
+                identity,
+                spec,
+                &cap_assoc_key,
+                &supported_types_key,
+            )?;
+        }
+    }
+
+    if selection.is_empty() {
+        reg_delete_value(root, &reg_apps_key, &identity.registered_app_name);
+        reg_delete_tree(root, &cap_key)?;
+        reg_delete_tree(
+            root,
+            &format!("{classes_prefix}\\Applications\\{exe_filename}"),
+        )?;
+        if notify_shell {
+            notify_shell_associations_changed();
+        }
+        return Ok(AssociationApplyOutcome {
+            previous_handlers: previous_handlers.clone(),
+            notes: Vec::new(),
+            requires_os_default_apps_confirmation: false,
+        });
+    }
+
+    reg_set_sz(
+        root,
+        &cap_key,
+        Some("ApplicationName"),
+        identity.edition.display_name,
+    )?;
+    reg_set_sz(
+        root,
+        &cap_key,
+        Some("ApplicationDescription"),
+        &identity.description,
+    )?;
+    reg_set_sz(
+        root,
+        &reg_apps_key,
+        Some(&identity.registered_app_name),
+        &cap_key,
+    )?;
+    reg_set_sz(
+        root,
+        &format!("{classes_prefix}\\Applications\\{exe_filename}\\shell\\open\\command"),
+        None,
+        &format!("\"{}\" -- \"%1\"", desktop_exe.to_string_lossy()),
+    )?;
+
+    for spec in selection.specs() {
+        let prog_id = identity.windows_prog_id(spec);
+        register_prog_id(root, &classes_prefix, identity, spec, desktop_exe)?;
+        for ext in spec.extensions {
+            let dotted = format!(".{ext}");
+            reg_set_sz(root, &cap_assoc_key, Some(&dotted), &prog_id)?;
+            reg_set_sz(root, &supported_types_key, Some(&dotted), "")?;
+            reg_set_empty_none(
+                root,
+                &format!("{classes_prefix}\\{dotted}\\OpenWithProgids"),
+                &prog_id,
+            )?;
+        }
+    }
+    for extra in &identity.extra_associations {
+        register_extra_association(root, &classes_prefix, identity, extra, desktop_exe)?;
+    }
+
+    if notify_shell {
+        notify_shell_associations_changed();
+    }
+    Ok(AssociationApplyOutcome {
+        previous_handlers: previous_handlers.clone(),
+        notes: vec![
+            "Registered ProgIDs, OpenWithProgids, and RegisteredApplications. Windows 10/11 protects UserChoice defaults; use Settings -> Default Apps to confirm defaults if another app currently owns a type.".to_owned(),
+        ],
+        requires_os_default_apps_confirmation: true,
+    })
+}
+
+fn remove_associations_under(
+    root: HKEY,
+    software_prefix: &str,
+    identity: &InstallIdentity,
+    notify_shell: bool,
+) -> Result<(), InstallError> {
+    let exe_filename = identity.desktop_exe_name(true);
+    let cap_key = format!(
+        "{software_prefix}\\{}\\Capabilities",
+        identity.app_folder_name
+    );
+    let cap_assoc_key = format!("{cap_key}\\FileAssociations");
+    let classes_prefix = format!("{software_prefix}\\Classes");
+    let supported_types_key =
+        format!("{classes_prefix}\\Applications\\{exe_filename}\\SupportedTypes");
+    let reg_apps_key = format!("{software_prefix}\\RegisteredApplications");
+
+    for spec in ASSOCIATION_CATALOG {
+        unregister_prog_id_and_exts(
+            root,
+            &classes_prefix,
+            identity,
+            spec,
+            &cap_assoc_key,
+            &supported_types_key,
+        )?;
+    }
+    for extra in &identity.extra_associations {
+        unregister_extra_association(root, &classes_prefix, identity, extra)?;
+    }
+    reg_delete_value(root, &reg_apps_key, &identity.registered_app_name);
+    reg_delete_tree(
+        root,
+        &format!("{software_prefix}\\{}", identity.app_folder_name),
+    )?;
+    reg_delete_tree(
+        root,
+        &format!("{classes_prefix}\\Applications\\{exe_filename}"),
+    )?;
+    if notify_shell {
+        notify_shell_associations_changed();
+    }
+    Ok(())
+}
+
+fn query_registered_associations_under(
+    root: HKEY,
+    software_prefix: &str,
+    identity: &InstallIdentity,
+) -> Result<AssociationSelection, InstallError> {
+    let cap_assoc_key = format!(
+        "{software_prefix}\\{}\\Capabilities\\FileAssociations",
+        identity.app_folder_name
+    );
+    let mut formats = Vec::new();
+    for spec in ASSOCIATION_CATALOG {
+        let prog_id = identity.windows_prog_id(spec);
+        let dotted = format!(".{}", spec.extensions[0]);
+        if reg_query_string(root, &cap_assoc_key, Some(&dotted)).is_some_and(|v| v == prog_id) {
+            formats.push(spec.format.clone());
+        }
+    }
+    Ok(AssociationSelection::from_formats(formats))
+}
+
+fn register_uninstall_entry_under(
+    root: HKEY,
+    software_prefix: &str,
+    identity: &InstallIdentity,
+    scope: InstallScope,
+    install_dir: &Path,
+    desktop_exe: &Path,
+    estimated_kb: u64,
+) -> Result<(), InstallError> {
+    let key = format!(
+        "{software_prefix}\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
+        identity.bundle_id
+    );
+    let installer_exe = install_dir.join(identity.installer_exe_name(true));
+    let scope_flag = scope.as_str();
+    let uninstall_cmd = format!(
+        "\"{}\" uninstall --scope {scope_flag}",
+        installer_exe.to_string_lossy()
+    );
+    let modify_cmd = format!("\"{}\"", installer_exe.to_string_lossy());
+
+    reg_set_sz(
+        root,
+        &key,
+        Some("DisplayName"),
+        identity.edition.display_name,
+    )?;
+    reg_set_sz(root, &key, Some("DisplayVersion"), &identity.version)?;
+    reg_set_sz(root, &key, Some("Publisher"), &identity.publisher)?;
+    reg_set_sz(root, &key, Some("URLInfoAbout"), &identity.homepage)?;
+    reg_set_sz(
+        root,
+        &key,
+        Some("DisplayIcon"),
+        &format!("{},0", desktop_exe.to_string_lossy()),
+    )?;
+    reg_set_sz(
+        root,
+        &key,
+        Some("InstallLocation"),
+        &install_dir.to_string_lossy(),
+    )?;
+    reg_set_sz(root, &key, Some("UninstallString"), &uninstall_cmd)?;
+    reg_set_sz(root, &key, Some("ModifyPath"), &modify_cmd)?;
+    reg_set_dword(
+        root,
+        &key,
+        "EstimatedSize",
+        u32::try_from(estimated_kb).unwrap_or(u32::MAX),
+    )?;
+    reg_set_dword(root, &key, "NoRepair", 1)?;
+    Ok(())
+}
+
+fn remove_uninstall_entry_under(
+    root: HKEY,
+    software_prefix: &str,
+    identity: &InstallIdentity,
+) -> Result<(), InstallError> {
+    let key = format!(
+        "{software_prefix}\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
+        identity.bundle_id
+    );
+    reg_delete_tree(root, &key)
+}

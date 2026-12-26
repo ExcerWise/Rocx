@@ -94,12 +94,15 @@ use self::redact_rect::{
 mod story_redact_plan;
 pub(crate) use self::story_redact_plan::markup_mode_str;
 use self::story_redact_plan::{
-    apply_redact_plan_atomically, exec_redact_export_flattened_pdf, find_comment_anchor_paragraph,
-    find_group_paragraph, import_docx_for_compare, move_selection_to_part_paragraph,
-    serialize_change_group, serialize_comment_thread, story_scope_for_part_id,
-    validate_comment_id_param, validate_comment_text_param,
+    apply_redact_plan_atomically, exec_redact_export_flattened_pdf, import_docx_for_compare,
+    serialize_change_group, serialize_comment_thread, validate_comment_id_param,
+    validate_comment_text_param,
 };
 pub(super) use self::story_redact_plan::{compare_stats_json, parse_compare_options};
+pub use self::story_redact_plan::{
+    find_comment_anchor_in_part, find_comment_anchor_paragraph, find_group_paragraph,
+    first_paragraph_descendant, move_selection_to_part_paragraph, story_scope_for_part_id,
+};
 
 #[derive(Default)]
 struct RedactPlan {

@@ -18,6 +18,7 @@ pub mod pdf_export;
 pub mod pdf_import;
 pub mod registry;
 pub mod rtf;
+pub(crate) mod shared;
 pub mod txt;
 pub mod wpd;
 

@@ -264,6 +264,7 @@ fn render_odf_document(
         table_depth: 0,
         table_seq: 0,
         note_depth: 0,
+        zotero_seq: 0,
         cancel: &opts.cancel,
         warnings: &mut warnings,
     };
@@ -301,7 +302,12 @@ fn render_odf_document(
     drop(story_ctx);
 
     let core_lang = read_core_language(pkg);
-    let meta_inner_xml = build_meta_inner_xml(&metadata, core_lang.as_deref(), &mut warnings)?;
+    let mut meta_inner_xml = build_meta_inner_xml(&metadata, core_lang.as_deref(), &mut warnings)?;
+    if let Some(close_pos) = meta_inner_xml.rfind("</office:meta>") {
+        let mut zotero_meta = String::new();
+        crate::odt::zotero::append_zotero_user_defined_meta(pkg, &mut zotero_meta)?;
+        meta_inner_xml.insert_str(close_pos, &zotero_meta);
+    }
 
     let mut list_styles_xml = String::new();
     if flat_xml {

@@ -10,8 +10,7 @@ use rocx_store::{
     CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES,
     DRAWINGML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, PIC_NS, REL_TYPE_IMAGE,
     REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, RELS_NS, StoreError, WML_NS,
-    WP_NS, WarningCollector, escape_xml, escape_xml_attr, is_valid_xml_text,
-    write_zip_deterministic,
+    WP_NS, WarningCollector, escape_xml, escape_xml_attr, write_zip_deterministic,
 };
 
 use crate::pdf_import::structure::{
@@ -123,7 +122,12 @@ impl<'a> DocxBuildState<'a> {
         Ok(())
     }
 
-    fn append_table(&mut self, table: &DocTable, opts: &ImportOptions, page_width_pt: f64) -> Result<(), IoError> {
+    fn append_table(
+        &mut self,
+        table: &DocTable,
+        opts: &ImportOptions,
+        page_width_pt: f64,
+    ) -> Result<(), IoError> {
         if table.col_widths_pt.is_empty() || table.rows.is_empty() {
             return Ok(());
         }
@@ -460,9 +464,7 @@ fn append_paragraph_spacing_xml(
 ) {
     // A terminal hyphen or ambiguous boundary followed by another paragraph must
     // remain distinguishable from a wrapped compound on PDF extraction.
-    if needs_boundary_gap
-        && let Some(last) = para.runs.iter().rev().find(|r| !r.text.is_empty())
-    {
+    if needs_boundary_gap && let Some(last) = para.runs.iter().rev().find(|r| !r.text.is_empty()) {
         let mut attrs = String::new();
         if para.space_before_pt > 0.5 {
             let before = (para.space_before_pt * TWIPS_PER_PT)
@@ -656,32 +658,7 @@ fn compute_drawing_emu(img: &DocImage) -> (i64, i64) {
     (w.max(1), h.max(1))
 }
 
-fn sanitize_xml_10_text(raw: &str) -> (Cow<'_, str>, bool) {
-    if is_valid_xml_text(raw) {
-        return (Cow::Borrowed(raw), false);
-    }
-    let cleaned: String = raw
-        .chars()
-        .map(|c| {
-            if matches!(
-                c as u32,
-                0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
-            ) {
-                c
-            } else {
-                '\u{FFFD}'
-            }
-        })
-        .collect();
-    (Cow::Owned(cleaned), true)
-}
-
-fn needs_xml_space_preserve(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    matches!(bytes.first(), Some(b' ' | b'\t' | b'\r' | b'\n'))
-        || matches!(bytes.last(), Some(b' ' | b'\t' | b'\r' | b'\n'))
-        || bytes.contains(&b'\t')
-}
+use crate::shared::{needs_xml_space_preserve, sanitize_xml_10_text};
 
 fn build_content_types_xml(has_png: bool) -> String {
     let png_default = if has_png {
@@ -716,18 +693,29 @@ fn build_doc_rels_xml(image_rels: &[(String, String)]) -> Result<String, IoError
     Ok(xml)
 }
 
-fn fit_short_labels(table: &DocTable, col_twips: &mut [u32], page_width_pt: f64, opts: &ImportOptions) -> Result<(), IoError> {
+fn fit_short_labels(
+    table: &DocTable,
+    col_twips: &mut [u32],
+    page_width_pt: f64,
+    opts: &ImportOptions,
+) -> Result<(), IoError> {
     let page = page_width_twips(page_width_pt);
     let usable = page - 2 * (page / 8).clamp(180, 1_440);
-    let mut spare = col_twips.iter().fold(usable, |left, width| left.saturating_sub(*width));
+    let mut spare = col_twips
+        .iter()
+        .fold(usable, |left, width| left.saturating_sub(*width));
     // A tight PDF grid can omit the cell margins that Word adds on both
     // sides. Reserve enough space for short labels, even across color runs.
     for row in &table.rows {
-        if spare == 0 { break; }
+        if spare == 0 {
+            break;
+        }
         opts.cancel.check()?;
         let mut column = 0usize;
         for cell in &row.cells {
-            let Some(width) = col_twips.get_mut(column) else { break };
+            let Some(width) = col_twips.get_mut(column) else {
+                break;
+            };
             let span = cell.col_span.max(1);
             column = column.saturating_add(span);
             if span != 1 || *width >= 960 {
@@ -735,8 +723,14 @@ fn fit_short_labels(table: &DocTable, col_twips: &mut [u32], page_width_pt: f64,
             }
             for para in &cell.paragraphs {
                 let letters = para.runs.iter().flat_map(|run| run.text.chars());
-                let count = letters.take(3).take_while(char::is_ascii_alphanumeric).count();
-                if count == 0 || count > 2 || para.runs.iter().map(|r| r.text.len()).sum::<usize>() != count {
+                let count = letters
+                    .take(3)
+                    .take_while(char::is_ascii_alphanumeric)
+                    .count();
+                if count == 0
+                    || count > 2
+                    || para.runs.iter().map(|r| r.text.len()).sum::<usize>() != count
+                {
                     continue;
                 }
                 let size = para.runs.iter().map(|r| r.font_size_pt).fold(0.0, f64::max);
@@ -772,7 +766,9 @@ fn widen_borderless_cols_for_cell_margins(col_twips: &mut [u32], page_width_pt: 
 }
 
 fn page_width_twips(page_width_pt: f64) -> u32 {
-    (page_width_pt * TWIPS_PER_PT).round().clamp(1_440.0, 31_680.0) as u32
+    (page_width_pt * TWIPS_PER_PT)
+        .round()
+        .clamp(1_440.0, 31_680.0) as u32
 }
 
 #[cfg(test)]

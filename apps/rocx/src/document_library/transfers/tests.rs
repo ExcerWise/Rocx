@@ -144,3 +144,20 @@ fn transfer_rejects_same_folder_read_only_sandbox_and_open_source() {
     assert!(src.is_file());
     assert!(!dir.join("one.docx").exists());
 }
+
+#[test]
+fn transfer_rejects_destination_without_parent_directory_instead_of_panicking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("source.docx");
+    fs::write(&src, b"payload").unwrap();
+    let sandbox = PathSandbox::unrestricted();
+    let err = transfer(&src, Path::new("/"), true, None, &sandbox, None)
+        .expect_err("root destination must return error rather than panic");
+    assert!(
+        matches!(
+            err.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::AlreadyExists | io::ErrorKind::Other
+        ),
+        "unexpected error kind: {err:?}"
+    );
+}

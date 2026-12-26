@@ -230,17 +230,7 @@ pub(super) fn find_related_part_id(
 }
 
 pub(super) fn relative_target_from(owner: &PartId, target: &PartId) -> String {
-    match owner.as_str().rsplit_once('/') {
-        Some((owner_dir, _)) => {
-            let prefix = format!("{owner_dir}/");
-            if let Some(rest) = target.as_str().strip_prefix(&prefix) {
-                rest.to_owned()
-            } else {
-                format!("/{}", target.as_str())
-            }
-        }
-        None => target.as_str().to_owned(),
-    }
+    crate::package_edit::relative_target_from(owner, target)
 }
 
 pub(super) fn ensure_rel_to_part(

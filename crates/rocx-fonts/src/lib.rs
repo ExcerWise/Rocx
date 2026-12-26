@@ -19,8 +19,8 @@ pub mod symbol;
 pub mod vertical;
 
 pub use embed::{
-    FontEmbedPermission, PreparedEmbeddedOdttf, deterministic_odttf_guid,
-    inspect_embed_permission, obfuscate_odttf, prepare_embedded_odttf,
+    FontEmbedPermission, PreparedEmbeddedOdttf, deterministic_odttf_guid, inspect_embed_permission,
+    obfuscate_odttf, prepare_embedded_odttf,
 };
 pub use limits::{
     DEFAULT_SHAPE_CACHE_CAPACITY, MAX_CUSTOM_METRIC_TWINS, MAX_EMBEDDED_FONT_BYTES,
@@ -28,10 +28,11 @@ pub use limits::{
     MAX_SHAPE_CACHE_TEXT_BYTES,
 };
 pub use math_metrics::{
-    MathFontMetrics, MathGlyphAssembly, MathGlyphPartPlacement, MathStretchAxis,
-    MathStretchedGlyph,
+    MathFontMetrics, MathGlyphAssembly, MathGlyphPartPlacement, MathStretchAxis, MathStretchedGlyph,
 };
-pub use measurer::{BorrowedTextMeasurer, ShapedTextMeasurer, TextMeasurer};
+pub use measurer::{
+    BorrowedTextMeasurer, CachedBorrowedTextMeasurer, ShapedTextMeasurer, TextMeasurer,
+};
 pub use metrics::{
     WordLineMetricsOverride, authored_average_width, authored_average_width_styled,
     metric_twin_family, word_line_metrics_override,

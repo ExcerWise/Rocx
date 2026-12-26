@@ -616,9 +616,13 @@ pub(super) fn read_wmf_points(p: &[u8], offset: usize) -> Vec<(f64, f64)> {
     let Some(count_u16) = read_le_u16(p, offset) else {
         return Vec::new();
     };
-    let count = usize::from(count_u16).min(MAX_POLYGON_POINTS);
+    let Some(pos_start) = offset.checked_add(2) else {
+        return Vec::new();
+    };
+    let avail = p.len().saturating_sub(pos_start) / 4;
+    let count = usize::from(count_u16).min(MAX_POLYGON_POINTS).min(avail);
     let mut pts = Vec::with_capacity(count);
-    let mut pos = offset + 2;
+    let mut pos = pos_start;
     for _ in 0..count {
         let (Some(x), Some(y)) = (read_le_i16(p, pos), read_le_i16(p, pos + 2)) else {
             break;
@@ -631,11 +635,22 @@ pub(super) fn read_wmf_points(p: &[u8], offset: usize) -> Vec<(f64, f64)> {
 
 pub(super) fn read_wmf_polypolygon(p: &[u8]) -> Option<Vec<Vec<(f64, f64)>>> {
     let num_polys = usize::from(read_le_u16(p, 0)?).min(MAX_POLYGON_POINTS);
+    let counts_end = 2usize.checked_add(num_polys.checked_mul(2)?)?;
+    if p.len() < counts_end {
+        return None;
+    }
     let mut pos = 2usize;
     let mut counts = Vec::with_capacity(num_polys);
+    let mut total_pts = 0usize;
     for _ in 0..num_polys {
-        counts.push(usize::from(read_le_u16(p, pos)?).min(MAX_POLYGON_POINTS));
+        let c = usize::from(read_le_u16(p, pos)?).min(MAX_POLYGON_POINTS);
+        total_pts = total_pts.checked_add(c)?;
+        counts.push(c);
         pos += 2;
+    }
+    let needed_pts_bytes = total_pts.checked_mul(4)?;
+    if p.len().saturating_sub(pos) < needed_pts_bytes {
+        return None;
     }
     let mut polys = Vec::with_capacity(num_polys);
     for c in counts {

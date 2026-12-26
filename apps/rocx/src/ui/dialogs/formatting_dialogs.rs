@@ -96,6 +96,17 @@ pub(crate) use super::dropdown_presets_with_custom;
 const TWIPS_PER_PT: f64 = 20.0;
 const EMU_PER_PT: f64 = 12_700.0;
 
+fn replace_optional_preview_image(
+    slot: &mut Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    next: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    drops: &mut Vec<std::sync::Arc<gpui_kit::RenderImage>>,
+) {
+    if let Some(prev) = slot.take() {
+        drops.push(prev);
+    }
+    *slot = next;
+}
+
 mod font_state;
 pub use self::font_state::{FontDialogState, FontDialogTab};
 

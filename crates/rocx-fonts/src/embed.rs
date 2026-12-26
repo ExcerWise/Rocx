@@ -57,19 +57,14 @@ pub fn inspect_embed_permission(
     let font = FontRef::from_index(sfnt, face_index)
         .map_err(|err| FontError::InvalidFontData(format!("invalid SFNT buffer: {err}")))?;
     let fs_type = font.os2().map(|os2| os2.fs_type()).unwrap_or(0);
-    let has_permissive =
-        (fs_type & (OS2_FS_TYPE_PREVIEW_AND_PRINT | OS2_FS_TYPE_EDITABLE)) != 0;
-    let is_restricted_only =
-        (fs_type & OS2_FS_TYPE_RESTRICTED_LICENSE) != 0 && !has_permissive;
+    let has_permissive = (fs_type & (OS2_FS_TYPE_PREVIEW_AND_PRINT | OS2_FS_TYPE_EDITABLE)) != 0;
+    let is_restricted_only = (fs_type & OS2_FS_TYPE_RESTRICTED_LICENSE) != 0 && !has_permissive;
     let is_bitmap_only = (fs_type & OS2_FS_TYPE_BITMAP_ONLY) != 0;
     if is_restricted_only || is_bitmap_only {
         return Ok((FontEmbedPermission::Restricted, fs_type));
     }
     let subsetting_allowed = (fs_type & OS2_FS_TYPE_NO_SUBSETTING) == 0;
-    Ok((
-        FontEmbedPermission::Allowed { subsetting_allowed },
-        fs_type,
-    ))
+    Ok((FontEmbedPermission::Allowed { subsetting_allowed }, fs_type))
 }
 
 /// Builds a deterministic braced uppercase GUID for ECMA-376 `w:fontKey`.
@@ -275,12 +270,14 @@ fn sfnt_checksum(data: &[u8]) -> u32 {
     sum
 }
 
-type SfntTableEntry = ([u8; 4], Vec<u8>);
-type ParsedSfnt = (u32, Vec<SfntTableEntry>);
+type SfntTableEntry<'a> = ([u8; 4], &'a [u8]);
+type ParsedSfnt<'a> = (u32, Vec<SfntTableEntry<'a>>);
 
-fn parse_sfnt_tables(sfnt: &[u8]) -> Result<ParsedSfnt, FontError> {
+fn parse_sfnt_tables(sfnt: &[u8]) -> Result<ParsedSfnt<'_>, FontError> {
     if sfnt.len() < 12 {
-        return Err(FontError::InvalidFontData("truncated SFNT header".to_owned()));
+        return Err(FontError::InvalidFontData(
+            "truncated SFNT header".to_owned(),
+        ));
     }
     let sfnt_version = read_be_u32(sfnt, 0)?;
     let num_tables = usize::from(read_be_u16(sfnt, 4)?);
@@ -291,7 +288,7 @@ fn parse_sfnt_tables(sfnt: &[u8]) -> Result<ParsedSfnt, FontError> {
         ));
     }
 
-    let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::with_capacity(num_tables + 1);
+    let mut tables: Vec<SfntTableEntry<'_>> = Vec::with_capacity(num_tables + 1);
     for i in 0..num_tables {
         let rec = 12 + i * 16;
         let mut tag = [0u8; 4];
@@ -304,7 +301,7 @@ fn parse_sfnt_tables(sfnt: &[u8]) -> Result<ParsedSfnt, FontError> {
         let data = sfnt
             .get(offset..end)
             .ok_or_else(|| FontError::InvalidFontData("SFNT table out of bounds".to_owned()))?;
-        tables.push((tag, data.to_vec()));
+        tables.push((tag, data));
     }
     Ok((sfnt_version, tables))
 }
@@ -317,14 +314,14 @@ fn extract_standalone_sfnt(sfnt: &[u8], face_index: u32) -> Result<Vec<u8>, Font
         FontError::InvalidFontData(format!("invalid SFNT/TTC face {face_index}: {err}"))
     })?;
     let sfnt_version = font.table_directory.sfnt_version().to_be_bytes();
-    let mut tables: Vec<SfntTableEntry> =
+    let mut tables: Vec<SfntTableEntry<'_>> =
         Vec::with_capacity(font.table_directory.table_records().len());
     for rec in font.table_directory.table_records() {
         let tag = rec.tag().into_bytes();
         let data = font
             .table_data(rec.tag())
             .ok_or_else(|| FontError::InvalidFontData("missing SFNT table in TTC".to_owned()))?;
-        tables.push((tag, data.as_bytes().to_vec()));
+        tables.push((tag, data.as_bytes()));
     }
     assemble_sfnt(u32::from_be_bytes(sfnt_version), tables)
 }
@@ -333,21 +330,18 @@ fn extract_standalone_sfnt(sfnt: &[u8], face_index: u32) -> Result<Vec<u8>, Font
 fn inject_sfnt_table(sfnt: &[u8], new_tag: [u8; 4], payload: &[u8]) -> Result<Vec<u8>, FontError> {
     let (sfnt_version, mut tables) = parse_sfnt_tables(sfnt)?;
     if let Some((_, existing)) = tables.iter_mut().find(|(t, _)| *t == new_tag) {
-        *existing = payload.to_vec();
+        *existing = payload;
     } else {
-        tables.push((new_tag, payload.to_vec()));
+        tables.push((new_tag, payload));
     }
     assemble_sfnt(sfnt_version, tables)
 }
 
-fn assemble_sfnt(sfnt_version: u32, mut tables: Vec<SfntTableEntry>) -> Result<Vec<u8>, FontError> {
+fn assemble_sfnt(
+    sfnt_version: u32,
+    mut tables: Vec<SfntTableEntry<'_>>,
+) -> Result<Vec<u8>, FontError> {
     tables.sort_unstable_by_key(|(tag, _)| *tag);
-
-    if let Some((_, head_data)) = tables.iter_mut().find(|(t, _)| t == b"head")
-        && head_data.len() >= 12
-    {
-        head_data[8..12].copy_from_slice(&0u32.to_be_bytes());
-    }
 
     let n = u16::try_from(tables.len())
         .map_err(|_| FontError::InvalidFontData("too many SFNT tables".to_owned()))?;
@@ -365,7 +359,23 @@ fn assemble_sfnt(sfnt_version: u32, mut tables: Vec<SfntTableEntry>) -> Result<V
     let range_shift = n.saturating_mul(16).saturating_sub(search_range);
 
     let header_and_dir_len = 12 + usize::from(n) * 16;
-    let mut out = vec![0u8; header_and_dir_len];
+    let mut total_len = header_and_dir_len;
+    for (_, data) in &tables {
+        let padded = data.len().checked_add(3).map(|v| v & !3).ok_or_else(|| {
+            FontError::ResourceLimitExceeded("assembled SFNT overflow".to_owned())
+        })?;
+        total_len = total_len.checked_add(padded).ok_or_else(|| {
+            FontError::ResourceLimitExceeded("assembled SFNT overflow".to_owned())
+        })?;
+        if total_len > MAX_EMBEDDED_FONT_BYTES {
+            return Err(FontError::ResourceLimitExceeded(format!(
+                "assembled SFNT ({total_len} bytes) exceeds MAX_EMBEDDED_FONT_BYTES ({MAX_EMBEDDED_FONT_BYTES})"
+            )));
+        }
+    }
+
+    let mut out = Vec::with_capacity(total_len);
+    out.resize(header_and_dir_len, 0);
     out[0..4].copy_from_slice(&sfnt_version.to_be_bytes());
     out[4..6].copy_from_slice(&n.to_be_bytes());
     out[6..8].copy_from_slice(&search_range.to_be_bytes());
@@ -374,17 +384,18 @@ fn assemble_sfnt(sfnt_version: u32, mut tables: Vec<SfntTableEntry>) -> Result<V
 
     let mut head_offset = None;
     for (idx, (tag, data)) in tables.into_iter().enumerate() {
-        let offset = u32::try_from(out.len()).map_err(|_| {
+        let offset_usize = out.len();
+        let offset = u32::try_from(offset_usize).map_err(|_| {
             FontError::ResourceLimitExceeded("assembled SFNT exceeds 4 GiB".to_owned())
         })?;
-        let length = u32::try_from(data.len()).map_err(|_| {
-            FontError::ResourceLimitExceeded("SFNT table exceeds 4 GiB".to_owned())
-        })?;
-        if &tag == b"head" {
-            head_offset = Some(offset as usize);
+        let length = u32::try_from(data.len())
+            .map_err(|_| FontError::ResourceLimitExceeded("SFNT table exceeds 4 GiB".to_owned()))?;
+        out.extend_from_slice(data);
+        if &tag == b"head" && data.len() >= 12 {
+            head_offset = Some(offset_usize);
+            out[offset_usize + 8..offset_usize + 12].copy_from_slice(&0u32.to_be_bytes());
         }
-        let checksum = sfnt_checksum(&data);
-        out.extend_from_slice(&data);
+        let checksum = sfnt_checksum(&out[offset_usize..offset_usize + data.len()]);
         while out.len() % 4 != 0 {
             out.push(0);
         }

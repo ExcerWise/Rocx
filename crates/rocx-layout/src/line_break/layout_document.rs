@@ -398,6 +398,14 @@ pub(super) fn layout_document_internal<'a>(
     let mut settled_state = prev_settlement.clone();
     let mut prev_hf_sig: Vec<(u64, u64)> = Vec::new();
 
+    let single_pass_exact = !field_deps.has_any_field
+        && toc_regions.is_empty()
+        && toa_regions.is_empty()
+        && hf_catalog.parts.is_empty()
+        && note_catalog.footnotes.is_empty()
+        && note_catalog.endnotes.is_empty()
+        && custom_mark_refs.is_empty();
+
     for pass_idx in 0..MAX_NOTE_REFLOW_ATTEMPTS {
         let is_pass_two = pass_idx > 0;
         let pass_res = run_layout_pass(
@@ -438,10 +446,11 @@ pub(super) fn layout_document_internal<'a>(
         final_pages = pass_res.pages;
         final_proof_inputs = pass_res.proof_chunks;
 
-        let fields_ok = pass_idx > 0 && settlement_converged(&prev_settlement, &settled_state);
+        let fields_ok = single_pass_exact
+            || (pass_idx > 0 && settlement_converged(&prev_settlement, &settled_state));
         let marks_ok = pass_res.next_note_marks == note_marks;
         let fn_ok = !pass_res.needs_note_reflow;
-        let hf_ok = pass_idx > 0 && pass_res.hf_heights_sig == prev_hf_sig;
+        let hf_ok = single_pass_exact || (pass_idx > 0 && pass_res.hf_heights_sig == prev_hf_sig);
 
         if fields_ok && marks_ok && fn_ok && hf_ok {
             break;

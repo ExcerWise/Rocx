@@ -29,6 +29,8 @@ const DEFAULT_COL_WIDTH_TWIPS: i32 = 2_400;
 const MAX_TABLE_COLS: usize = 63;
 const MAX_TABLE_ROWS: usize = 4_096;
 const MAX_TABLE_CELLS: usize = 10_000;
+const MAX_TABLE_MATRIX_COLS: usize = 1_024;
+const MAX_TABLE_MATRIX_SLOTS: usize = 262_144;
 const MAX_SPLIT_DIM: usize = 64;
 
 /// Horizontal table alignment (`ST_JcTable`).
@@ -508,6 +510,21 @@ impl TableMatrix {
         }
 
         let num_cols = max_col_end.max(1);
+        if num_cols > MAX_TABLE_MATRIX_COLS {
+            return Err(StoreRejection::InvalidOperation(format!(
+                "table column count {num_cols} exceeds maximum {MAX_TABLE_MATRIX_COLS}"
+            )));
+        }
+        if rows
+            .len()
+            .checked_mul(num_cols)
+            .is_none_or(|total| total > MAX_TABLE_MATRIX_SLOTS)
+        {
+            return Err(StoreRejection::InvalidOperation(format!(
+                "table grid size {}x{num_cols} exceeds maximum {MAX_TABLE_MATRIX_SLOTS} slots",
+                rows.len()
+            )));
+        }
         while grid_widths.len() < num_cols {
             grid_widths.push(DEFAULT_COL_WIDTH_TWIPS);
         }

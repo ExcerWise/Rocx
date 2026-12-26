@@ -196,6 +196,8 @@ pub struct PrivacyScrubOptions {
     /// Preserve accessibility-required Dublin Core properties (`dc:title` and `dc:language`)
     /// when `strip_core_properties` is enabled.
     pub preserve_accessibility_properties: bool,
+    /// Preserve `ZOTERO_PREF_*` custom properties when `strip_custom_properties` is enabled.
+    pub preserve_zotero_prefs: bool,
 }
 
 impl PrivacyScrubOptions {
@@ -212,6 +214,7 @@ impl PrivacyScrubOptions {
             strip_printer_and_author_settings: true,
             strip_image_metadata: true,
             preserve_accessibility_properties: false,
+            preserve_zotero_prefs: false,
         }
     }
 }
@@ -242,6 +245,9 @@ pub struct PrivacyAuditReport {
     /// Number of person identity / presence records in `word/people.xml` or modern comment metadata.
     #[serde(default)]
     pub people_count: usize,
+    /// Number of `ZOTERO_PREF_*` custom properties found in `docProps/custom.xml`.
+    #[serde(default)]
+    pub zotero_pref_count: usize,
 }
 
 impl PrivacyAuditReport {

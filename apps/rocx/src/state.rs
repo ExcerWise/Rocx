@@ -64,6 +64,8 @@ pub enum ActivePanel {
     TableSettings = 8,
     /// Generic edition-supplied side panel (e.g., Smart Document Assembly).
     EditionSidePanel = 9,
+    /// Direct Zotero Reference Manager library & document citations pane.
+    Zotero = 10,
     /// No side panel open (also absorbs unknown/edition-specific variants from shared `settings.json`).
     #[default]
     #[serde(other)]
@@ -165,6 +167,9 @@ pub enum ActiveDialog {
     MailMerge = 82,
     LibraryBatchRename = 83,
     RenameWorkspace = 84,
+    ZoteroCitation = 85,
+    ZoteroPrefs = 86,
+    ZoteroUnlinkConfirm = 87,
 }
 
 /// Pending save/save-as/template operation paused while displaying multi-language warning overview.

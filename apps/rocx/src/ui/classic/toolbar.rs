@@ -123,8 +123,8 @@ pub(super) fn render_classic_toolbar_segment(
         .items_center()
         .bg(props.tokens.ribbon_strip_bg)
         .when(is_dragging_this, |d| d.opacity(0.55))
-        .when(!alt_held && toolbar_rows.is_some(), |d| {
-            let on_start = Rc::clone(&toolbar_rows.unwrap().on_start_drag);
+        .when_some(toolbar_rows.filter(|_| !alt_held), |d, tr| {
+            let on_start = Rc::clone(&tr.on_start_drag);
             let tb_id = tb.id;
             d.cursor(gpui_kit::CursorStyle::OpenHand).on_mouse_down(
                 MouseButton::Left,

@@ -206,7 +206,7 @@ impl RenderSession<'_> {
         let pad = if plan.is_double {
             width_pt * 1.5 + 1.0
         } else {
-            width_pt * (f64::from(stroke_cmd.style.miter_limit).clamp(1.0, 100.0) * 0.5) + 1.0
+            width_pt * (plan.stroke.miter_limit.clamp(1.0, 100.0) * 0.5) + 1.0
         };
         if !is_renderable_path(&stroke_cmd.path)
             || !self.intersects_tile(stroke_cmd.path.bounding_box(), pad)
@@ -364,12 +364,14 @@ impl RenderSession<'_> {
         let min_y = self.tile_bounds_pt.y0 - cull_margin;
         let max_y = self.tile_bounds_pt.y1 + cull_margin;
 
+        let mut stroke = plan.stroke;
+        if plan.is_double {
+            stroke.width = (width_pt.abs().max(0.5) / 3.0).max(0.35);
+        }
         {
             let ctx = self.active_ctx();
             ctx.set_transform(active_transform);
-            if !plan.is_double {
-                ctx.set_stroke(plan.stroke.clone());
-            }
+            ctx.set_stroke(stroke);
         }
 
         for glyph in &run.glyphs {
@@ -394,10 +396,7 @@ impl RenderSession<'_> {
             positioned.apply_affine(kurbo::Affine::translate((gx, gy)));
             let ctx = self.active_ctx();
             if plan.is_double {
-                let (sub_w, subpaths) = double_border_subpaths(&positioned, width_pt);
-                let mut sub_stroke = plan.stroke.clone();
-                sub_stroke.width = sub_w;
-                ctx.set_stroke(sub_stroke);
+                let (_, subpaths) = double_border_subpaths(&positioned, width_pt);
                 for sub in &subpaths {
                     ctx.stroke_path(sub);
                 }
@@ -532,7 +531,7 @@ impl RenderSession<'_> {
         opacity: f32,
         transform: kurbo::Affine,
     ) -> Result<bool, RenderError> {
-        validate_raster_payload(image)?;
+        let (w, h, expected_len) = validate_raster_payload(image)?;
         let alpha = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
         } else {
@@ -545,7 +544,7 @@ impl RenderSession<'_> {
         {
             return Ok(false);
         }
-        let pixmap = self.cached_pixmap(image)?;
+        let pixmap = self.cached_pixmap_validated(image, w, h, expected_len);
         let img_paint = VelloImage {
             image: ImageSource::Pixmap(pixmap),
             sampler: peniko::ImageSampler::new()
@@ -780,16 +779,21 @@ impl RenderSession<'_> {
         image: &Arc<RasterImageData>,
         opacity: f32,
     ) -> Result<(), RenderError> {
-        validate_raster_payload(image)?;
+        let (w, h, expected_len) = validate_raster_payload(image)?;
         let alpha = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
         } else {
             return Ok(());
         };
-        if alpha <= 0.0 || !rect_is_finite(rect) || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        if alpha <= 0.0
+            || !rect_is_finite(rect)
+            || rect.width() <= 0.0
+            || rect.height() <= 0.0
+            || !self.intersects_tile(rect, 1.0)
+        {
             return Ok(());
         }
-        let pixmap = self.cached_pixmap(image)?;
+        let pixmap = self.cached_pixmap_validated(image, w, h, expected_len);
         let img_paint = VelloImage {
             image: ImageSource::Pixmap(pixmap),
             sampler: peniko::ImageSampler::default().with_alpha(alpha),
@@ -807,13 +811,15 @@ impl RenderSession<'_> {
         Ok(())
     }
 
-    pub(super) fn cached_pixmap(
+    pub(super) fn cached_pixmap_validated(
         &mut self,
         image: &Arc<RasterImageData>,
-    ) -> Result<Arc<Pixmap>, RenderError> {
-        let (w, h, expected_len) = validate_raster_payload(image)?;
+        w: u16,
+        h: u16,
+        expected_len: usize,
+    ) -> Arc<Pixmap> {
         if let Some(existing) = self.pixmap_cache.get(&image.id) {
-            return Ok(Arc::clone(existing));
+            return Arc::clone(existing);
         }
         let mut owned = Vec::with_capacity(expected_len);
         owned.extend_from_slice(&image.rgba8);
@@ -829,7 +835,7 @@ impl RenderSession<'_> {
         if self.pixmap_cache.len() < MAX_CACHED_IMAGES {
             self.pixmap_cache.insert(image.id, Arc::clone(&pixmap));
         }
-        Ok(pixmap)
+        pixmap
     }
 
     pub(super) fn push_clip(&mut self, rect: kurbo::Rect) {
@@ -902,8 +908,12 @@ impl RenderSession<'_> {
             return;
         }
 
-        let Some(path) = build_squiggle_path(start_x, end_x, baseline_y, self.tile_bounds_pt)
-        else {
+        let cull_bounds = if self.can_cull_in_page_space() {
+            self.tile_bounds_pt
+        } else {
+            kurbo::Rect::new(start_x, baseline_y - 8.0, end_x, baseline_y + 8.0)
+        };
+        let Some(path) = build_squiggle_path(start_x, end_x, baseline_y, cull_bounds) else {
             return;
         };
 

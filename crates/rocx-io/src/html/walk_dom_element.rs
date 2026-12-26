@@ -160,17 +160,7 @@ pub(super) fn collapse_html_whitespace(s: &str) -> String {
 }
 
 pub(crate) fn strip_invalid_xml_chars(s: &str) -> String {
-    if is_valid_xml_text(s) {
-        return s.to_owned();
-    }
-    s.chars()
-        .filter(|&c| {
-            matches!(
-                c as u32,
-                0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
-            )
-        })
-        .collect()
+    crate::shared::strip_invalid_xml_chars(s).into_owned()
 }
 
 pub(crate) fn escape_clean_xml(s: &str) -> Result<String, IoError> {

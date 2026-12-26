@@ -455,7 +455,10 @@ impl<'a> SemanticCollector<'a> {
                 GlyphRunSemantics {
                     command_index,
                     text: Arc::from(sub),
-                    glyph_byte_ranges: Box::from([Range { start: 0, end: sub.len() }]),
+                    glyph_byte_ranges: Box::from([Range {
+                        start: 0,
+                        end: sub.len(),
+                    }]),
                     paragraph_id: (run.paragraph_id.0 != 0).then_some(run.paragraph_id),
                 }
             } else if glyph_idx == 0 {
@@ -644,7 +647,10 @@ impl<'a> SemanticCollector<'a> {
         GlyphRunSemantics {
             command_index,
             text: sliced,
-            glyph_byte_ranges: Box::from([Range { start: 0, end: e - s }]),
+            glyph_byte_ranges: Box::from([Range {
+                start: 0,
+                end: e - s,
+            }]),
             paragraph_id: Some(run.paragraph_id),
         }
     }
@@ -789,12 +795,17 @@ fn outline_lvl_to_heading(lvl: u8) -> Option<u8> {
     }
 }
 
-fn heading_level_from_style_label(label: &str) -> Option<u8> {
-    let norm = label.trim().to_ascii_lowercase();
-    let suffix = norm
-        .strip_prefix("heading")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
+/// Extracts a `1..=6` heading level from a Word style ID or display name (e.g. `"Heading1"`, `"heading 2"`).
+#[must_use]
+pub fn heading_level_from_style_label(label: &str) -> Option<u8> {
+    let trimmed = label.trim();
+    if trimmed.len() <= 7 || !trimmed.as_bytes()[..7].eq_ignore_ascii_case(b"heading") {
+        return None;
+    }
+    let suffix = trimmed[7..].trim();
+    if suffix.is_empty() {
+        return None;
+    }
     let n = suffix.parse::<u8>().ok()?;
     (1..=6).contains(&n).then_some(n)
 }
@@ -803,10 +814,10 @@ fn wml_bool_on(elem: &OoxmlElement) -> bool {
     let Some(val) = elem.wml_attr("val") else {
         return true;
     };
-    !matches!(
-        val.trim().to_ascii_lowercase().as_str(),
-        "0" | "false" | "off"
-    )
+    let trimmed = val.trim();
+    !(trimmed == "0"
+        || trimmed.eq_ignore_ascii_case("false")
+        || trimmed.eq_ignore_ascii_case("off"))
 }
 
 fn extract_drawing_alt_text(root: &OoxmlElement) -> Option<String> {

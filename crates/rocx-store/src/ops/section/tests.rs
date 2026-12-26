@@ -789,3 +789,44 @@ fn section_first_page_number_start_roundtrips_preserves_fmt_and_undoes() {
     );
     validate_package_invariants(store.package()).expect("valid package");
 }
+
+#[test]
+fn section_margin_clamping_and_validation_handle_i32_min_without_overflow() {
+    assert_eq!(
+        super::sect_pr::clamped_margin(Some("-2147483648"), 1440),
+        1440
+    );
+    assert_eq!(
+        super::sect_pr::clamped_margin(Some("2147483647"), 1440),
+        1440
+    );
+    assert_eq!(super::sect_pr::clamped_margin(Some("-720"), 1440), -720);
+
+    let metrics = super::SectionMetrics {
+        width: 12_240,
+        height: 15_840,
+        top: 1_440,
+        right: 1_440,
+        bottom: 1_440,
+        left: 1_440,
+        gutter: 0,
+    };
+    let bad_height = super::SectionWriteSpec {
+        margin_top: Some(i32::MIN),
+        ..Default::default()
+    };
+    assert!(matches!(
+        super::sect_pr::validate_content_box(metrics, &bad_height),
+        Err(StoreRejection::InvalidArgs(_))
+    ));
+
+    let bad_width = super::SectionWriteSpec {
+        margin_left: Some(i32::MAX),
+        margin_right: Some(i32::MAX),
+        ..Default::default()
+    };
+    assert!(matches!(
+        super::sect_pr::validate_content_box(metrics, &bad_width),
+        Err(StoreRejection::InvalidArgs(_))
+    ));
+}

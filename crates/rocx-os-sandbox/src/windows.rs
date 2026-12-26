@@ -127,7 +127,8 @@ impl Drop for OwnedAppContainerSid {
 }
 
 struct ProcAttrList {
-    buf: Vec<u8>,
+    // Pointer-aligned storage required by Win32 `PROC_THREAD_ATTRIBUTE_LIST`.
+    buf: Vec<usize>,
 }
 
 #[allow(unsafe_code)]
@@ -144,8 +145,9 @@ impl ProcAttrList {
                 "InitializeProcThreadAttributeList size query failed",
             ));
         }
-        let mut buf = vec![0u8; size];
-        // SAFETY: `buf` has exact `size` bytes reported by `InitializeProcThreadAttributeList`.
+        let words = size.div_ceil(size_of::<usize>());
+        let mut buf = vec![0usize; words];
+        // SAFETY: `buf` is pointer-aligned and holds at least `size` bytes reported by `InitializeProcThreadAttributeList`.
         let ok = unsafe {
             InitializeProcThreadAttributeList(
                 buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST,

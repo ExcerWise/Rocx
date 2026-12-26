@@ -519,17 +519,13 @@ impl OdtStyleCatalog {
         }
 
         // Second pass: sanitize remaining named styles with deterministic collision suffixes.
-        for (family, name) in self.named_styles.keys() {
-            if self
-                .named_to_ooxml_id
-                .contains_key(&(*family, name.clone()))
-            {
+        for key in self.named_styles.keys() {
+            if self.named_to_ooxml_id.contains_key(key) {
                 continue;
             }
-            let base = sanitize_ooxml_style_id(name);
+            let base = sanitize_ooxml_style_id(&key.1);
             let unique = deduplicate_style_id(&base, &mut used);
-            self.named_to_ooxml_id
-                .insert((*family, name.clone()), unique);
+            self.named_to_ooxml_id.insert(key.clone(), unique);
         }
     }
 
@@ -732,7 +728,8 @@ impl OdtStyleCatalog {
         emitted_ids: &BTreeMap<(OdtStyleFamily, String), String>,
     ) -> Result<(), IoError> {
         let mut sorted: BTreeMap<&str, (OdtStyleFamily, &OdtStyleDef)> = BTreeMap::new();
-        for ((family, name), style_id) in emitted_ids {
+        for (key, style_id) in emitted_ids {
+            let (family, _name) = key;
             if matches!(
                 style_id.as_str(),
                 "Normal"
@@ -755,7 +752,7 @@ impl OdtStyleCatalog {
             {
                 continue;
             }
-            if let Some(def) = self.named_styles.get(&(*family, name.clone())) {
+            if let Some(def) = self.named_styles.get(key) {
                 sorted.insert(style_id.as_str(), (*family, def));
             }
         }

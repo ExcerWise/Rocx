@@ -95,10 +95,7 @@ impl SmartArtDialogState {
         next: Option<std::sync::Arc<gpui_kit::RenderImage>>,
         drops: &mut Vec<std::sync::Arc<gpui_kit::RenderImage>>,
     ) {
-        if let Some(prev) = self.preview_image.take() {
-            drops.push(prev);
-        }
-        self.preview_image = next;
+        replace_optional_preview_image(&mut self.preview_image, next, drops);
     }
 
     pub(super) fn alloc_new_node(&mut self) -> rocx_store::SmartArtNode {
@@ -416,10 +413,7 @@ impl BarcodeDialogState {
         next: Option<std::sync::Arc<gpui_kit::RenderImage>>,
         drops: &mut Vec<std::sync::Arc<gpui_kit::RenderImage>>,
     ) {
-        if let Some(prev) = self.preview_image.take() {
-            drops.push(prev);
-        }
-        self.preview_image = next;
+        replace_optional_preview_image(&mut self.preview_image, next, drops);
     }
 
     /// Switches symbology tab, adapting unmodified default payloads and extents in insert mode.

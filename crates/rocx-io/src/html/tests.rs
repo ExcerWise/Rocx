@@ -541,3 +541,26 @@ fn html_decodes_legacy_meta_charsets_and_misleading_utf8_headers() {
     let out_str = std::str::from_utf8(&exp.bytes).unwrap();
     assert!(out_str.contains("قرية"));
 }
+
+#[test]
+fn html_drawing_extent_handles_i64_max_without_overflow() {
+    use rocx_contracts::{PartId, ResourceLimits};
+    use rocx_store::{WML_NS, WP_NS, WarningCollector, build_ooxml_part, read_xml_bounded};
+
+    let xml = format!(
+        r#"<w:drawing xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}"><wp:extent cx="{}" cy="{}"/></w:drawing>"#,
+        i64::MAX,
+        i64::MAX
+    );
+    let raw = read_xml_bounded(xml.as_bytes(), &ResourceLimits::DEFAULT).expect("parse xml");
+    let mut warnings = WarningCollector::new(8);
+    let part = build_ooxml_part(
+        PartId::new("word/document.xml").expect("part id"),
+        "application/xml",
+        &raw,
+        &mut warnings,
+    )
+    .expect("build part");
+    let (w, h) = super::find_drawing_extent_px(&part.root, &[]);
+    assert!(w >= 1 && h >= 1);
+}

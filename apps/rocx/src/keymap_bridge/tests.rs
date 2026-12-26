@@ -660,3 +660,110 @@ fn runtime_style_shortcut_dispatch_matches_document_chord_and_preserves_altgr_sa
     );
     assert_eq!(altgr_dispatch, KeyDispatch::InsertText("€".to_owned()));
 }
+
+#[test]
+fn literal_space_function_keys_slot_labels_and_read_only_routing_cover_edges() {
+    use rocx_commands::KeyCode;
+
+    assert_eq!(super::gpui_key_to_keycode(" "), Some(KeyCode::Space));
+    assert_eq!(super::gpui_key_to_keycode("space"), Some(KeyCode::Space));
+    assert_eq!(
+        super::gpui_key_to_keycode("comma"),
+        Some(KeyCode::Char(','))
+    );
+    assert_eq!(super::gpui_key_to_keycode("page_up"), Some(KeyCode::PageUp));
+    assert_eq!(
+        super::gpui_key_to_keycode("page_down"),
+        Some(KeyCode::PageDown)
+    );
+    assert_eq!(super::gpui_key_to_keycode("tab"), Some(KeyCode::Tab));
+    assert_eq!(super::gpui_key_to_keycode("delete"), Some(KeyCode::Delete));
+    assert_eq!(super::gpui_key_to_keycode("esc"), Some(KeyCode::Escape));
+    assert_eq!(super::gpui_key_to_keycode("unknown_multi"), None);
+
+    let fkeys = [
+        ("f1", KeyCode::F1),
+        ("f2", KeyCode::F2),
+        ("f3", KeyCode::F3),
+        ("f4", KeyCode::F4),
+        ("f5", KeyCode::F5),
+        ("f6", KeyCode::F6),
+        ("f7", KeyCode::F7),
+        ("f8", KeyCode::F8),
+        ("f9", KeyCode::F9),
+        ("f10", KeyCode::F10),
+        ("f11", KeyCode::F11),
+        ("f12", KeyCode::F12),
+    ];
+    for (name, expected) in fkeys {
+        assert_eq!(super::gpui_key_to_keycode(name), Some(expected));
+    }
+
+    // Standalone modifier keys and Windows AltGr return None from chord capture.
+    for mod_key in ["Control", "Shift", "Alt", "Meta", "CapsLock", "ScrollLock"] {
+        assert!(
+            super::gpui_keystroke_to_chord(
+                &gpui_key(Modifiers::default(), mod_key, None),
+                KeyPlatform::Windows
+            )
+            .is_none()
+        );
+    }
+
+    // All mapped slot labels resolve cleanly without panicking.
+    let defaults = rocx_commands::CustomKeymap::default();
+    for slot_id in [
+        "file.new",
+        "file.saveAs",
+        "file.print",
+        "edit.find",
+        "edit.replace",
+        "edit.goTo",
+        "app.settings",
+        "insert.hyperlink",
+        "insert.bookmark",
+        "edit.paste",
+        "comment.new",
+        "paragraph.listBullet",
+        "paragraph.alignLeft",
+        "paragraph.alignCenter",
+        "paragraph.alignRight",
+        "paragraph.alignJustify",
+        "paragraph.increaseIndent",
+        "paragraph.decreaseIndent",
+        "view.fullScreen",
+        "view.ribbonCollapsed",
+        "tools.spelling",
+        "tools.thesaurus",
+        "edit.formatPainter",
+        "review.track_changes",
+        "insert.pageBreak",
+        "insert.equation",
+    ] {
+        let _ = super::shortcut_label_for_slot(slot_id, &defaults);
+    }
+
+    // Route ui.* commands including unknown ui.* and read-only dispatch filtering.
+    let unknown_ui = super::route_shortcut_command(CommandRequest::new(
+        CommandId::new("ui.notARealDialog").unwrap(),
+        json!({}),
+    ));
+    assert!(matches!(unknown_ui, KeyDispatch::Shortcut(_)));
+    assert!(!super::is_allowed_read_only_dispatch(&unknown_ui));
+    assert!(super::is_allowed_read_only_dispatch(&KeyDispatch::Ignored));
+    assert!(!super::is_allowed_read_only_dispatch(
+        &KeyDispatch::InsertText("x".to_owned())
+    ));
+    assert!(super::is_allowed_read_only_dispatch(
+        &KeyDispatch::HostDialog {
+            trigger: "ui.openGoTo",
+            dialog: ActiveDialog::GoTo,
+        }
+    ));
+    assert!(super::is_allowed_read_only_dispatch(
+        &KeyDispatch::HostAction {
+            trigger: "ui.openFile",
+            action: HostRequestedAction::OpenFile,
+        }
+    ));
+}

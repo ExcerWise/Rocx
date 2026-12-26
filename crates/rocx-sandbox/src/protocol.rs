@@ -428,16 +428,31 @@ pub fn read_frame<R: Read>(
         });
     }
 
-    let mut payload = vec![0u8; payload_len];
+    const MAX_INITIAL_FRAME_PREALLOC: usize = 64 * 1024;
+    let mut payload = Vec::with_capacity(payload_len.min(MAX_INITIAL_FRAME_PREALLOC));
     reader
-        .read_exact(&mut payload)
+        .by_ref()
+        .take(payload_len as u64)
+        .read_to_end(&mut payload)
         .map_err(|err| SandboxError {
             kind: SandboxFailureKind::ProtocolViolation,
-            detail: format!("truncated IPC frame payload: {err}"),
+            detail: format!("failed reading IPC frame payload: {err}"),
             exit_status: None,
             tier,
             skip_embedded_media,
         })?;
+    if payload.len() != payload_len {
+        return Err(SandboxError {
+            kind: SandboxFailureKind::ProtocolViolation,
+            detail: format!(
+                "truncated IPC frame payload: expected {payload_len} bytes, got {}",
+                payload.len()
+            ),
+            exit_status: None,
+            tier,
+            skip_embedded_media,
+        });
+    }
     Ok(payload)
 }
 
