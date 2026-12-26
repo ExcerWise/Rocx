@@ -166,7 +166,11 @@ fn render_drag_item(
 struct DragChipPreview(String);
 
 impl gpui_kit::Render for DragChipPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
         div()
             .px_2()
             .py_1()
@@ -300,7 +304,12 @@ fn render_diagnostic_row(item: &EditionActionResultItem, cx: &App) -> AnyElement
                         .text_color(tone_color)
                         .child(item.badge.clone()),
                 )
-                .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(item.title.clone())),
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(item.title.clone()),
+                ),
         )
         .when(!item.message.is_empty(), |col| {
             col.child(
@@ -361,7 +370,13 @@ fn render_section(
                 );
             } else {
                 for item in items {
-                    col = col.child(render_action_item(panel_id, &section.id, item, on_command, cx));
+                    col = col.child(render_action_item(
+                        panel_id,
+                        &section.id,
+                        item,
+                        on_command,
+                        cx,
+                    ));
                 }
             }
         }
@@ -411,7 +426,9 @@ fn render_section(
             }
         }
     }
-    col.border_b_1().border_color(cx.theme().border.opacity(0.6)).into_any_element()
+    col.border_b_1()
+        .border_color(cx.theme().border.opacity(0.6))
+        .into_any_element()
 }
 
 /// Renders the scrollable body of [`ActivePanel::EditionSidePanel`].
@@ -437,7 +454,12 @@ pub fn render_edition_side_pane_body(props: &EditionSidePaneProps<'_>, cx: &App)
         .flex_1()
         .w_full()
         .min_h_0()
-        .child(render_toolbar(&desc.id, &desc.toolbar, &props.on_command, cx))
+        .child(render_toolbar(
+            &desc.id,
+            &desc.toolbar,
+            &props.on_command,
+            cx,
+        ))
         .child(
             div()
                 .flex_1()
@@ -451,11 +473,7 @@ pub fn render_edition_side_pane_body(props: &EditionSidePaneProps<'_>, cx: &App)
 
 impl AppWorkspaceView {
     /// Opens the edition side panel in the right dock.
-    pub(crate) fn open_edition_side_panel(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_edition_side_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_backstage(window, cx);
         self.state.set_active_panel(ActivePanel::EditionSidePanel);
         cx.notify();
@@ -472,12 +490,13 @@ impl AppWorkspaceView {
     ) {
         if cmd_id == "insert_drag_field" {
             if let Some(text) = values.get("insert_text") {
-                let _ = self.state.session.execute_command(
-                    rocx_commands::CommandRequest::new(
+                let _ = self
+                    .state
+                    .session
+                    .execute_command(rocx_commands::CommandRequest::new(
                         rocx_contracts::CommandId::new("edit.insertText").unwrap(),
                         serde_json::json!({ "text": text }),
-                    ),
-                );
+                    ));
                 self.state.sync_chrome_from_session();
                 self.canvas_view
                     .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
@@ -543,8 +562,7 @@ impl AppWorkspaceView {
                 descriptor,
                 callback_cmd_id,
             } => {
-                self.pending_edition_panel_callback =
-                    Some((panel_id.to_owned(), callback_cmd_id));
+                self.pending_edition_panel_callback = Some((panel_id.to_owned(), callback_cmd_id));
                 self.dialog_host.edition_action.open(descriptor);
                 self.open_dialog_for_kind(crate::state::ActiveDialog::EditionAction, window, cx);
             }

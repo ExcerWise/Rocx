@@ -165,9 +165,11 @@ pub enum ActiveDialog {
     LanguagesOverview = 80,
     UpdateCheck = 81,
     MailMerge = 82,
-    ZoteroCitation = 83,
-    ZoteroPrefs = 84,
-    ZoteroUnlinkConfirm = 85,
+    LibraryBatchRename = 83,
+    RenameWorkspace = 84,
+    ZoteroCitation = 85,
+    ZoteroPrefs = 86,
+    ZoteroUnlinkConfirm = 87,
 }
 
 /// Pending save/save-as/template operation paused while displaying multi-language warning overview.

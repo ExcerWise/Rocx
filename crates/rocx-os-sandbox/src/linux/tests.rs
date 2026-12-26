@@ -3,6 +3,14 @@ use super::{
     SECCOMP_RET_KILL_PROCESS, SockFilter, build_seccomp_bpf,
 };
 
+#[test]
+fn rss_sampling_waits_for_the_close_on_exec_writer() {
+    let (reader, writer) = super::make_cloexec_pipe().unwrap();
+    assert!(!reader.writer_closed());
+    drop(writer);
+    assert!(reader.writer_closed());
+}
+
 fn allows_syscall(prog: &[SockFilter], syscall_nr: libc::c_long) -> bool {
     let nr = syscall_nr as u32;
     prog.windows(2).any(|pair| {

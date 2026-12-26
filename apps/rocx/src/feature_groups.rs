@@ -517,9 +517,7 @@ pub fn feature_group_for_slot(slot_id: &str) -> Option<FeatureGroup> {
         | "tools.dictionaries"
         | "view.languageTags"
         | "view.direction"
-        | "view.setLocale" => {
-            Some(FeatureGroup::MultiLanguage)
-        }
+        | "view.setLocale" => Some(FeatureGroup::MultiLanguage),
 
         // 4. Advanced table features
         "table.editTableStyle"
@@ -765,6 +763,8 @@ pub const fn feature_group_for_dialog(dialog: ActiveDialog) -> Option<FeatureGro
         | ActiveDialog::ImportNotices
         | ActiveDialog::UpdateCheck
         | ActiveDialog::MailMerge
+        | ActiveDialog::LibraryBatchRename
+        | ActiveDialog::RenameWorkspace
         | ActiveDialog::EditionAction => None,
     }
 }

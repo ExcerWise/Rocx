@@ -1,12 +1,12 @@
 use super::{
     ActiveColumnPage, AnchorPlacement, AnchorResolveCtx, Arc, BlockBox, BuiltParagraphLines,
     CellBoxOrigin, CellBuiltBlock, CellLayoutFlags, CellParaPos, CellVAlign, CompatibilityProfile,
-    FieldSettlementState, MAX_PARAGRAPH_SPACING_PT, ParagraphBorderSuppression, ParagraphBox, Rect,
-    RowFragBuild, border_group_matches, build_paragraph_decorations_with_suppression,
-    cell_para_gap, effective_para_style_for_page, is_suppressed_hide_mark_para,
-    layout_vertical_cell_blocks, materialize_cell_nested_table, next_para_continues_border_group,
-    para_top_border_pad_pt, record_settled_para_metadata, resolve_anchor_placement,
-    translate_line_box, vertical_para_height_pt,
+    FieldSettlementState, MAX_PARAGRAPH_SPACING_PT, MaterializeOutputs, ParagraphBorderSuppression,
+    ParagraphBox, Rect, RowFragBuild, border_group_matches,
+    build_paragraph_decorations_with_suppression, cell_para_gap, effective_para_style_for_page,
+    is_suppressed_hide_mark_para, layout_vertical_cell_blocks, materialize_cell_nested_table,
+    next_para_continues_border_group, para_top_border_pad_pt, record_settled_para_metadata,
+    resolve_anchor_placement, translate_line_box, vertical_para_height_pt,
 };
 
 pub(super) fn resolve_cell_paragraph_floating_anchors(
@@ -36,8 +36,10 @@ pub(super) fn resolve_cell_paragraph_floating_anchors(
         origin.cell_x1,
         origin.cell_y1,
     );
-    let eff_style =
-        effective_para_style_for_page(&p.para_style, ap.display_page_number.is_multiple_of(2));
+    let eff_style = effective_para_style_for_page(
+        &p.para_style,
+        ap.display_page_number.is_multiple_of(2),
+    );
     for parsed in &p.floating_anchors {
         let ctx = if parsed.layout_in_cell {
             AnchorResolveCtx {
@@ -244,7 +246,7 @@ pub(super) fn layout_cell_blocks(
                     cur_y,
                     flags,
                     compat,
-                    super::TableEmitSinks {
+                    MaterializeOutputs {
                         vmerge_carries: None,
                         floating_anchors,
                         settlement,

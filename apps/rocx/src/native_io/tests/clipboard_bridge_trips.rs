@@ -299,7 +299,10 @@ fn native_io_respects_path_sandbox_and_builds_safe_sdi_args() {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     assert!(args.contains(&"--profile-dir".to_owned()));
-    assert!(args.windows(2).any(|w| w == ["--workspace", "C:\\tmp\\acme.workspace"]));
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--workspace", "C:\\tmp\\acme.workspace"])
+    );
     assert!(args.contains(&"classic".to_owned()));
     assert!(!args.iter().any(|a| a == "--control"));
     assert!(!args.iter().any(|a| a == "--smoke-exit-ms"));

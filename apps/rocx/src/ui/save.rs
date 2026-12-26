@@ -94,8 +94,9 @@ impl AppWorkspaceView {
                 .step(1.0)
                 .default_value(0.0)
         });
-        let image_rotation_sub =
-            cx.subscribe(&image_rotation_slider, |view, _, event: &SliderEvent, cx| {
+        let image_rotation_sub = cx.subscribe(
+            &image_rotation_slider,
+            |view, _, event: &SliderEvent, cx| {
                 if view.syncing_image_controls {
                     return;
                 }
@@ -117,7 +118,8 @@ impl AppWorkspaceView {
                     view.rotation_drag_history_group = None;
                 }
                 cx.notify();
-            });
+            },
+        );
         let ImageEffectSliders {
             brightness: image_brightness_slider,
             contrast: image_contrast_slider,
@@ -202,6 +204,8 @@ impl AppWorkspaceView {
             find_input: None,
             start_screen_search_input: None,
             language_search_input: None,
+            backstage_workspace_menu: None,
+            library_due_picker: None,
             document_library_search_input: None,
             nav_tab: NavigationTabKind::Headings,
             find_query: String::new(),
@@ -313,11 +317,18 @@ impl AppWorkspaceView {
             library_layout: None,
             library_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
             library_scan_progress: Arc::default(),
+            library_task_progress: None,
+            library_task_generation: 0,
+            library_settings_dirty: false,
+            library_settings_persist_task: None,
             library_undo: Vec::new(),
             live_preview_ctrl: LivePreviewController::default(),
             live_preview_debounce_task: None,
             auto_save_interval_active: None,
             auto_save_task: None,
+            edition_scheduler_task: None,
+            edition_background_in_flight: false,
+            edition_background_lifetime: None,
             preview_paint_cache: PagePaintCache::default(),
             preview_tile_cache: TileCache::with_budget(32 * 1024 * 1024),
             thumb_cache: ThumbnailCache::default(),

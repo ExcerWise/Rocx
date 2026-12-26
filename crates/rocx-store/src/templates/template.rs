@@ -55,6 +55,16 @@ pub(super) fn apply_page_setup_from_package(
     Ok(())
 }
 
+impl OoxmlPackage {
+    /// Links a document created from a template to its source without reading the file.
+    /// A sandbox supervisor can supply the path after validating the imported package.
+    pub fn with_template_source(mut self, path: &Path) -> Result<Self, StoreError> {
+        sync_attached_template_relationship(&mut self, Some(path), &mut Vec::new())?;
+        self.validate_invariants()?;
+        Ok(self)
+    }
+}
+
 pub(super) fn sync_attached_template_relationship(
     pkg: &mut OoxmlPackage,
     template_path: Option<&Path>,

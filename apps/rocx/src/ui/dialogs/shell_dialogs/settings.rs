@@ -83,8 +83,10 @@ pub(in super::super) fn build_settings_dialog(
                                         view.invalidate_word_count_caches();
                                         view.dialog_host.settings =
                                             SettingsDialogState::from_state(&view.state);
-                                        view.state.chrome.last_status_banner =
-                                            Some("Workspace settings reset to global defaults.".to_owned());
+                                        view.state.chrome.last_status_banner = Some(
+                                            "Workspace settings reset to global defaults."
+                                                .to_owned(),
+                                        );
                                     }
                                     Err(err) => {
                                         view.dialog_host.settings.validation_error = Some(err);
@@ -346,9 +348,11 @@ pub(super) fn build_settings_general_tab(
         .text_xs()
         .line_height(gpui_kit::relative(1.4))
         .text_color(cx.theme().muted_foreground)
-        .child(cat.translate(
-            super::super::find_replace::word_count_method_desc_key(st.word_count_method),
-        ))
+        .child(
+            cat.translate(super::super::find_replace::word_count_method_desc_key(
+                st.word_count_method,
+            )),
+        )
         .into_any_element();
 
     let mut items = vec![

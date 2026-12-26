@@ -234,7 +234,9 @@ pub(super) fn render_page_layouts_list(
         .overflow_y_scrollbar()
         .py_2()
         .pl_2()
-        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(8.0)))
+        .pr(px(
+            crate::ui::side_panes::side_pane_scroll_padding_right_px(8.0),
+        ))
         .gap_1p5();
 
     for (idx, preset) in section_page_layout_presets().iter().enumerate() {
@@ -443,7 +445,9 @@ pub(crate) fn render_styles_pane_body(
             .overflow_y_scrollbar()
             .py_2()
             .pl_2()
-            .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(8.0)))
+            .pr(px(
+                crate::ui::side_panes::side_pane_scroll_padding_right_px(8.0),
+            ))
             .gap_1();
 
         for (idx, row) in rows.iter().enumerate() {
@@ -760,7 +764,9 @@ pub(crate) fn render_style_inspector_pane_body(
         .overflow_y_scrollbar()
         .py_3()
         .pl_3()
-        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(12.0)))
+        .pr(px(
+            crate::ui::side_panes::side_pane_scroll_padding_right_px(12.0),
+        ))
         .gap_3()
         .child(
             v_flex()

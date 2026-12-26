@@ -197,7 +197,8 @@ pub(crate) const THUMBNAIL_COL_GAP_PX: f32 = 8.0;
 /// Vertical spacing in logical pixels between adjacent thumbnail rows.
 pub(crate) const THUMBNAIL_ROW_GAP_PX: f32 = 8.0;
 /// Vertical scrollbar track width in logical pixels (`Scrollbar::width() == 16.0`).
-pub(crate) const NAV_SCROLLBAR_GUTTER_PX: f32 = crate::ui::side_panes::SIDE_PANE_SCROLLBAR_GUTTER_PX;
+pub(crate) const NAV_SCROLLBAR_GUTTER_PX: f32 =
+    crate::ui::side_panes::SIDE_PANE_SCROLLBAR_GUTTER_PX;
 /// Symmetric horizontal viewport padding in logical pixels inside the Pages scroll container.
 pub(crate) const THUMBNAIL_VIEWPORT_PAD_X_PX: f32 = 6.0;
 
@@ -218,11 +219,11 @@ pub(crate) use self::format_override_entry::{
 };
 
 mod ribbon_operations;
+pub(crate) use self::ribbon_operations::edition_action_icon;
 #[cfg(test)]
 use self::ribbon_operations::{
     active_strip_tab_id, collect_ribbon_tools_edition_actions, selected_ribbon_tab_index,
 };
-pub(crate) use self::ribbon_operations::edition_action_icon;
 pub use self::ribbon_operations::{
     build_style_inspector_summary, build_style_inspector_summary_with_cascade,
     render_qat_title_header, render_ribbon_tabs_and_strip,
@@ -232,9 +233,9 @@ mod ribbon_group;
 #[cfg(test)]
 use self::ribbon_group::collect_spec_referenced_slots;
 use self::ribbon_group::render_ribbon_group;
+pub(crate) use self::ribbon_group::split_slots_into_two_rows;
 #[cfg(test)]
 pub(crate) use self::ribbon_group::{grouped_dropdown_state, ribbon_launcher_icon};
-pub(crate) use self::ribbon_group::split_slots_into_two_rows;
 pub use self::ribbon_group::{
     render_full_screen_exit_pill, render_read_mode_top_bar, ribbon_group_layout_spec,
 };

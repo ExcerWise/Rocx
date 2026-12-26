@@ -179,6 +179,19 @@ fn verify_sandbox_open_and_templates(allowed_dir: &Path, outside_dir: &Path) {
         PackageKind::Document
     );
 
+    let linked = rocx_store::inspect_attached_template(
+        from_dotx_open.session().expect("session").package(),
+        allowed_dir,
+    )
+    .expect("document links to the original template");
+    assert_eq!(
+        linked
+            .local_path
+            .as_deref()
+            .and_then(|path| path.canonicalize().ok()),
+        Some(tpl_path.canonicalize().expect("canonical template path"))
+    );
+
     let from_tpl =
         DocxClient::open_from_template(Some(&tpl_path), sandbox_cfg).expect("from template");
     assert!(from_tpl.session().expect("session").requires_save_as());

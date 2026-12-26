@@ -140,10 +140,16 @@ fn find_replace_and_word_count_wrap_case_regex_and_selection_edges() {
             "dialogs.settings.wordCountMethod",
         ] {
             let text = c.translate(key);
-            assert!(!text.is_empty() && !text.starts_with("??"), "{loc:?}: {key}");
+            assert!(
+                !text.is_empty() && !text.starts_with("??"),
+                "{loc:?}: {key}"
+            );
         }
     }
+}
 
+#[test]
+fn word_count_dialog_method_preview_updates_counts_without_mutating_session() {
     // Previewing methods in WordCountDialogState updates counts live without mutating session default.
     let mut method_session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
     method_session
@@ -154,12 +160,21 @@ fn find_replace_and_word_count_wrap_case_regex_and_selection_edges() {
         .expect("insert");
     let mut method_dlg = WordCountDialogState::default();
     method_dlg.open_from_session(&mut method_session);
-    assert_eq!(method_dlg.selected_method, rocx_contracts::WordCountMethod::Uax29);
+    assert_eq!(
+        method_dlg.selected_method,
+        rocx_contracts::WordCountMethod::Uax29
+    );
     assert_eq!(method_dlg.stats.words, 5);
 
-    method_dlg.set_method(&mut method_session, rocx_contracts::WordCountMethod::MicrosoftWord);
+    method_dlg.set_method(
+        &mut method_session,
+        rocx_contracts::WordCountMethod::MicrosoftWord,
+    );
     assert_eq!(method_dlg.stats.words, 3);
-    assert_eq!(method_dlg.stats.method, rocx_contracts::WordCountMethod::MicrosoftWord);
+    assert_eq!(
+        method_dlg.stats.method,
+        rocx_contracts::WordCountMethod::MicrosoftWord
+    );
     assert_eq!(
         method_session.word_count_method(),
         rocx_contracts::WordCountMethod::Uax29
@@ -171,10 +186,16 @@ fn find_replace_and_word_count_wrap_case_regex_and_selection_edges() {
     );
     assert_eq!(method_dlg.stats.words, 2);
 
-    method_dlg.set_method(&mut method_session, rocx_contracts::WordCountMethod::AlphabeticOnly);
+    method_dlg.set_method(
+        &mut method_session,
+        rocx_contracts::WordCountMethod::AlphabeticOnly,
+    );
     assert_eq!(method_dlg.stats.words, 4);
 
-    method_dlg.set_method(&mut method_session, rocx_contracts::WordCountMethod::Whitespace);
+    method_dlg.set_method(
+        &mut method_session,
+        rocx_contracts::WordCountMethod::Whitespace,
+    );
     assert_eq!(method_dlg.stats.words, 3);
 }
 
@@ -627,9 +648,7 @@ fn word_count_layout_fits_dialog_height_with_and_without_selection() {
         + divider_h
         + cursor_group_h
         + 5.0 * WORD_COUNT_SECTION_GAP_PX;
-    assert!(
-        body_no_selection_h + chrome_and_footer_h <= word_count_dialog_height_px(false, false)
-    );
+    assert!(body_no_selection_h + chrome_and_footer_h <= word_count_dialog_height_px(false, false));
 
     let selection_group_h = heading_h + 3.0 * stat_row_h + 3.0 * WORD_COUNT_ROW_GAP_PX;
     let body_with_selection_h =

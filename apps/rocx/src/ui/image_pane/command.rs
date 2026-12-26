@@ -216,7 +216,9 @@ impl ImageSidebarModel {
         if !val.is_finite() || !(-3600.0..=3600.0).contains(&val) {
             return None;
         }
-        Some(rocx_app_core::canvas_interaction::normalize_rotation_deg(val))
+        Some(rocx_app_core::canvas_interaction::normalize_rotation_deg(
+            val,
+        ))
     }
 
     /// Builds an `image.transform` command setting an arbitrary rotation angle in degrees.

@@ -552,11 +552,11 @@ pub(super) fn append_view_toolbars_submenu(
             }
             popup
                 .separator()
-                .item(PopupMenuItem::new(reset_label.clone()).on_click(
-                    move |_, win, app| {
+                .item(
+                    PopupMenuItem::new(reset_label.clone()).on_click(move |_, win, app| {
                         reset_cb(win, app);
-                    },
-                ))
+                    }),
+                )
         })
 }
 
@@ -694,12 +694,7 @@ pub fn render_classic_chrome(
 
     for (render_idx, (row_idx, row_tbs)) in visible_rows.iter().enumerate() {
         if active_row_drop == Some(ToolbarDropTarget::InsertNewRow { row_idx: *row_idx }) {
-            container = container.child(
-                div()
-                    .w_full()
-                    .h(px(2.0))
-                    .bg(cx.theme().primary),
-            );
+            container = container.child(div().w_full().h(px(2.0)).bg(cx.theme().primary));
         }
 
         let is_solo = row_tbs.len() == 1;
@@ -779,12 +774,7 @@ pub fn render_classic_chrome(
                 Some(ToolbarDropTarget::InsertNewRow { row_idx: r }) if r > *row_idx
             )
         {
-            container = container.child(
-                div()
-                    .w_full()
-                    .h(px(2.0))
-                    .bg(cx.theme().primary),
-            );
+            container = container.child(div().w_full().h(px(2.0)).bg(cx.theme().primary));
         }
     }
     if !is_canvas_read_only(&props.state.session)

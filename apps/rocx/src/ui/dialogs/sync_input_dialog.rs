@@ -16,6 +16,24 @@ pub(super) fn sync_input_to_dialog_state(
             color_picker::apply_color_picker_input_change(view, key, &val, window, cx);
             return;
         }
+        library_rename_dialog::SEARCH_INPUT_KEY => {
+            h.library_rename.options.search = val;
+            h.library_rename.recompute();
+            cx.notify();
+            return;
+        }
+        library_rename_dialog::REPLACE_INPUT_KEY => {
+            h.library_rename.options.replace = val;
+            h.library_rename.recompute();
+            cx.notify();
+            return;
+        }
+        rename_workspace_dialog::NAME_INPUT_KEY => {
+            h.rename_workspace.name = val;
+            h.rename_workspace.validation_error = None;
+            cx.notify();
+            return;
+        }
         "font.family" => {
             h.font.family = val;
             refresh_font_caps = true;

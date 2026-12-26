@@ -278,7 +278,7 @@ pub(super) fn build_history_input_row(
             spec.input_key,
         ));
     let recent_tip = cat.translate("dialogs.insertSymbol.recentHeading");
-    let trigger = Button::new(spec.dropdown_id)
+    let trigger = Button::new(gpui_kit::SharedString::from(spec.dropdown_id))
         .outline()
         .h(gpui_kit::rems(2.45))
         .px_2()
@@ -300,13 +300,14 @@ pub(super) fn build_history_input_row(
                     let w = weak.clone();
                     let checked = current == entry;
                     let next_val = entry.clone();
+                    let target = target.clone();
                     menu = menu.item(PopupMenuItem::new(entry).checked(checked).on_click(
                         move |_, window, app| {
                             let _ = w.update(app, |view, cx| {
-                                match target {
+                                match &target {
                                     HistoryTarget::Edition(slot, field) => view
                                         .dialog_host
-                                        .edition_action_state_mut(slot)
+                                        .edition_action_state_mut(*slot)
                                         .set_value(field, next_val.clone()),
                                     HistoryTarget::Replace => {
                                         view.dialog_host.find_replace.replace_text =
@@ -363,7 +364,7 @@ pub(in super::super) fn build_find_replace_dialog(
         build_history_input_row(
             HistoryInputSpec {
                 input_key: "find.query",
-                dropdown_id: "fr-find-history-dd",
+                dropdown_id: "fr-find-history-dd".to_owned(),
                 entries: &ws.state.settings.recent_find_queries,
                 current_value: &st.find_text,
                 target: HistoryTarget::Find,
@@ -384,7 +385,7 @@ pub(in super::super) fn build_find_replace_dialog(
             build_history_input_row(
                 HistoryInputSpec {
                     input_key: "find.replace",
-                    dropdown_id: "fr-rep-history-dd",
+                    dropdown_id: "fr-rep-history-dd".to_owned(),
                     entries: &ws.state.settings.recent_replace_values,
                     current_value: &st.replace_text,
                     target: HistoryTarget::Replace,

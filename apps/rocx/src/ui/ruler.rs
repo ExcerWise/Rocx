@@ -231,6 +231,7 @@ impl AppWorkspaceView {
             weak.update(cx, |view, cx| {
                 let allow = view.state.request_window_close();
                 if allow {
+                    view.flush_library_settings_persist();
                     crate::ui::dialogs::persist_and_close_all_dialog_windows(view, win, cx);
                     if let Some(handle) = view.regex_help_window.take() {
                         let _ = handle.window.update(cx, |_, w, _| w.remove_window());
@@ -952,8 +953,7 @@ impl AppWorkspaceView {
         self.inspector_highlights = highlights;
         self.inspector_highlights_doc_id = Some(self.state.session.document_id().clone());
         self.inspector_highlights_revision = Some(self.state.session.store().revision());
-        self.inspector_highlights_generation =
-            self.inspector_highlights_generation.wrapping_add(1);
+        self.inspector_highlights_generation = self.inspector_highlights_generation.wrapping_add(1);
         self.last_canvas_pipeline_key = None;
     }
 
@@ -965,8 +965,7 @@ impl AppWorkspaceView {
         self.inspector_highlights.clear();
         self.inspector_highlights_doc_id = None;
         self.inspector_highlights_revision = None;
-        self.inspector_highlights_generation =
-            self.inspector_highlights_generation.wrapping_add(1);
+        self.inspector_highlights_generation = self.inspector_highlights_generation.wrapping_add(1);
         self.last_canvas_pipeline_key = None;
     }
 }

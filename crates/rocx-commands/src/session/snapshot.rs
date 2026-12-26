@@ -10,12 +10,12 @@ use super::{
     SessionSnapshot, SplitViewMode, StoreRejection, StoryScope, TrackedDeleteView, TreeDocOp,
     UiScale, UiThemePreference, WordCountMethod, block_del_context_indexed,
     build_selection_delete_ops_in_store, build_sibling_backup_path, caret_at,
-    compute_package_text_summary_with_method, delete_non_collapsed_in_store, find_element_in_part, find_element_indexed,
-    find_element_with_index, is_identity_projection_mode, is_potential_media_part,
-    is_svg_media_payload, list_comments, merge_model_changes, part_name_key,
-    predecode_and_probe_media, project_paragraph_text_in_context, quantize_viewport_width_pt,
-    read_sandboxed_regular_file, remove_media_key_variants, story_part, validate_split_ratio,
-    validate_zoom, write_atomic_bytes,
+    compute_package_text_summary_with_method, delete_non_collapsed_in_store, find_element_in_part,
+    find_element_indexed, find_element_with_index, is_identity_projection_mode,
+    is_potential_media_part, is_svg_media_payload, list_comments, merge_model_changes,
+    part_name_key, predecode_and_probe_media, project_paragraph_text_in_context,
+    quantize_viewport_width_pt, read_sandboxed_regular_file, remove_media_key_variants, story_part,
+    validate_split_ratio, validate_zoom, write_atomic_bytes,
 };
 
 impl EditorSession {
@@ -181,7 +181,6 @@ impl EditorSession {
     pub fn set_zotero_profile_dir(&mut self, dir: Option<PathBuf>) {
         self.zotero_profile_dir = dir;
     }
-
     /// Returns `true` when dark-canvas rendering is enabled.
     #[must_use]
     pub const fn dark_canvas(&self) -> bool {

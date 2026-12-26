@@ -50,6 +50,18 @@ struct OwnedFd(RawFd);
 
 impl OwnedFd {
     #[allow(unsafe_code)]
+    fn writer_closed(&self) -> bool {
+        let mut descriptor = libc::pollfd {
+            fd: self.0,
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: poll receives one live descriptor and a zero timeout.
+        // Only defer sampling when poll confirms the writer is still open.
+        unsafe { libc::poll(&mut descriptor, 1, 0) != 0 }
+    }
+
+    #[allow(unsafe_code)]
     fn into_file(self) -> File {
         let fd = self.0;
         std::mem::forget(self);
@@ -72,6 +84,7 @@ impl Drop for OwnedFd {
 
 pub(crate) struct LinuxChild {
     pid: libc::pid_t,
+    exec_notification: OwnedFd,
     stdin_write: Option<File>,
     stdout_read: Option<File>,
     reaped: Option<WorkerExitStatus>,
@@ -90,6 +103,11 @@ impl LinuxChild {
 
     #[allow(unsafe_code)]
     pub(crate) fn current_rss_bytes(&self) -> Option<u64> {
+        // Between fork and exec, statm still describes a copy of the host.
+        // RLIMIT_AS is installed before exec and the supervisor never blocks here.
+        if !self.exec_notification.writer_closed() {
+            return None;
+        }
         let path = format!("/proc/{}/statm", self.pid);
         let text = std::fs::read_to_string(path).ok()?;
         let resident_pages: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
@@ -193,6 +211,7 @@ pub(crate) fn spawn_confined_linux(
 ) -> Result<LinuxChild, OsSandboxError> {
     let (in_read, in_write) = make_cloexec_pipe()?;
     let (out_read, out_write) = make_cloexec_pipe()?;
+    let (exec_read, exec_write) = make_cloexec_pipe()?;
 
     let exe_c = CString::new(exe.as_os_str().as_bytes())
         .map_err(|_| OsSandboxError::SpawnFailed("worker path contains interior NUL".to_owned()))?;
@@ -231,7 +250,8 @@ pub(crate) fn spawn_confined_linux(
                     libc::close(null_fd);
                 }
             }
-            close_fds_from(3);
+            // Preserve only the close-on-exec notification writer above stderr.
+            close_fds_from(3, exec_write.0);
             if apply_rlimits_child(limits) != 0 {
                 libc::_exit(78);
             }
@@ -242,9 +262,11 @@ pub(crate) fn spawn_confined_linux(
 
     drop(in_read);
     drop(out_write);
+    drop(exec_write);
 
     Ok(LinuxChild {
         pid,
+        exec_notification: exec_read,
         stdin_write: Some(in_write.into_file()),
         stdout_read: Some(out_read.into_file()),
         reaped: None,
@@ -254,7 +276,7 @@ pub(crate) fn spawn_confined_linux(
 }
 
 #[allow(unsafe_code)]
-unsafe fn close_fds_from(start_fd: libc::c_int) {
+unsafe fn close_fds_from(start_fd: libc::c_int, preserve: RawFd) {
     // SAFETY: Best-effort close of inherited FDs above stderr before execve.
     let max_fd = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
     let limit = if max_fd > 0 && max_fd < 65536 {
@@ -264,8 +286,10 @@ unsafe fn close_fds_from(start_fd: libc::c_int) {
     };
     let mut fd = start_fd;
     while fd < limit {
-        unsafe {
-            libc::close(fd);
+        if fd != preserve {
+            unsafe {
+                libc::close(fd);
+            }
         }
         fd += 1;
     }

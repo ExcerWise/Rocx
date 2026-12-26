@@ -3,21 +3,24 @@ use gpui_kit::WeakEntity;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use rocx_app_core::edition::WorkspaceMenu;
 
+type WorkspaceHistory = Result<Vec<(String, PathBuf)>, String>;
+
 #[derive(Clone)]
 pub(super) struct WorkspaceSubmenu {
     pub labels: WorkspaceMenu,
     pub view: WeakEntity<AppWorkspaceView>,
-    pub active: bool,
+    active: Option<PathBuf>,
+    entries: std::rc::Rc<WorkspaceHistory>,
 }
 
 impl WorkspaceSubmenu {
-    pub fn populate(&self, menu: PopupMenu, cx: &mut App) -> PopupMenu {
+    pub fn populate(&self, menu: PopupMenu) -> PopupMenu {
         let new = self.view.clone();
         let open = self.view.clone();
+        let rename = self.view.clone();
         let close = self.view.clone();
         let labels = self.labels;
         let mut menu = menu
-            .scrollable(true)
             .item(PopupMenuItem::new(labels.new).on_click(move |_, win, app| {
                 let _ = new.update(app, |view, cx| view.launch_workspace(None, win, cx));
             }))
@@ -27,10 +30,20 @@ impl WorkspaceSubmenu {
                 }),
             )
             .item(
+                PopupMenuItem::new(labels.rename)
+                    .disabled(self.active.is_none())
+                    .on_click(move |_, win, app| {
+                        let _ = rename.update(app, |view, cx| {
+                            view.open_rename_workspace_dialog(win, cx);
+                        });
+                    }),
+            )
+            .item(
                 PopupMenuItem::new(labels.close)
-                    .disabled(!self.active)
+                    .disabled(self.active.is_none())
                     .on_click(move |_, win, app| {
                         let _ = close.update(app, |view, cx| {
+                            view.flush_library_settings_persist();
                             view.close_backstage(win, cx);
                             match view.state.close_workspace() {
                                 Ok(()) => {
@@ -39,6 +52,7 @@ impl WorkspaceSubmenu {
                                     view.library_search_paths = None;
                                     view.library_content_matches = None;
                                     view.document_library_search_input = None;
+                                    view.library_due_picker = None;
                                     view.trigger_library_folder_scan(cx);
                                 }
                                 Err(err) => view.state.chrome.last_status_banner = Some(err),
@@ -47,23 +61,18 @@ impl WorkspaceSubmenu {
                         });
                     }),
             );
-        let Some(entity) = self.view.upgrade() else {
-            return menu;
-        };
-        let state = &entity.read(cx).state;
-        match state
-            .edition_hooks
-            .known_workspaces(&state.session, &state.profile)
-        {
+        // Classic builds its child menus synchronously inside an update of the view.
+        // Use the captured data here and access the view only in click handlers.
+        match self.entries.as_ref() {
             Ok(entries) => {
                 if !entries.is_empty() {
                     menu = menu.separator();
                 }
-                for (name, path) in entries {
+                for (name, path) in entries.iter().cloned() {
                     let weak = self.view.clone();
                     menu = menu.item(
                         PopupMenuItem::new(name)
-                            .checked(state.active_workspace_path() == Some(path.as_path()))
+                            .checked(self.active.as_deref() == Some(path.as_path()))
                             .on_click(move |_, win, app| {
                                 let _ = weak.update(app, |view, cx| {
                                     view.launch_workspace(Some(&path), win, cx)
@@ -75,7 +84,7 @@ impl WorkspaceSubmenu {
             Err(err) => {
                 menu = menu
                     .separator()
-                    .item(PopupMenuItem::new(err).disabled(true))
+                    .item(PopupMenuItem::new(err.clone()).disabled(true))
             }
         }
         menu
@@ -90,7 +99,12 @@ impl AppWorkspaceView {
                 .edition_hooks
                 .workspace_menu(&self.state.session)?,
             view,
-            active: self.state.active_workspace.is_some(),
+            active: self.state.active_workspace_path().map(PathBuf::from),
+            entries: std::rc::Rc::new(
+                self.state
+                    .edition_hooks
+                    .known_workspaces(&self.state.session, &self.state.profile),
+            ),
         })
     }
 
@@ -135,5 +149,49 @@ impl AppWorkspaceView {
             Err(err) => self.state.chrome.last_status_banner = Some(err),
         }
         cx.notify();
+    }
+
+    pub(super) fn open_rename_workspace_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current_name) = self
+            .state
+            .active_workspace
+            .as_ref()
+            .map(|ws| ws.display_name.clone())
+        else {
+            return;
+        };
+        self.close_backstage(window, cx);
+        self.dialog_host.rename_workspace =
+            crate::ui::dialogs::rename_workspace_dialog::RenameWorkspaceDialogState::open(
+                current_name,
+            );
+        self.open_dialog_for_kind(ActiveDialog::RenameWorkspace, window, cx);
+    }
+
+    pub(super) fn confirm_rename_workspace_dialog(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let candidate = self.dialog_host.rename_workspace.name.clone();
+        match self.state.rename_active_workspace(&candidate) {
+            Ok(_) => {
+                self.dialog_host.rename_workspace.validation_error = None;
+                self.backstage_workspace_menu = None;
+                self.state.chrome.active_dialog = ActiveDialog::None;
+                self.dialog_host.mounted_dialog = ActiveDialog::None;
+                cx.notify();
+                true
+            }
+            Err(err) => {
+                self.dialog_host.rename_workspace.validation_error = Some(err);
+                cx.notify();
+                false
+            }
+        }
     }
 }

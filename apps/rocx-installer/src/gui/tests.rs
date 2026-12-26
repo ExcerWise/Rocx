@@ -164,17 +164,7 @@ fn wizard_window_options_enables_resize_with_sane_minimum_bounds() {
     );
 }
 
-#[test]
-fn progress_state_transitions_cover_begin_apply_and_finish() {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("rocx-installer-progress-test-{nanos}"));
-    let backend = MockBackend::new(PlatformKind::Windows, root.join("os"));
-    let engine = InstallEngine::new(InstallIdentity::community("0.1.0"), backend);
-    let mut state = InstallerWizardState::from_engine(&engine);
-
+fn verify_progress_start_and_updates(state: &mut InstallerWizardState) {
     state.begin_progress("Verifying installer payload...");
     assert_eq!(state.step, WizardStep::Progress);
     assert!(state.in_progress);
@@ -210,7 +200,26 @@ fn progress_state_transitions_cover_begin_apply_and_finish() {
     state.apply_progress(&ev_lower);
     assert!((state.progress_fraction - 0.1).abs() < 1e-6);
     assert_eq!(state.progress_detail, None);
+}
 
+#[test]
+fn progress_state_transitions_cover_begin_apply_and_finish() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("rocx-installer-progress-test-{nanos}"));
+    let backend = MockBackend::new(PlatformKind::Windows, root.join("os"));
+    let engine = InstallEngine::new(InstallIdentity::community("0.1.0"), backend);
+    let mut state = InstallerWizardState::from_engine(&engine);
+    verify_progress_start_and_updates(&mut state);
+
+    assert_progress_finish_and_log_cap(&mut state, &root);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn assert_progress_finish_and_log_cap(state: &mut InstallerWizardState, root: &std::path::Path) {
     let report = InstallReport {
         platform: PlatformKind::Windows,
         scope: InstallScope::User,
@@ -232,20 +241,6 @@ fn progress_state_transitions_cover_begin_apply_and_finish() {
         state.progress_log.last().map(String::as_str),
         Some("Completed.")
     );
-
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
-fn progress_state_handles_error_finish_and_bounded_log_capacity() {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("rocx-installer-progress-err-{nanos}"));
-    let backend = MockBackend::new(PlatformKind::Windows, root.join("os"));
-    let engine = InstallEngine::new(InstallIdentity::community("0.1.0"), backend);
-    let mut state = InstallerWizardState::from_engine(&engine);
 
     // Error completion path.
     state.begin_progress("Removing Rocx...");
@@ -270,8 +265,6 @@ fn progress_state_handles_error_finish_and_bounded_log_capacity() {
         state.apply_progress(&ev);
     }
     assert_eq!(state.progress_log.len(), MAX_PROGRESS_LOG_LINES);
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

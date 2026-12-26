@@ -333,10 +333,25 @@ fn parse_font_size_pt_handles_units_decimals_expressions_and_bounds() {
     assert_close(parse_font_size_pt("1638").unwrap(), MAX_FONT_SIZE_PT);
     assert_close(parse_font_size_pt("0.995").unwrap(), MIN_FONT_SIZE_PT);
     assert_close(parse_font_size_pt("1638.005").unwrap(), MAX_FONT_SIZE_PT);
-    assert_eq!(parse_font_size_pt("0.5"), Err(MeasurementError::InvalidSyntax));
-    assert_eq!(parse_font_size_pt("1639"), Err(MeasurementError::InvalidSyntax));
+    assert_eq!(
+        parse_font_size_pt("0.5"),
+        Err(MeasurementError::InvalidSyntax)
+    );
+    assert_eq!(
+        parse_font_size_pt("1639"),
+        Err(MeasurementError::InvalidSyntax)
+    );
     assert_eq!(parse_font_size_pt(""), Err(MeasurementError::Empty));
-    assert_eq!(parse_font_size_pt("abc"), Err(MeasurementError::InvalidSyntax));
-    assert_eq!(parse_font_size_pt("12foo"), Err(MeasurementError::UnknownUnit));
-    assert_eq!(parse_font_size_pt("1 / 0"), Err(MeasurementError::DivisionByZero));
+    assert_eq!(
+        parse_font_size_pt("abc"),
+        Err(MeasurementError::InvalidSyntax)
+    );
+    assert_eq!(
+        parse_font_size_pt("12foo"),
+        Err(MeasurementError::UnknownUnit)
+    );
+    assert_eq!(
+        parse_font_size_pt("1 / 0"),
+        Err(MeasurementError::DivisionByZero)
+    );
 }

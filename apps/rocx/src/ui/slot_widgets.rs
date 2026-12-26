@@ -91,12 +91,12 @@ pub(crate) use self::presets::{
 };
 
 mod borders_menu;
+pub(in crate::ui) use self::borders_menu::paint_border_target_icon;
 use self::borders_menu::render_borders_dropdown;
 pub use self::borders_menu::{
     BORDER_STYLE_OPTIONS, BorderTargetIcon, border_target_payload, border_targets_for_context,
     normalize_border_style,
 };
-pub(in crate::ui) use self::borders_menu::paint_border_target_icon;
 
 mod dropdown;
 #[cfg(test)]
@@ -105,11 +105,11 @@ pub(crate) use self::dropdown::theme_swatch_strip;
 use self::dropdown::{render_slot_color_split, render_slot_dropdown, rgba8_to_u24};
 
 mod styles_more_dropdown;
+pub(crate) use self::styles_more_dropdown::format_font_size_value;
 pub use self::styles_more_dropdown::{
     editor_mode_icon, editor_mode_menu_options, editor_mode_menu_options_filtered,
     render_editor_mode_menu, ui_theme_icon, ui_theme_presets,
 };
-pub(crate) use self::styles_more_dropdown::format_font_size_value;
 #[cfg(test)]
 pub(crate) use self::styles_more_dropdown::{
     format_master_subdoc_menu_entry, master_subdoc_menu_scroll_params,

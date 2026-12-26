@@ -20,9 +20,9 @@ use crate::ui::dialogs::formatting_dialogs::{
     border_style_stroke_pattern, painted_stroke_option_pill,
 };
 
+use super::SlotRenderContext;
 use super::presets::{should_attach_slot_dropdown_menu, style_ribbon_dropdown_button};
 use super::slot_icon::{lucide_15_icon, slot_icon, slot_tooltip_text};
-use super::SlotRenderContext;
 
 /// Available border line styles shared across the `"Borders"` toolbar popover and dialogs.
 pub const BORDER_STYLE_OPTIONS: &[(&str, &str)] = &[
@@ -190,8 +190,8 @@ pub(in crate::ui) fn paint_border_target_icon(
         move |bounds, _, window, _| {
             let x0 = f32::from(bounds.origin.x) + 1.5;
             let y0 = f32::from(bounds.origin.y) + 1.5;
-            let side = (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) - 3.0)
-                .max(8.0);
+            let side =
+                (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) - 3.0).max(8.0);
             let x1 = x0 + side;
             let y1 = y0 + side;
             let mid_x = x0 + side * 0.5;
@@ -204,7 +204,10 @@ pub(in crate::ui) fn paint_border_target_icon(
                 while cur < x1 {
                     let seg = 2.2_f32.min(x1 - cur);
                     window.paint_quad(fill(
-                        Bounds::new(point(px(cur), px(y - dash_t * 0.5)), size(px(seg), px(dash_t))),
+                        Bounds::new(
+                            point(px(cur), px(y - dash_t * 0.5)),
+                            size(px(seg), px(dash_t)),
+                        ),
                         col,
                     ));
                     cur += 4.0;
@@ -215,7 +218,10 @@ pub(in crate::ui) fn paint_border_target_icon(
                 while cur < y1 {
                     let seg = 2.2_f32.min(y1 - cur);
                     window.paint_quad(fill(
-                        Bounds::new(point(px(x - dash_t * 0.5), px(cur)), size(px(dash_t), px(seg))),
+                        Bounds::new(
+                            point(px(x - dash_t * 0.5), px(cur)),
+                            size(px(dash_t), px(seg)),
+                        ),
                         col,
                     ));
                     cur += 4.0;

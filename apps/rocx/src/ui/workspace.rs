@@ -142,12 +142,13 @@ impl AppWorkspaceView {
                             false,
                         );
                     }
-                    let _ = view.state.session.execute_command(
-                        rocx_commands::CommandRequest::new(
+                    let _ = view
+                        .state
+                        .session
+                        .execute_command(rocx_commands::CommandRequest::new(
                             rocx_contracts::CommandId::new("edit.insertText").unwrap(),
                             serde_json::json!({ "text": payload.insert_text }),
-                        ),
-                    );
+                        ));
                     view.state.sync_chrome_from_session();
                     view.canvas_view
                         .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));

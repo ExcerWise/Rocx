@@ -328,7 +328,10 @@ fn commit_drawing_drag_rotated_resize_inline_anchor_crop_and_undo() {
     let il0 = is.ensure_layout().unwrap().clone();
     let ir0 = selected_drawing_unrotated_rect(&il0, iid).unwrap();
     let ideg = selected_drawing_rotation_deg(&il0, iid);
-    let delta_along_x = (40.0 * 45.0_f64.to_radians().cos(), 40.0 * 45.0_f64.to_radians().sin());
+    let delta_along_x = (
+        40.0 * 45.0_f64.to_radians().cos(),
+        40.0 * 45.0_f64.to_radians().sin(),
+    );
     assert!(
         commit_drawing_drag_rotated(
             &mut is,
@@ -347,7 +350,11 @@ fn commit_drawing_drag_rotated_resize_inline_anchor_crop_and_undo() {
     let il1 = is.ensure_layout().unwrap().clone();
     let ir1 = selected_drawing_unrotated_rect(&il1, iid).unwrap();
     assert!((ir1.width() - 240.0).abs() < 0.25, "got w={}", ir1.width());
-    assert!((ir1.height() - 100.0).abs() < 0.25, "got h={}", ir1.height());
+    assert!(
+        (ir1.height() - 100.0).abs() < 0.25,
+        "got h={}",
+        ir1.height()
+    );
     is.undo().unwrap();
     let ilu = is.ensure_layout().unwrap().clone();
     let iru = selected_drawing_unrotated_rect(&ilu, iid).unwrap();
@@ -416,7 +423,12 @@ fn commit_drawing_drag_rotated_resize_inline_anchor_crop_and_undo() {
     assert_eq!(read_existing_drawing_crop(&s90, id90), (10_000, 0, 0, 0));
     assert!((r90_c.width() - 180.0).abs() < 0.25);
     let right_after = rotate_point_around((r90_c.x1, r90_c.center().y), r90_c.center(), 90.0);
-    assert_pt_close(right_after, right_before, 0.5, "90deg CropLeft right edge pinned");
+    assert_pt_close(
+        right_after,
+        right_before,
+        0.5,
+        "90deg CropLeft right edge pinned",
+    );
     s90.undo().unwrap();
     assert_eq!(read_existing_drawing_crop(&s90, id90), (0, 0, 0, 0));
 }

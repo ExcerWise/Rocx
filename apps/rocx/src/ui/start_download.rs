@@ -238,6 +238,7 @@ impl AppWorkspaceView {
 
     pub(super) fn maybe_start_background_tasks(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.restart_auto_save_task(cx);
+        self.ensure_edition_scheduler_task(cx);
         if !self.recovery_scan_started {
             self.recovery_scan_started = true;
             let recovery_dir = self.state.profile.recovery_dir();
@@ -641,6 +642,65 @@ impl AppWorkspaceView {
                 cx.notify();
             }
         }
+    }
+
+    pub(crate) fn ensure_edition_scheduler_task(&mut self, cx: &mut Context<Self>) {
+        if self.edition_scheduler_task.is_some() {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        self.edition_scheduler_task = Some(cx.spawn(async move |_, cx| {
+            let mut delay = Duration::from_secs(5);
+            loop {
+                cx.background_executor().timer(delay).await;
+                delay = Duration::from_secs(30);
+                let keep_running = cx.update(|app| {
+                    weak.update(app, |view, cx| {
+                        view.run_edition_scheduler_tick(cx);
+                        true
+                    })
+                    .unwrap_or(false)
+                });
+                if !keep_running {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn run_edition_scheduler_tick(&mut self, cx: &mut Context<Self>) {
+        if self.edition_background_in_flight {
+            return;
+        }
+        let Some(job) = self
+            .state
+            .edition_hooks
+            .scheduled_background_task(&self.state.session, &self.state.profile)
+        else {
+            return;
+        };
+        let lifetime = Arc::new(());
+        let token = Arc::downgrade(&lifetime);
+        self.edition_background_in_flight = true;
+        self.edition_background_lifetime = Some(lifetime);
+        let weak = cx.entity().downgrade();
+        let task = cx
+            .background_executor()
+            .spawn(async move { (job.execute)(token) });
+        cx.spawn(async move |_, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |view, cx| {
+                view.edition_background_in_flight = false;
+                view.edition_background_lifetime = None;
+                if let Ok(res) = result
+                    && !res.outcome.status_message.trim().is_empty()
+                {
+                    view.state.chrome.last_status_banner = Some(res.outcome.status_message);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn poll_control_bridge(&mut self, cx: &mut Context<Self>) -> bool {

@@ -208,6 +208,11 @@ fn assert_no_tmp_files(dir: &Path) {
 }
 
 #[cfg(windows)]
+use std::fs::remove_dir as remove_dir_link;
+#[cfg(unix)]
+use std::fs::remove_file as remove_dir_link;
+
+#[cfg(windows)]
 fn create_dir_link(target_dir: &Path, link_dir: &Path) {
     let output = Command::new("cmd")
         .args([
@@ -876,8 +881,8 @@ fn verify_exit_3_links(
         );
     }
 
-    let _ = std::fs::remove_dir(&junc_read);
-    let _ = std::fs::remove_dir(&junc_write);
+    remove_dir_link(&junc_read).expect("remove read directory link");
+    remove_dir_link(&junc_write).expect("remove write directory link");
     let _ = std::fs::remove_file(&sym_read);
     let _ = std::fs::remove_file(&sym_write);
 }

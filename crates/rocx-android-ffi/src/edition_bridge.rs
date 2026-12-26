@@ -122,6 +122,7 @@ pub(crate) fn convert_action_descriptor(
 fn convert_action_field(field: EditionActionField) -> AndroidEditionActionField {
     let (kind, options) = match field.kind {
         EditionFieldKind::Text
+        | EditionFieldKind::FileSet { .. }
         | EditionFieldKind::FilePath { .. }
         | EditionFieldKind::DirectoryPath
         | EditionFieldKind::FileOrDirectoryPath { .. }
@@ -138,7 +139,11 @@ fn convert_action_field(field: EditionActionField) -> AndroidEditionActionField 
                 })
                 .collect(),
         ),
-        EditionFieldKind::Select { options } => (
+        EditionFieldKind::Select { options }
+        | EditionFieldKind::Sequence(rocx_app_core::edition::EditionSequence {
+            presets: options,
+            ..
+        }) => (
             "select",
             options
                 .into_iter()

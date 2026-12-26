@@ -279,6 +279,7 @@ fn execute_compliance_pdf(
         details,
         updated_docx_bytes: None,
         spawn_workspace_path: None,
+        ..Default::default()
     })
 }
 
@@ -356,6 +357,7 @@ fn execute_protect_aes256(ctx: EditionActionContext<'_>) -> Result<EditionAction
         details,
         updated_docx_bytes: None,
         spawn_workspace_path: None,
+        ..Default::default()
     })
 }
 
@@ -417,6 +419,7 @@ fn execute_sign_x509(ctx: EditionActionContext<'_>) -> Result<EditionActionOutco
         details,
         updated_docx_bytes: None,
         spawn_workspace_path: None,
+        ..Default::default()
     })
 }
 
@@ -499,6 +502,7 @@ fn execute_audit_summary(ctx: EditionActionContext<'_>) -> Result<EditionActionO
         details,
         updated_docx_bytes: None,
         spawn_workspace_path: None,
+        ..Default::default()
     })
 }
 

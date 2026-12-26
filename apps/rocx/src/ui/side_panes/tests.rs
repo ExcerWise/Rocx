@@ -564,7 +564,11 @@ fn edition_side_panel_defaults_to_right_dock_with_title() {
         "Smart Document"
     );
     let mut layout = PaneDockLayout::default();
-    open_panel_in_dock(&mut layout, ActivePanel::EditionSidePanel, PaneDockSide::Right);
+    open_panel_in_dock(
+        &mut layout,
+        ActivePanel::EditionSidePanel,
+        PaneDockSide::Right,
+    );
     assert_eq!(layout.right, ActivePanel::EditionSidePanel);
     assert!(layout.contains(ActivePanel::EditionSidePanel));
 }

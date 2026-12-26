@@ -62,6 +62,7 @@ impl EditionHooks for ReloadMockHooks {
                     details: vec!["ok".to_owned()],
                     updated_docx_bytes: Some(bytes),
                     spawn_workspace_path: None,
+                ..Default::default()
                 })
             }
             _ => Err("policy blocked: mock denial".to_owned()),
@@ -182,6 +183,7 @@ impl EditionHooks for SecurityWiringHooks {
                 details: Vec::new(),
                 updated_docx_bytes: None,
                 spawn_workspace_path: None,
+                ..Default::default()
             });
         }
         Err("unsupported".to_owned())

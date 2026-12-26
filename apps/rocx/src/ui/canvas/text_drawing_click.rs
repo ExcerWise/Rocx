@@ -308,25 +308,25 @@ impl DocumentCanvasView {
                 let floating = *is_floating;
                 let prev_delta = *current_delta_pt;
                 let prev_constrain = *constrain_proportions;
-                let next_delta = if !is_non_zero_rotation(base_rot) || h == DrawingHandleKind::Anchor
-                {
-                    let (snap_enabled, grid_spacing_pt) = self.snap_settings(cx);
-                    let origin_pt = self.page_content_origin(p_idx, cx);
-                    snap_drawing_drag_delta_with_origin(
-                        init_r,
-                        h,
-                        raw_d,
-                        floating,
-                        DrawingSnapGrid {
-                            origin_pt,
-                            spacing_pt: grid_spacing_pt,
-                            enabled: snap_enabled,
-                            alt_bypass: event.modifiers.alt,
-                        },
-                    )
-                } else {
-                    raw_d
-                };
+                let next_delta =
+                    if !is_non_zero_rotation(base_rot) || h == DrawingHandleKind::Anchor {
+                        let (snap_enabled, grid_spacing_pt) = self.snap_settings(cx);
+                        let origin_pt = self.page_content_origin(p_idx, cx);
+                        snap_drawing_drag_delta_with_origin(
+                            init_r,
+                            h,
+                            raw_d,
+                            floating,
+                            DrawingSnapGrid {
+                                origin_pt,
+                                spacing_pt: grid_spacing_pt,
+                                enabled: snap_enabled,
+                                alt_bypass: event.modifiers.alt,
+                            },
+                        )
+                    } else {
+                        raw_d
+                    };
                 if prev_constrain == next_constrain && prev_delta == next_delta {
                     return;
                 }
@@ -533,26 +533,26 @@ impl DocumentCanvasView {
                 ..
             } => {
                 let raw_delta = compute_drawing_drag_delta(start_page_pt, page_pt);
-                let delta =
-                    if !is_non_zero_rotation(base_rotation_deg) || handle == DrawingHandleKind::Anchor
-                    {
-                        let (snap_enabled, grid_spacing_pt) = self.snap_settings(cx);
-                        let origin_pt = self.page_content_origin(page_index, cx);
-                        snap_drawing_drag_delta_with_origin(
-                            initial_rect,
-                            handle,
-                            raw_delta,
-                            is_floating,
-                            DrawingSnapGrid {
-                                origin_pt,
-                                spacing_pt: grid_spacing_pt,
-                                enabled: snap_enabled,
-                                alt_bypass,
-                            },
-                        )
-                    } else {
-                        raw_delta
-                    };
+                let delta = if !is_non_zero_rotation(base_rotation_deg)
+                    || handle == DrawingHandleKind::Anchor
+                {
+                    let (snap_enabled, grid_spacing_pt) = self.snap_settings(cx);
+                    let origin_pt = self.page_content_origin(page_index, cx);
+                    snap_drawing_drag_delta_with_origin(
+                        initial_rect,
+                        handle,
+                        raw_delta,
+                        is_floating,
+                        DrawingSnapGrid {
+                            origin_pt,
+                            spacing_pt: grid_spacing_pt,
+                            enabled: snap_enabled,
+                            alt_bypass,
+                        },
+                    )
+                } else {
+                    raw_delta
+                };
                 let constrain = if handle == DrawingHandleKind::Rotate {
                     is_drawing_rotation_snap_modifier(modifiers)
                 } else {
@@ -854,26 +854,26 @@ impl DocumentCanvasView {
                 is_floating,
                 ..
             } => {
-                let delta =
-                    if !is_non_zero_rotation(base_rotation_deg) || handle == DrawingHandleKind::Anchor
-                    {
-                        let (snap_enabled, grid_spacing_pt) = self.snap_settings(cx);
-                        let origin_pt = self.page_content_origin(page_index, cx);
-                        snap_drawing_drag_delta_with_origin(
-                            initial_rect,
-                            handle,
-                            raw_delta_pt,
-                            is_floating,
-                            DrawingSnapGrid {
-                                origin_pt,
-                                spacing_pt: grid_spacing_pt,
-                                enabled: snap_enabled,
-                                alt_bypass: event.modifiers.alt,
-                            },
-                        )
-                    } else {
-                        raw_delta_pt
-                    };
+                let delta = if !is_non_zero_rotation(base_rotation_deg)
+                    || handle == DrawingHandleKind::Anchor
+                {
+                    let (snap_enabled, grid_spacing_pt) = self.snap_settings(cx);
+                    let origin_pt = self.page_content_origin(page_index, cx);
+                    snap_drawing_drag_delta_with_origin(
+                        initial_rect,
+                        handle,
+                        raw_delta_pt,
+                        is_floating,
+                        DrawingSnapGrid {
+                            origin_pt,
+                            spacing_pt: grid_spacing_pt,
+                            enabled: snap_enabled,
+                            alt_bypass: event.modifiers.alt,
+                        },
+                    )
+                } else {
+                    raw_delta_pt
+                };
                 let constrain = if handle == DrawingHandleKind::Rotate {
                     is_drawing_rotation_snap_modifier(&event.modifiers)
                 } else {

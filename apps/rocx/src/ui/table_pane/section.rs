@@ -931,7 +931,9 @@ pub fn render_table_settings_pane_body(props: &TablePaneProps<'_>, cx: &App) -> 
         .overflow_y_scrollbar()
         .py_3()
         .pl_3()
-        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(12.0)))
+        .pr(px(
+            crate::ui::side_panes::side_pane_scroll_padding_right_px(12.0),
+        ))
         .gap_2p5()
         .when(props.show_advanced_tables, |col| {
             col.child(render_look_section(props, cat, cx))

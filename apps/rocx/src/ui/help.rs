@@ -333,6 +333,8 @@ const fn dialog_slug(dialog: ActiveDialog) -> Option<&'static str> {
         ActiveDialog::ZoteroPrefs => Some("zotero-prefs"),
         ActiveDialog::ZoteroUnlinkConfirm => Some("zotero-unlink"),
         ActiveDialog::EditionAction => None,
+        ActiveDialog::LibraryBatchRename => None,
+        ActiveDialog::RenameWorkspace => None,
     }
 }
 

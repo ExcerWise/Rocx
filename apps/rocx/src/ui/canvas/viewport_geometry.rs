@@ -374,7 +374,8 @@ pub fn solve_centered_scroll_offset(
     let page = new_geometry
         .page_screen_rect(clamped_idx)
         .unwrap_or(&new_geometry.pages[clamped_idx]);
-    let new_content_x = page.screen_x_px + anchor.page_pt.0.clamp(0.0, page.width_pt) * new_geometry.zoom;
+    let new_content_x =
+        page.screen_x_px + anchor.page_pt.0.clamp(0.0, page.width_pt) * new_geometry.zoom;
     let new_content_y = page.screen_y_px
         + (anchor
             .page_pt
@@ -644,8 +645,9 @@ mod tests {
     fn empty_pages_uses_content_ratio_fallback() {
         let vp_size = (800.0, 600.0);
         let geom_empty_100 = make_geom(0, 612.0, 792.0, vp_size.0, 1.0);
-        let anchor = capture_viewport_center_anchor(&geom_empty_100, (0.0, 0.0), (0.0, 0.0), vp_size)
-            .expect("anchor returned even with empty pages");
+        let anchor =
+            capture_viewport_center_anchor(&geom_empty_100, (0.0, 0.0), (0.0, 0.0), vp_size)
+                .expect("anchor returned even with empty pages");
         assert_eq!(anchor.page_index, 0);
         assert_eq!(anchor.page_pt, (0.0, 0.0));
         assert!(anchor.content_ratio.0 > 0.0);
@@ -686,7 +688,11 @@ mod tests {
             center_vp_px: (400.0, 300.0),
         };
         let (sx, sy) = solve_centered_scroll_offset(&geom, &anchor, vp_size);
-        assert_eq!(sx, (geom.pages[0].screen_x_px + 306.0 * 2.0 - 400.0).clamp(0.0, (geom.total_width_px - vp_size.0).max(0.0)));
+        assert_eq!(
+            sx,
+            (geom.pages[0].screen_x_px + 306.0 * 2.0 - 400.0)
+                .clamp(0.0, (geom.total_width_px - vp_size.0).max(0.0))
+        );
         // Since content_y = screen_y_px + 0.0 < 300.0, clamped to 0.0
         assert_eq!(sy, 0.0);
 

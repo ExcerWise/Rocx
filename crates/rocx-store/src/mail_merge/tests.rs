@@ -141,29 +141,23 @@ fn csv_rfc4180_and_json_parsing_respects_bounds() {
         MailMergeDataset::parse_csv(csv.as_bytes(), None, &tight),
         Err(MailMergeError::LimitExceeded(_))
     ));
-}
-
-#[test]
-fn json_mail_merge_handles_single_object_and_rejects_nested_or_empty_values() {
-    let single_obj = MailMergeDataset::parse_json(
-        br#"{"First Name":"Ada","active":true,"score":42}"#,
-        &ResourceLimits::DEFAULT,
-    )
-    .unwrap();
+    let single_obj =
+        MailMergeDataset::parse_json(br#"{"First Name":"Ada","active":true,"score":42}"#, &ResourceLimits::DEFAULT)
+            .unwrap();
     assert_eq!(single_obj.source_kind, MailMergeDataSourceKind::Json);
     assert_eq!(single_obj.rows.len(), 1);
     assert_eq!(single_obj.headers, vec!["First Name", "active", "score"]);
     assert_eq!(single_obj.rows[0], vec!["Ada", "true", "42"]);
 
-    for bad in [
-        &br#"{"a":{"nested":1}}"#[..],
-        br#"{"a":[1,2]}"#,
-        br#"{}"#,
-        br#"42"#,
-        br#"[{"a":{"nested":1}}]"#,
+    for invalid in [
+        br#"{"a":{"nested":1}}"#.as_slice(),
+        br#"{"a":[1,2]}"#.as_slice(),
+        br#"{}"#.as_slice(),
+        br#"42"#.as_slice(),
+        br#"[{"a":{"nested":1}}]"#.as_slice(),
     ] {
         assert!(matches!(
-            MailMergeDataset::parse_json(bad, &ResourceLimits::DEFAULT),
+            MailMergeDataset::parse_json(invalid, &ResourceLimits::DEFAULT),
             Err(MailMergeError::InvalidData(_))
         ));
     }
@@ -282,8 +276,9 @@ fn xlsx_parsing_covers_types_sparse_refs_multi_sheet_and_limits() {
     );
     assert_eq!(ds1.rows[1], vec!["Grace", "false", "", "42", ""]);
 
-    let ds2 = MailMergeDataset::parse_xlsx(&xlsx_bytes, Some("Orders"), &ResourceLimits::DEFAULT)
-        .unwrap();
+    let ds2 =
+        MailMergeDataset::parse_xlsx(&xlsx_bytes, Some("Orders"), &ResourceLimits::DEFAULT)
+            .unwrap();
     assert_eq!(ds2.headers, vec!["Order ID", "", "Paid"]);
     assert_eq!(ds2.rows, vec![vec!["ORD-100", "", "true"]]);
 

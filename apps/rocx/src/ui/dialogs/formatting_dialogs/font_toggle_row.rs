@@ -540,7 +540,10 @@ pub(crate) const fn insert_table_border_preset_icon(preset: InsertTableBorderPre
     }
 }
 
-pub(in crate::ui) fn paint_line_stroke_pattern(pattern: LineStrokePattern, color: Hsla) -> AnyElement {
+pub(in crate::ui) fn paint_line_stroke_pattern(
+    pattern: LineStrokePattern,
+    color: Hsla,
+) -> AnyElement {
     let geom = line_stroke_geometry(pattern);
     canvas(
         |_, _, _| {},

@@ -74,17 +74,15 @@ impl DocumentWindowState {
     /// workspace when bound to one.
     #[must_use]
     pub fn effective_library_thumbnails_dir(&self) -> PathBuf {
-        self.active_workspace
-            .as_ref()
-            .map_or_else(|| self.profile.recent_thumbnails_dir(), |ws| ws.thumbnails_dir.clone())
+        self.active_workspace.as_ref().map_or_else(
+            || self.profile.recent_thumbnails_dir(),
+            |ws| ws.thumbnails_dir.clone(),
+        )
     }
 
     /// Attaches an active workspace context and its global baseline settings to this window.
     #[must_use]
-    pub fn with_active_workspace(
-        mut self,
-        ws: super::ActiveWorkspaceState,
-    ) -> Self {
+    pub fn with_active_workspace(mut self, ws: super::ActiveWorkspaceState) -> Self {
         self.active_workspace = Some(ws);
         self
     }
@@ -126,6 +124,23 @@ impl DocumentWindowState {
         sync_session_review_panes_to_docks(&mut self.session, &self.chrome.pane_layout);
         self.apply_profile_settings();
         Ok(())
+    }
+
+    /// Renames the active workspace profile, returning the persisted trimmed name.
+    pub fn rename_active_workspace(&mut self, new_name: &str) -> Result<String, String> {
+        let Some(ws_path) = self.active_workspace.as_ref().map(|ws| ws.path.clone()) else {
+            return Err(String::new());
+        };
+        let updated = self.edition_hooks.rename_workspace(
+            &self.session,
+            &self.profile,
+            &ws_path,
+            new_name,
+        )?;
+        if let Some(ws) = self.active_workspace.as_mut() {
+            ws.display_name = updated.clone();
+        }
+        Ok(updated)
     }
 
     fn apply_profile_settings(&mut self) {

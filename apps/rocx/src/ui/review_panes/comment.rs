@@ -305,7 +305,9 @@ pub(super) fn render_comments_thread_list(
         .overflow_y_scrollbar()
         .py_2()
         .pl_2()
-        .pr(px(crate::ui::side_panes::side_pane_scroll_padding_right_px(8.0)))
+        .pr(px(
+            crate::ui::side_panes::side_pane_scroll_padding_right_px(8.0),
+        ))
         .gap_2();
 
     if props.model.threads.is_empty() {

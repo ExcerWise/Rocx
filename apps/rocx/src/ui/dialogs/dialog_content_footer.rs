@@ -223,6 +223,8 @@ pub fn dialog_title_for_kind(dialog: &ActiveDialog, cat: &Catalog) -> String {
         ActiveDialog::InsertTable => cat.translate("dialogs.insertTable.dialogTitle"),
         ActiveDialog::ColorPicker => cat.translate("colorPicker.dialogTitle"),
         ActiveDialog::UpdateCheck => cat.translate("update.title"),
+        ActiveDialog::LibraryBatchRename => cat.translate("documentLibrary.rename.title"),
+        ActiveDialog::RenameWorkspace => cat.translate("documentLibrary.rename.applyButton"),
         ActiveDialog::EditionAction => "Edition Action".to_owned(),
         ActiveDialog::None => String::new(),
     }
@@ -295,6 +297,8 @@ pub(super) const fn dialog_width_for_kind(dialog: &ActiveDialog) -> f32 {
             languages_overview_dialog::LANGUAGES_OVERVIEW_DIALOG_WIDTH_PX
         }
         ActiveDialog::EditionAction => edition_action_dialog::EDITION_ACTION_DIALOG_WIDTH_PX,
+        ActiveDialog::LibraryBatchRename => library_rename_dialog::LIBRARY_RENAME_DIALOG_WIDTH_PX,
+        ActiveDialog::RenameWorkspace => rename_workspace_dialog::RENAME_WORKSPACE_DIALOG_WIDTH_PX,
         ActiveDialog::ImportNotices => 640.0,
         ActiveDialog::Language => 660.0,
         ActiveDialog::ConvertTextTable { .. } => 500.0,
@@ -552,6 +556,12 @@ pub(super) fn build_dialog_content_and_footer(
         ActiveDialog::EditionAction => {
             edition_action_dialog::build_edition_action_dialog(ws, weak, cat, cx)
         }
+        ActiveDialog::LibraryBatchRename => {
+            library_rename_dialog::build_library_rename_dialog(ws, &weak, cat, cx)
+        }
+        ActiveDialog::RenameWorkspace => {
+            rename_workspace_dialog::build_rename_workspace_dialog(ws, weak, cat, cx)
+        }
         ActiveDialog::UpdateCheck => update_dialog::build_update_check_dialog(ws, weak, cat, cx),
         ActiveDialog::None => (Vec::new(), div().into_any_element()),
     }
@@ -648,6 +658,10 @@ pub(super) fn cleanup_closed_dialog(
     if closed_dialog == ActiveDialog::ConvertToMasterDocument {
         ws.dialog_host.release_convert_master_previews();
     }
+    if closed_dialog == ActiveDialog::EditionAction {
+        ws.dialog_host.edition_action.stop_background_action();
+        ws.dialog_host.edition_action.forget_thumbnails();
+    }
     focus_after_modal_dialog_close(ws, window, cx);
     cx.notify();
     maybe_open_pending_startup_update(ws, closed_dialog, cx);
@@ -682,6 +696,8 @@ pub(in super::super) fn close_active_modal(
     ws.dialog_host.release_equation_preview();
     ws.dialog_host.release_barcode_preview();
     ws.dialog_host.release_convert_master_previews();
+    ws.dialog_host.edition_action.stop_background_action();
+    ws.dialog_host.edition_action.forget_thumbnails();
     persist_and_close_dialog_window(ws, window, cx);
     focus_after_modal_dialog_close(ws, window, cx);
     cx.notify();

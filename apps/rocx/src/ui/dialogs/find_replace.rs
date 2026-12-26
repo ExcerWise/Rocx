@@ -92,7 +92,9 @@ use self::build_find_color_picker_ops::{
 };
 
 mod word_count_dialog;
-pub(crate) use self::word_count_dialog::{word_count_method_desc_key, word_count_method_label_key};
+#[cfg(test)]
+use self::build_find_color_picker_ops::{find_color_matches_swatch, find_color_picker_display};
+pub use self::word_count_dialog::WordCountDialogState;
 pub(super) use self::word_count_dialog::{
     WORD_COUNT_DIALOG_HEIGHT_PX, build_word_count_dialog, word_count_dialog_height_px,
 };
@@ -100,9 +102,7 @@ pub(super) use self::word_count_dialog::{
 use self::word_count_dialog::{
     WORD_COUNT_DIALOG_WITH_SELECTION_HEIGHT_PX, WORD_COUNT_ROW_GAP_PX, WORD_COUNT_SECTION_GAP_PX,
 };
-pub use self::word_count_dialog::WordCountDialogState;
-#[cfg(test)]
-use self::build_find_color_picker_ops::{find_color_matches_swatch, find_color_picker_display};
+pub(crate) use self::word_count_dialog::{word_count_method_desc_key, word_count_method_label_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FormatTarget {
@@ -244,16 +244,16 @@ pub(super) fn record_find_replace_history(ws: &mut AppWorkspaceView, include_rep
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum HistoryTarget {
     Find,
     Replace,
-    Edition(super::EditionActionSlot, &'static str),
+    Edition(super::EditionActionSlot, String),
 }
 
 struct HistoryInputSpec<'a> {
     input_key: &'static str,
-    dropdown_id: &'static str,
+    dropdown_id: String,
     entries: &'a [String],
     current_value: &'a str,
     target: HistoryTarget,
@@ -264,32 +264,23 @@ pub(super) fn edition_history_input(
     weak: WeakEntity<AppWorkspaceView>,
     slot: super::EditionActionSlot,
     input_key: &'static str,
-    field: &'static str,
+    field: &str,
     cat: &Catalog,
     cx: &App,
 ) -> AnyElement {
-    let replace = field == "replace_text";
+    let dialog = ws.dialog_host.edition_action_state(slot);
     let settings = &ws.state.settings;
     replace_dialog::build_history_input_row(
         HistoryInputSpec {
             input_key,
-            dropdown_id: if replace {
-                "ed-replace-history"
-            } else {
-                "ed-find-history"
+            dropdown_id: format!("ed-history-{input_key}"),
+            entries: match field {
+                "find_text" => &settings.recent_find_queries,
+                "replace_text" => &settings.recent_replace_values,
+                _ => dialog.history.get(field).map_or(&[], Vec::as_slice),
             },
-            entries: if replace {
-                &settings.recent_replace_values
-            } else {
-                &settings.recent_find_queries
-            },
-            current_value: ws
-                .dialog_host
-                .edition_action_state(slot)
-                .values
-                .get(field)
-                .map_or("", String::as_str),
-            target: HistoryTarget::Edition(slot, field),
+            current_value: dialog.values.get(field).map_or("", String::as_str),
+            target: HistoryTarget::Edition(slot, field.to_owned()),
         },
         ws,
         weak,

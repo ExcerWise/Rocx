@@ -360,7 +360,7 @@ pub(crate) const fn edition_action_icon(category: EditionActionCategory) -> Icon
     }
 }
 
-/// Collects edition-supplied tool actions shown on the `Tools` ribbon tab: all non-Export
+/// Collects edition-supplied tool actions shown on the `Tools` ribbon tab: eligible non-Export
 /// `ui_actions` combined with `tools_menu_actions`, deduplicated by action ID in insertion order.
 #[must_use]
 pub(crate) fn collect_ribbon_tools_edition_actions(
@@ -372,12 +372,15 @@ pub(crate) fn collect_ribbon_tools_edition_actions(
         .edition_hooks
         .ui_actions(&state.session, &state.profile)
     {
-        if action.category != EditionActionCategory::Export && seen.insert(action.id.clone()) {
+        if action.category != EditionActionCategory::Export
+            && state.edition_hooks.show_in_ribbon_tools(&action.id)
+            && seen.insert(action.id.clone())
+        {
             out.push(action);
         }
     }
     for action in state.edition_hooks.tools_menu_actions(&state.session) {
-        if seen.insert(action.id.clone()) {
+        if state.edition_hooks.show_in_ribbon_tools(&action.id) && seen.insert(action.id.clone()) {
             out.push(action);
         }
     }
@@ -480,7 +483,11 @@ pub(super) fn render_ribbon_groups_strip(
     tab: Option<&ProjectedRibbonTab>,
     slot_ctx: &SlotRenderContext<'_>,
     tab_keytips: Option<(&'static str, &str)>,
-    edition_tools: Option<(&'static str, &[EditionActionDescriptor], &EditionActionDispatcher)>,
+    edition_tools: Option<(
+        &'static str,
+        &[EditionActionDescriptor],
+        &EditionActionDispatcher,
+    )>,
     tokens: ChromeUiTokens,
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -531,7 +538,11 @@ pub(super) fn render_ribbon_flyout_overlay(
     tab: &ProjectedRibbonTab,
     slot_ctx: &SlotRenderContext<'_>,
     tab_keytips: Option<(&'static str, &str)>,
-    edition_tools: Option<(&'static str, &[EditionActionDescriptor], &EditionActionDispatcher)>,
+    edition_tools: Option<(
+        &'static str,
+        &[EditionActionDescriptor],
+        &EditionActionDispatcher,
+    )>,
     tokens: ChromeUiTokens,
     tab_bounds: Bounds<Pixels>,
     cx: &App,

@@ -295,30 +295,54 @@ pub fn preview_drawing_drag_constrained(
     let cx = 0.5 * (initial_rect.x0 + initial_rect.x1);
     let cy = 0.5 * (initial_rect.y0 + initial_rect.y1);
     match kind {
-        DrawingHandleKind::TopLeft => {
-            kurbo::Rect::new(initial_rect.x1 - w, initial_rect.y1 - h, initial_rect.x1, initial_rect.y1)
-        }
-        DrawingHandleKind::TopRight => {
-            kurbo::Rect::new(initial_rect.x0, initial_rect.y1 - h, initial_rect.x0 + w, initial_rect.y1)
-        }
-        DrawingHandleKind::BottomLeft => {
-            kurbo::Rect::new(initial_rect.x1 - w, initial_rect.y0, initial_rect.x1, initial_rect.y0 + h)
-        }
-        DrawingHandleKind::BottomRight => {
-            kurbo::Rect::new(initial_rect.x0, initial_rect.y0, initial_rect.x0 + w, initial_rect.y0 + h)
-        }
-        DrawingHandleKind::TopCenter => {
-            kurbo::Rect::new(cx - 0.5 * w, initial_rect.y1 - h, cx + 0.5 * w, initial_rect.y1)
-        }
-        DrawingHandleKind::BottomCenter => {
-            kurbo::Rect::new(cx - 0.5 * w, initial_rect.y0, cx + 0.5 * w, initial_rect.y0 + h)
-        }
-        DrawingHandleKind::MiddleLeft => {
-            kurbo::Rect::new(initial_rect.x1 - w, cy - 0.5 * h, initial_rect.x1, cy + 0.5 * h)
-        }
-        DrawingHandleKind::MiddleRight => {
-            kurbo::Rect::new(initial_rect.x0, cy - 0.5 * h, initial_rect.x0 + w, cy + 0.5 * h)
-        }
+        DrawingHandleKind::TopLeft => kurbo::Rect::new(
+            initial_rect.x1 - w,
+            initial_rect.y1 - h,
+            initial_rect.x1,
+            initial_rect.y1,
+        ),
+        DrawingHandleKind::TopRight => kurbo::Rect::new(
+            initial_rect.x0,
+            initial_rect.y1 - h,
+            initial_rect.x0 + w,
+            initial_rect.y1,
+        ),
+        DrawingHandleKind::BottomLeft => kurbo::Rect::new(
+            initial_rect.x1 - w,
+            initial_rect.y0,
+            initial_rect.x1,
+            initial_rect.y0 + h,
+        ),
+        DrawingHandleKind::BottomRight => kurbo::Rect::new(
+            initial_rect.x0,
+            initial_rect.y0,
+            initial_rect.x0 + w,
+            initial_rect.y0 + h,
+        ),
+        DrawingHandleKind::TopCenter => kurbo::Rect::new(
+            cx - 0.5 * w,
+            initial_rect.y1 - h,
+            cx + 0.5 * w,
+            initial_rect.y1,
+        ),
+        DrawingHandleKind::BottomCenter => kurbo::Rect::new(
+            cx - 0.5 * w,
+            initial_rect.y0,
+            cx + 0.5 * w,
+            initial_rect.y0 + h,
+        ),
+        DrawingHandleKind::MiddleLeft => kurbo::Rect::new(
+            initial_rect.x1 - w,
+            cy - 0.5 * h,
+            initial_rect.x1,
+            cy + 0.5 * h,
+        ),
+        DrawingHandleKind::MiddleRight => kurbo::Rect::new(
+            initial_rect.x0,
+            cy - 0.5 * h,
+            initial_rect.x0 + w,
+            cy + 0.5 * h,
+        ),
         _ => preview_drawing_drag(initial_rect, kind, delta_pt),
     }
 }

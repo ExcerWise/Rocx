@@ -234,7 +234,9 @@ fn prepare_startup_with_loaded_fonts(
     hooks: &dyn EditionHooks,
 ) -> Result<(StartupLoadResult, WorkspaceRuntime), String> {
     let mut effective = cli.clone();
-    if cli.open_path.is_none() && let Some(path) = hooks.mandatory_template() {
+    if cli.open_path.is_none()
+        && let Some(path) = hooks.mandatory_template()
+    {
         effective.new_from_template = Some(path);
     }
     let cli = &effective;
@@ -447,13 +449,9 @@ pub fn run_desktop_app(config: DesktopAppConfig) {
     );
 
     if cli.headless_probe {
-        if let Err(err) = run_headless_probe(
-            &cli,
-            profile,
-            settings,
-            Arc::clone(&config.hooks),
-            edition,
-        ) {
+        if let Err(err) =
+            run_headless_probe(&cli, profile, settings, Arc::clone(&config.hooks), edition)
+        {
             eprintln!("{}: {err}", edition.binary_name);
             std::process::exit(1);
         }

@@ -226,7 +226,7 @@ fn dialog_state_handles_presets_toggles_shifts_continuation_and_cap() {
     let pkg = Arc::new(build_heading_pkg(3, 2));
     let layout = Arc::new(build_layout_for_pkg(&pkg, Some(1)));
     let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
-    let src = PathBuf::from(r"C:\docs\Book.docx");
+    let src = PathBuf::from("docs").join("Book.docx");
     let cat = catalog(Locale::En);
 
     let mut st = ConvertToMasterDialogState::from_parts(

@@ -43,6 +43,12 @@ impl Render for AppWorkspaceView {
         );
         let dispatch_slot = self.make_slot_dispatcher(cx);
         let weak = cx.entity().downgrade();
+        // Keep one history snapshot per opening, not one disk read per frame.
+        if !self.state.chrome.backstage_open {
+            self.backstage_workspace_menu = None;
+        } else if self.backstage_workspace_menu.is_none() {
+            self.backstage_workspace_menu = self.workspace_submenu(weak.clone());
+        }
         let is_full_screen = self.state.chrome.full_screen && !self.state.chrome.backstage_open;
         let is_print_preview = self.state.session.view_mode() == DocumentViewMode::PrintPreview
             && !self.state.chrome.backstage_open;
@@ -201,10 +207,7 @@ impl Render for AppWorkspaceView {
                     )
             })
             .when(self.classic_toolbar_drag.is_some(), |root| {
-                let active = self
-                    .classic_toolbar_drag
-                    .as_ref()
-                    .is_some_and(|d| d.active);
+                let active = self.classic_toolbar_drag.as_ref().is_some_and(|d| d.active);
                 root.when(active, |r| r.cursor(CursorStyle::ClosedHand))
                     .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _window, cx| {
                         view.update_classic_toolbar_drag(event.position, cx);

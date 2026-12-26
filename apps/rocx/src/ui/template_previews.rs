@@ -30,7 +30,7 @@ use crate::tile_cache::rgba_tile_into_render_image;
 pub const MAX_TEMPLATE_PREVIEWS: usize = 32;
 
 /// Maximum cached first-page PNG thumbnails retained on disk per profile.
-pub const MAX_CACHED_THUMBNAIL_FILES: usize = 128;
+pub const MAX_CACHED_THUMBNAIL_FILES: usize = 512;
 
 /// Maximum PNG cache file byte length read or written (`2 MiB`).
 const MAX_CACHED_THUMBNAIL_PNG_BYTES: usize = 2 * 1024 * 1024;
@@ -194,6 +194,22 @@ impl TemplatePreviewCache {
                 self.pending_texture_drops.push(img);
             }
         }
+    }
+
+    /// Re-keys a resident entry from `old_key` to `new_key` without dropping its GPU texture.
+    pub fn rename_key(&mut self, old_key: &TemplatePreviewKey, new_key: TemplatePreviewKey) {
+        if old_key == &new_key {
+            return;
+        }
+        let Some(entry) = self.entries.remove(old_key) else {
+            return;
+        };
+        self.lru.retain(|k| k != old_key && k != &new_key);
+        if let Some(TemplatePreviewEntry::Ready(prev)) = self.entries.remove(&new_key) {
+            self.pending_texture_drops.push(prev);
+        }
+        self.lru.push_back(new_key.clone());
+        self.entries.insert(new_key, entry);
     }
 
     /// Removes and returns queued evicted `RenderImage` handles for GPU release.

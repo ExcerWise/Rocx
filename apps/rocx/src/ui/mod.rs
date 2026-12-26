@@ -6,6 +6,7 @@ mod canvas_interaction;
 pub mod classic;
 pub mod dialogs;
 pub mod document_library;
+pub mod edition_side_pane;
 pub mod help;
 pub mod image_pane;
 pub mod keytips;
@@ -23,7 +24,6 @@ pub mod splash;
 pub mod start_screen;
 pub mod status_bar;
 pub mod table_handles;
-pub mod edition_side_pane;
 pub mod table_pane;
 pub mod template_previews;
 pub mod theme;
@@ -92,11 +92,10 @@ use crate::control_bridge::ControlBridge;
 use crate::document_library::transfers;
 use crate::document_library::{
     DocumentLibraryModel, DocumentLibrarySearchScope, LibraryScanProgress, LibraryTextCache,
-    ScannedLibraryRoot, add_library_folder,
-    collect_all_scanned_paths, compile_library_matcher, confirmed_missing, hide_documents,
-    remove_library_folder, remove_library_section, scan_library_with_exclusions,
-    search_library_content_batch, show_documents, toggle_folder_collapsed,
-    toggle_folder_show_hidden,
+    ScannedLibraryRoot, add_library_folder, collect_all_scanned_paths, compile_library_matcher,
+    confirmed_missing, hide_documents, reconcile_library_roots_quick, remove_library_folder,
+    remove_library_section, scan_library_with_exclusions, search_library_content_batch,
+    show_documents, toggle_folder_collapsed, toggle_folder_show_hidden,
 };
 use crate::feature_groups::FeatureGroup;
 use crate::keymap_bridge::{
@@ -145,8 +144,7 @@ use crate::ui::canvas::{
     inject_os_clipboard_if_needed, is_canvas_read_only, is_ruler_read_only,
     layout_page_border_comment_icons, next_ruler_tab_alignment, render_document_workspace,
     resolve_pane_ruler_page_index, selected_drawing_crop_fraction, selected_drawing_rect,
-    selected_drawing_rotation_deg, selected_drawing_unrotated_rect,
-    sync_os_clipboard_after_copy,
+    selected_drawing_rotation_deg, selected_drawing_unrotated_rect, sync_os_clipboard_after_copy,
 };
 pub use crate::ui::canvas::{
     DroppedPathRejectionReason, DroppedPathsPlan, MAX_EXTERNAL_DROP_FILE_BYTES,
@@ -156,9 +154,9 @@ use crate::ui::canvas_interaction::hit_test_subdocument_at_page_point;
 use crate::ui::classic::{
     ClassicChromeProps, ClassicMenuBuildData, ClassicMenuCallbacks, ClassicMenuHostState,
     ClassicMenuWorkspaceInputs, ClassicToolbarDragState, ClassicToolbarRowCallbacks,
-    MenuBarNavOutcome, apply_toolbar_move, build_classic_popup_menu,
-    compute_toolbar_drop_target, default_classic_toolbar_rows, render_classic_chrome,
-    render_classic_toolbar_drag_badge, toggle_classic_toolbar_visibility,
+    MenuBarNavOutcome, apply_toolbar_move, build_classic_popup_menu, compute_toolbar_drop_target,
+    default_classic_toolbar_rows, render_classic_chrome, render_classic_toolbar_drag_badge,
+    toggle_classic_toolbar_visibility,
 };
 use crate::ui::document_library::{
     DocumentLibraryCallbacks, DocumentLibraryProps, LibraryLayout, render_document_library,
@@ -524,6 +522,11 @@ pub struct AppWorkspaceView {
     find_input: Option<Entity<InputState>>,
     start_screen_search_input: Option<Entity<InputState>>,
     language_search_input: Option<Entity<InputState>>,
+    backstage_workspace_menu: Option<workspace_menu::WorkspaceSubmenu>,
+    library_due_picker: Option<(
+        Entity<gpui_kit::component::date_picker::DatePickerState>,
+        gpui_kit::Subscription,
+    )>,
     document_library_search_input: Option<Entity<InputState>>,
     nav_tab: NavigationTabKind,
     find_query: String,
@@ -643,11 +646,18 @@ pub struct AppWorkspaceView {
     library_layout: Option<Rc<LibraryLayout>>,
     library_scroll: gpui_kit::base::VirtualListScrollHandle,
     library_scan_progress: Arc<LibraryScanProgress>,
+    library_task_progress: Option<rocx_app_core::edition::EditionLibraryProgress>,
+    library_task_generation: u64,
+    library_settings_dirty: bool,
+    library_settings_persist_task: Option<Task<()>>,
     library_undo: Vec<Vec<transfers::Transfer>>,
     live_preview_ctrl: LivePreviewController,
     live_preview_debounce_task: Option<Task<()>>,
     auto_save_interval_active: Option<crate::profile::AutoSaveInterval>,
     auto_save_task: Option<Task<()>>,
+    edition_scheduler_task: Option<Task<()>>,
+    edition_background_in_flight: bool,
+    edition_background_lifetime: Option<Arc<()>>,
     preview_paint_cache: PagePaintCache,
     preview_tile_cache: TileCache,
     thumb_cache: ThumbnailCache,

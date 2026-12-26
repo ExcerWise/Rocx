@@ -87,6 +87,8 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
         ActiveDialog::FontViewer => "font_viewer",
         ActiveDialog::MailMerge => "mail_merge",
         ActiveDialog::UpdateCheck => "update_check",
+        ActiveDialog::LibraryBatchRename => "library_batch_rename",
+        ActiveDialog::RenameWorkspace => "rename_workspace",
         ActiveDialog::ZoteroCitation => "zotero_citation",
         ActiveDialog::ZoteroPrefs => "zotero_prefs",
         ActiveDialog::ZoteroUnlinkConfirm => "zotero_unlink_confirm",
@@ -168,6 +170,8 @@ pub(super) const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32
             languages_overview_dialog::LANGUAGES_OVERVIEW_DIALOG_HEIGHT_PX
         }
         ActiveDialog::EditionAction => edition_action_dialog::EDITION_ACTION_DIALOG_HEIGHT_PX,
+        ActiveDialog::LibraryBatchRename => library_rename_dialog::LIBRARY_RENAME_DIALOG_HEIGHT_PX,
+        ActiveDialog::RenameWorkspace => rename_workspace_dialog::RENAME_WORKSPACE_DIALOG_HEIGHT_PX,
         ActiveDialog::WordCount => find_replace::WORD_COUNT_DIALOG_HEIGHT_PX,
         ActiveDialog::Language => 540.0,
         ActiveDialog::SplitCell
@@ -196,6 +200,14 @@ pub(super) fn resolve_dialog_window_title(
         && ws.dialog_host.content_control.editing_sdt_id.is_none()
     {
         cat.translate("dialogs.contentControl.insertTitle")
+    } else if dialog == ActiveDialog::RenameWorkspace {
+        ws.state
+            .edition_hooks
+            .workspace_menu(&ws.state.session)
+            .map_or_else(
+                || dialog_title_for_kind(&dialog, cat),
+                |m| m.rename_title.to_owned(),
+            )
     } else if dialog == ActiveDialog::EditionAction {
         ws.dialog_host
             .edition_action
@@ -327,7 +339,8 @@ pub(super) fn persist_and_close_modeless_edition_window(
     cx: &mut App,
 ) {
     ws.dialog_host.cancel_pending_modeless_edition_mount();
-    ws.dialog_host.clear_restore_modeless_edition_on_modal_close();
+    ws.dialog_host
+        .clear_restore_modeless_edition_on_modal_close();
     if let Some(handle) = ws.dialog_host.modeless_edition_window_handle.take() {
         if handle == current_window.window_handle() {
             capture_modeless_edition_placement_from_window(ws, current_window, cx);
@@ -382,7 +395,9 @@ pub(super) fn focus_after_modal_dialog_close(
     if ws.state.chrome.active_dialog != ActiveDialog::None {
         return;
     }
-    if ws.dialog_host.take_restore_modeless_edition_on_modal_close()
+    if ws
+        .dialog_host
+        .take_restore_modeless_edition_on_modal_close()
         && let Some(inspector_handle) = ws.dialog_host.modeless_edition_window_handle
         && inspector_handle != current_window.window_handle()
     {
@@ -536,6 +551,8 @@ pub(super) fn open_deferred_dialog_window(
         ws_for_window.update(cx, |ws, ws_cx| {
             ws.dialog_host.inputs.clear();
             ws.dialog_host._subs.clear();
+            // The picker subscriptions belonged to the previous dialog window.
+            ws.dialog_host.date_pickers.clear();
             first_key = prepare_dialog_state_and_inputs(ws, dialog, dialog_window, ws_cx);
             ws.dialog_host.mounted_dialog = dialog;
             if dialog == ActiveDialog::Print {
@@ -638,7 +655,8 @@ pub(super) fn open_deferred_modeless_edition_window(
                     ws.dialog_host.modeless_edition_window_handle = None;
                 }
                 ws.dialog_host.cancel_pending_modeless_edition_mount();
-                ws.dialog_host.clear_restore_modeless_edition_on_modal_close();
+                ws.dialog_host
+                    .clear_restore_modeless_edition_on_modal_close();
                 if ws.dialog_host.dialog_window_handle.is_none() {
                     focus_workspace_canvas_deferred(ws, win, ws_cx);
                 }

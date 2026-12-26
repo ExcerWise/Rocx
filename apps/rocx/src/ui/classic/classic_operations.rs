@@ -342,8 +342,8 @@ pub(super) fn append_projected_menu_items(
                 }
                 if menu_id == "file" && slot.descriptor.id == "file.properties" {
                     if let Some(ws) = data.workspace_menu.clone() {
-                        menu = menu.submenu(ws.labels.title, window, cx, move |sub, _, cx| {
-                            ws.populate(sub, cx)
+                        menu = menu.submenu(ws.labels.title, window, cx, move |sub, _, _| {
+                            ws.populate(sub)
                         });
                     }
                     for (label, dispatch) in &data.edition_file_actions {

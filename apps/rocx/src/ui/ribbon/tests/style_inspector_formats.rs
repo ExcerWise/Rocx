@@ -246,18 +246,15 @@ fn navigation_headings_format_word_char_stats_and_spotlight_swatches() {
 
 #[test]
 fn format_recent_menu_entry_shows_parent_directory_without_filename() {
-    let win_path = std::path::Path::new(r"C:\Users\andreas\Docs\report.docx");
+    let parent = std::path::Path::new("Users").join("andreas").join("Docs");
     assert_eq!(
-        super::super::format_recent_menu_entry(win_path),
-        (
-            "report.docx".to_owned(),
-            r"C:\Users\andreas\Docs".to_owned()
-        )
+        super::super::format_recent_menu_entry(&parent.join("report.docx")),
+        ("report.docx".to_owned(), parent.display().to_string())
     );
-    let matching = std::path::Path::new(r"C:\report\report.docx");
+    let matching = std::path::Path::new("report").join("report.docx");
     assert_eq!(
-        super::super::format_recent_menu_entry(matching),
-        ("report.docx".to_owned(), r"C:\report".to_owned())
+        super::super::format_recent_menu_entry(&matching),
+        ("report.docx".to_owned(), "report".to_owned())
     );
     let bare = std::path::Path::new("report.docx");
     assert_eq!(

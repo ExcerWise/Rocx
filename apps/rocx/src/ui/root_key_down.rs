@@ -493,9 +493,7 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if is_escape_key(&event.keystroke.key) {
-            if self.toolbar_drag.take().is_some()
-                || self.classic_toolbar_drag.take().is_some()
-            {
+            if self.toolbar_drag.take().is_some() || self.classic_toolbar_drag.take().is_some() {
                 cx.stop_propagation();
                 window.prevent_default();
                 cx.notify();

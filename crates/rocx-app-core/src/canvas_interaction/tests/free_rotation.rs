@@ -47,17 +47,12 @@ fn preview_drawing_rotation_deg_tracks_full_circle_and_snaps_to_5_deg() {
     for target in [0.0, 37.5, 90.0, 180.0, 270.0, 323.2] {
         let cur = polar_pt(center, 80.0, target);
         let got = preview_drawing_rotation_deg(rect, 0.0, start, cur, false);
-        assert!(
-            (got - target).abs() < 1e-6,
-            "target={target} got={got}"
-        );
+        assert!((got - target).abs() < 1e-6, "target={target} got={got}");
     }
 
     // Counter-clockwise drag wraps cleanly across 0°.
     let ccw = polar_pt(center, 60.0, -12.3);
-    assert!(
-        (preview_drawing_rotation_deg(rect, 0.0, start, ccw, false) - 347.7).abs() < 1e-6
-    );
+    assert!((preview_drawing_rotation_deg(rect, 0.0, start, ccw, false) - 347.7).abs() < 1e-6);
 
     // Non-zero base angle + 5° snap.
     let plus_4 = polar_pt(center, 60.0, 4.0);
@@ -146,9 +141,7 @@ fn commit_rotation_drag_inline_floating_header_and_undo() {
     let hunrot = selected_drawing_unrotated_rect(&hl0, hdr_id).expect("header drawing unrot");
     let hstart = polar_pt(hunrot.center(), 60.0, 0.0);
     let hcur = polar_pt(hunrot.center(), 60.0, 23.0);
-    assert!(
-        commit_drawing_rotation_drag(&mut hdr_s, hdr_id, hunrot, hstart, hcur, false).unwrap()
-    );
+    assert!(commit_drawing_rotation_drag(&mut hdr_s, hdr_id, hunrot, hstart, hcur, false).unwrap());
     let hl1 = hdr_s.ensure_layout().unwrap().clone();
     assert!((selected_drawing_rotation_deg(&hl1, hdr_id) - 23.0).abs() < 0.05);
     let _ = NodeId(0);

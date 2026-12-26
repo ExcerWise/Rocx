@@ -91,6 +91,23 @@ class VerifyTests(unittest.TestCase):
         with patch("sys.stderr"), self.assertRaises(SystemExit):
             verify.main(["--approve"])
 
+    @patch.object(verify, "formatted")
+    @patch.object(verify, "run")
+    def test_worker_built_before_workspace_and_coverage_tests(self, run, formatted):
+        self.assertEqual(verify.main([]), 0)
+        commands = [c.args for c in run.call_args_list]
+        self.assertLess(commands.index(("cargo", "build", "--locked", "-p", "rocx-sandbox-worker")),
+                        commands.index(("cargo", "test", "--locked", "--workspace", "--no-fail-fast")))
+        run.reset_mock()
+        self.assertEqual(verify.main(["--coverage"]), 0)
+        clean, build, coverage = run.call_args_list
+        self.assertEqual(clean.args, ("cargo", "llvm-cov", "clean", "--workspace"))
+        target = coverage.kwargs["env"]["CARGO_LLVM_COV_TARGET_DIR"]
+        self.assertEqual(clean.kwargs["env"]["CARGO_LLVM_COV_TARGET_DIR"], target)
+        self.assertEqual(build.args, ("cargo", "build", "--locked", "--target-dir",
+                                      Path(target), "-p", "rocx-sandbox-worker"))
+        self.assertIn("--no-clean", coverage.args)
+
     def test_import_and_oracle_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(verify, "ROOT", Path(tmp)), \
                 patch.dict(os.environ, ROCX_CORPUS_DIR=tmp, ROCX_BASELINE_DIR=tmp,
