@@ -171,3 +171,53 @@ fn imports_wp5_and_rejects_encrypted_bad_size_and_malformed_groups() {
         IoError::Cancelled
     );
 }
+
+fn build_wp6_with_text_packets(packets: &[Vec<u8>], body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"\xFFWPC");
+    let doc_offset_pos = out.len();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&[1, 10, 2, 1, 0, 0]);
+    out.extend_from_slice(&(packets.len() as u16).to_le_bytes());
+
+    let mut cur_off = 16 + packets.len() * 14;
+    for pkt in packets {
+        out.extend_from_slice(&[0x11, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&(pkt.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(cur_off as u32).to_le_bytes());
+        cur_off += pkt.len();
+    }
+    out[doc_offset_pos..doc_offset_pos + 4].copy_from_slice(&(cur_off as u32).to_le_bytes());
+    for pkt in packets {
+        out.extend_from_slice(pkt);
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+#[test]
+fn wp6_rejects_cyclic_and_exponential_dag_packet_bombs() {
+    // 1. Self-referential text packet (pid 0 -> pid 0 twice) would be 2^64 without cycle guard.
+    let self_ref_pkt = vec![0xD7, 0, 8, 0, 0, 1, 0, 0, 0xD7, 0, 8, 0, 0, 1, 0, 0];
+    let body_ref_0 = [0xD7u8, 0, 8, 0, 0, 1, 0, 0];
+    let cyclic = build_wp6_with_text_packets(&[self_ref_pkt], &body_ref_0);
+    assert!(matches!(
+        import_wpd_to_package(&cyclic, &ImportOptions::default()),
+        Err(IoError::LimitExceeded(_))
+    ));
+
+    // 2. Acyclic 20-level binary DAG (pid i -> 2x pid i+1) = 2^20 > MAX_WPD_PACKETS expansions.
+    let mut dag_pkts = Vec::new();
+    for i in 0u16..20 {
+        let next = (i + 1).to_le_bytes();
+        dag_pkts.push(vec![
+            0xD7, 0, 8, 0, 0, 1, next[0], next[1], 0xD7, 0, 8, 0, 0, 1, next[0], next[1],
+        ]);
+    }
+    dag_pkts.push(b"leaf".to_vec());
+    let dag_bomb = build_wp6_with_text_packets(&dag_pkts, &body_ref_0);
+    assert!(matches!(
+        import_wpd_to_package(&dag_bomb, &ImportOptions::default()),
+        Err(IoError::LimitExceeded(_))
+    ));
+}

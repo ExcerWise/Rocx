@@ -95,3 +95,72 @@ fn assert_layout_succeeds(pkg: &OoxmlPackage) {
 
 mod imports_44_col;
 mod imports_metadata_whitespace;
+
+#[test]
+fn odt_table_helpers_handle_huge_repeat_in_o1_and_fractional_rel_widths() {
+    use super::table::{resolve_grid_widths_twips, row_grid_span_sum};
+    use super::{ParsedCellItem, ParsedColDef};
+    use crate::odt::styles::{OdtTableCellProps, OdtTableColProps, OdtTableProps};
+    use rocx_store::{RawXmlElement, XmlNamespace};
+
+    let dummy = RawXmlElement {
+        namespace: XmlNamespace::None,
+        prefix: None,
+        local_name: "table-cell".into(),
+        attributes: Vec::new(),
+        namespace_bindings: Vec::new(),
+        children: Vec::new(),
+    };
+    let cells = vec![ParsedCellItem {
+        elem: &dummy,
+        covered: false,
+        repeat: usize::MAX / 2,
+        span_cols: 3,
+        span_rows: 1,
+        props: OdtTableCellProps::default(),
+    }];
+    assert_eq!(row_grid_span_sum(&cells), usize::MAX);
+
+    let cols = vec![
+        ParsedColDef {
+            props: OdtTableColProps {
+                width_twips: None,
+                rel_width: Some(0.25),
+            },
+        },
+        ParsedColDef {
+            props: OdtTableColProps {
+                width_twips: None,
+                rel_width: Some(0.25),
+            },
+        },
+    ];
+    let tbl_props = OdtTableProps {
+        width_twips: Some(8_000),
+        ..OdtTableProps::default()
+    };
+    assert_eq!(
+        resolve_grid_widths_twips(&cols, 2, &tbl_props),
+        vec![4_000, 4_000]
+    );
+
+    // Huge finite rel_width values whose sum overflows to +inf must fall back to equal share.
+    let overflow_cols = vec![
+        ParsedColDef {
+            props: OdtTableColProps {
+                width_twips: None,
+                rel_width: Some(f64::MAX),
+            },
+        },
+        ParsedColDef {
+            props: OdtTableColProps {
+                width_twips: None,
+                rel_width: Some(f64::MAX),
+            },
+        },
+    ];
+    assert_eq!(
+        resolve_grid_widths_twips(&overflow_cols, 2, &tbl_props),
+        vec![4_000, 4_000]
+    );
+}

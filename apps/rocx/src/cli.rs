@@ -267,19 +267,10 @@ fn parse_chrome_mode(raw: &str) -> Result<ChromeMode, CliError> {
 }
 
 fn parse_locale_flag(raw: &str) -> Result<Locale, CliError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains("..")
-        || !trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
-    {
-        return Err(CliError::InvalidValue {
-            flag: "--locale",
-            reason: format!("invalid locale tag `{raw}`"),
-        });
-    }
-    Ok(Locale::from_bcp47(trimmed))
+    Locale::parse_cli_tag(raw).ok_or_else(|| CliError::InvalidValue {
+        flag: "--locale",
+        reason: format!("invalid locale tag `{raw}`"),
+    })
 }
 
 fn decode_percent_utf8(input: &str) -> Option<String> {

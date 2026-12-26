@@ -325,3 +325,28 @@ fn keycodes_image_mimes_png_paste_and_reversed_selection_branches_work() {
     )
     .expect("ctx");
 }
+
+#[test]
+fn ime_delete_surrounding_stays_in_sync_across_multibyte_grapheme_clusters() {
+    let mut s = blank_session();
+    // "a" (1) + "😀" (2 UTF-16) + "b" (1) = 4 UTF-16 code units.
+    ime_replace_range(&mut s, 0, 0, "a\u{1F600}b").expect("insert emoji");
+    // Place caret between "a" and "😀" (offset 1), delete 1 before and 1 after (snaps over full emoji).
+    ime_set_selection(&mut s, 1, 1).expect("caret before emoji");
+    ime_delete_surrounding(&mut s, 1, 1).expect("delete around emoji");
+    assert_eq!(
+        DocumentImeController::active_paragraph_text(&s).as_deref(),
+        Some("b")
+    );
+    let sel = DocumentImeController::selected_text_range(&s).expect("selection");
+    assert_eq!(sel.range, 0..0);
+
+    // Also test combining sequence: "x" + "e\u{0301}" (2 UTF-16 grapheme) + "y".
+    ime_replace_range(&mut s, 0, 1, "xe\u{0301}y").expect("insert combining");
+    ime_set_selection(&mut s, 1, 1).expect("caret before combining");
+    ime_delete_surrounding(&mut s, 1, 1).expect("delete around combining cluster");
+    assert_eq!(
+        DocumentImeController::active_paragraph_text(&s).as_deref(),
+        Some("y")
+    );
+}

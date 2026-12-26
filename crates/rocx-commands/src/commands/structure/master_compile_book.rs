@@ -406,21 +406,7 @@ pub(super) fn exec_master_set_subdocument_lock(
     ))
 }
 
-pub(crate) fn is_reserved_dos_stem(stem: &str) -> bool {
-    if stem.eq_ignore_ascii_case("CON")
-        || stem.eq_ignore_ascii_case("PRN")
-        || stem.eq_ignore_ascii_case("AUX")
-        || stem.eq_ignore_ascii_case("NUL")
-    {
-        return true;
-    }
-    let bytes = stem.as_bytes();
-    if bytes.len() == 4 && matches!(bytes[3], b'1'..=b'9') {
-        let prefix = &stem[..3];
-        return prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT");
-    }
-    false
-}
+pub(crate) use crate::sandbox::is_reserved_dos_stem;
 
 pub(crate) fn sanitize_subdoc_filename_stem(heading_text: &str) -> String {
     let mut out = String::new();

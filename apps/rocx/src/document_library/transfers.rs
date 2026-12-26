@@ -67,12 +67,12 @@ pub(crate) struct Transfer {
     stamp: Stamp,
 }
 
-fn validate(
-    path: &Path,
+fn validate<'a>(
+    path: &'a Path,
     write: bool,
     sandbox: &PathSandbox,
     open: Option<&Path>,
-) -> io::Result<()> {
+) -> io::Result<&'a Path> {
     if !path.is_absolute() || !is_supported_library_document(path) {
         return Err(io::Error::other("Invalid document path"));
     }
@@ -92,7 +92,7 @@ fn validate(
         }
         sandbox.resolve_write_path(path).map_err(io::Error::other)?;
     }
-    Ok(())
+    Ok(dir)
 }
 
 fn transfer(
@@ -105,7 +105,7 @@ fn transfer(
 ) -> io::Result<Stamp> {
     validate(from, !copy, sandbox, open)?;
     sandbox.resolve_read_path(from).map_err(io::Error::other)?;
-    validate(to, true, sandbox, open)?;
+    let dest_dir = validate(to, true, sandbox, open)?;
     if library_path_eq(from, to) || to.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -120,7 +120,7 @@ fn transfer(
     // Copy and cross-volume moves publish a verified temporary file without replacing anything.
     let linked = !copy && fs::hard_link(from, to).is_ok();
     if !linked {
-        let mut temp = tempfile::NamedTempFile::new_in(to.parent().unwrap())?;
+        let mut temp = tempfile::NamedTempFile::new_in(dest_dir)?;
         let mut input = File::open(from)?;
         let meta = input.metadata()?;
         io::copy(&mut input, temp.as_file_mut())?;
@@ -131,6 +131,7 @@ fn transfer(
     }
     let stamp = Stamp::read(to)?;
     if stamp.hash != original.hash || stamp.len != original.len {
+        let _ = fs::remove_file(to);
         return Err(io::Error::other(
             "Copy verification failed, source retained",
         ));

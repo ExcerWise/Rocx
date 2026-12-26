@@ -133,5 +133,6 @@ fn strict_entry_vis(entry: &BaselineEntry) -> VisualComparison {
     }
 }
 
+mod edge_cases;
 mod parses_cli_flags;
 mod phase1_metric_blind;

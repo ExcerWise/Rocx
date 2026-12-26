@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rocx_contracts::{
     CitationStyle, CustomPropertyType, DocumentCoreProperties, DocumentCustomProperty,
     HyphenationAcrossPageRule, HyphenationSettings, NodeId, ParagraphComposerMode, PartId,
-    PrivacyScrubOptions, WordSpacingControl, validate_custom_properties_list,
+    PrivacyScrubOptions, WordSpacingControl, ZoteroDocumentPrefs, validate_custom_properties_list,
 };
 use serde::{Deserialize, Serialize};
 
@@ -361,8 +361,9 @@ use self::upsert_theme_root::{
 };
 
 mod upsert_core_properties;
+pub(crate) use self::upsert_core_properties::apply_set_custom_properties;
 use self::upsert_core_properties::{
-    apply_set_core_properties, apply_set_custom_properties, apply_set_default_tab_stop,
+    apply_set_core_properties, apply_set_default_tab_stop,
     apply_set_paragraph_composer, wml_val_element,
 };
 pub use self::upsert_core_properties::{
@@ -541,6 +542,8 @@ pub enum LifecycleOp {
     SetCoreProperties(DocumentCoreProperties),
     /// Creates or updates `docProps/custom.xml` (plus `_rels/.rels` and `[Content_Types].xml`) atomically.
     SetCustomProperties(Vec<DocumentCustomProperty>),
+    /// Replaces or clears chunked `ZOTERO_PREF_1..N` entries in `docProps/custom.xml`, preserving other properties.
+    SetZoteroDocumentPrefs(Option<ZoteroDocumentPrefs>),
     /// Sets or updates `rocxParagraphComposer` in `word/settings.xml` `<w:compat>`.
     SetParagraphComposer(ParagraphComposerMode),
     /// Sets or updates `<w:defaultTabStop w:val="..."/>` in `word/settings.xml`.

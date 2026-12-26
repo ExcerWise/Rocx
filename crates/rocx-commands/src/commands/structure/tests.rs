@@ -1127,3 +1127,4 @@ mod picture_watermark_scale;
 mod shape_linked_textbox;
 mod table_commands_row;
 mod tc_xe_fields;
+mod zotero_commands;

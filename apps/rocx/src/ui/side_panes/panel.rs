@@ -54,7 +54,8 @@ pub const fn default_dock_for_panel(panel: ActivePanel) -> PaneDockSide {
         | ActivePanel::VersionHistory
         | ActivePanel::ImageSettings
         | ActivePanel::TableSettings
-        | ActivePanel::EditionSidePanel => PaneDockSide::Right,
+        | ActivePanel::EditionSidePanel
+        | ActivePanel::Zotero => PaneDockSide::Right,
     }
 }
 
@@ -716,6 +717,11 @@ pub(super) fn render_panel_body(
         ActivePanel::EditionSidePanel => Some(
             crate::ui::edition_side_pane::render_edition_side_pane_body(props.edition_side_pane, cx),
         ),
+        ActivePanel::Zotero => Some(crate::ui::zotero_pane::render_zotero_pane_body(
+            props.zotero_pane,
+            cat,
+            cx,
+        )),
     }
 }
 
@@ -733,6 +739,7 @@ pub fn panel_title(panel: ActivePanel, cat: &Catalog) -> String {
         ActivePanel::ImageSettings => cat.translate("imageSidebar.title"),
         ActivePanel::TableSettings => cat.translate("tableSidebar.title"),
         ActivePanel::EditionSidePanel => "Smart Document".to_owned(),
+        ActivePanel::Zotero => cat.translate("desktop.zoteroPane"),
     }
 }
 

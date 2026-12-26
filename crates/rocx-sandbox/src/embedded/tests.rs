@@ -446,11 +446,17 @@ fn stripping_executable_or_oversized_ole_scrubs_dangling_ole_object_ref() {
     let bytes = write_zip_deterministic(&[
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc.as_bytes()),
         ("word/media/preview.png".to_owned(), b"pngdata"),
         // Executable MZ header triggers validate_or_strip_ole.
-        ("word/embeddings/oleObject1.bin".to_owned(), b"MZ\x90\x00bad"),
+        (
+            "word/embeddings/oleObject1.bin".to_owned(),
+            b"MZ\x90\x00bad",
+        ),
     ])
     .unwrap();
 
@@ -466,8 +472,14 @@ fn stripping_executable_or_oversized_ole_scrubs_dangling_ole_object_ref() {
     let ole_id = PartId::new("word/embeddings/oleObject1.bin").unwrap();
     assert!(pkg.raw_part(&ole_id).is_none());
     let doc_xml = String::from_utf8(serialize_ooxml_part(pkg.main_part()).unwrap()).unwrap();
-    assert!(!doc_xml.contains("OLEObject"), "dangling o:OLEObject must be scrubbed: {doc_xml}");
-    assert!(!doc_xml.contains("rId2"), "dangling OLE rId2 must be scrubbed: {doc_xml}");
+    assert!(
+        !doc_xml.contains("OLEObject"),
+        "dangling o:OLEObject must be scrubbed: {doc_xml}"
+    );
+    assert!(
+        !doc_xml.contains("rId2"),
+        "dangling OLE rId2 must be scrubbed: {doc_xml}"
+    );
     assert!(doc_xml.contains("imagedata") && doc_xml.contains("rId1"));
 }
 
@@ -485,8 +497,14 @@ fn predecode_budget_shrinks_for_large_raw_media_packages_while_preserving_probes
         super::effective_predecode_budget_bytes(168 * 1024 * 1024),
         40 * 1024 * 1024
     );
-    assert_eq!(super::effective_predecode_budget_bytes(208 * 1024 * 1024), 0);
-    assert_eq!(super::effective_predecode_budget_bytes(250 * 1024 * 1024), 0);
+    assert_eq!(
+        super::effective_predecode_budget_bytes(208 * 1024 * 1024),
+        0
+    );
+    assert_eq!(
+        super::effective_predecode_budget_bytes(250 * 1024 * 1024),
+        0
+    );
 
     let part_tif = PartId::new("word/media/large_pkg.tiff").expect("part");
     let tiff_bytes = minimal_rgba_tiff_4x4();
@@ -511,4 +529,497 @@ fn predecode_budget_shrinks_for_large_raw_media_packages_while_preserving_probes
         out.predecoded_media.is_empty(),
         "predecoded cache must respect zero remaining IPC headroom"
     );
+}
+
+#[test]
+fn svg_and_raster_validators_and_byte_estimators_cover_all_variants_and_bounds() {
+    use rocx_paint_ir::{
+        BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, ClipPathCommand,
+        DisplayCommand, LayerBlendMode, PaintBrush, PaintFillRule, PaintGradientStop,
+        PositionedGlyph, RasterImageData, Rgba8, StrokeCap, StrokeDash, StrokeJoin,
+        StrokedGlyphRun, VariableGlyphRun, kurbo,
+    };
+    use std::sync::Arc;
+
+    let img = Arc::new(RasterImageData {
+        id: 1,
+        width_px: 2,
+        height_px: 2,
+        rgba8: Arc::from(vec![255u8; 16]),
+    });
+    let mut path = kurbo::BezPath::new();
+    path.move_to((0.0, 0.0));
+    path.line_to((10.0, 0.0));
+    path.quad_to((12.0, 5.0), (10.0, 10.0));
+    path.curve_to((5.0, 12.0), (2.0, 10.0), (0.0, 10.0));
+    path.close_path();
+
+    let grad = PaintBrush::LinearGradient {
+        start: kurbo::Point::new(0.0, 0.0),
+        end: kurbo::Point::new(10.0, 10.0),
+        spread: BrushSpread::Pad,
+        stops: vec![
+            PaintGradientStop {
+                offset: 0.0,
+                color: Rgba8::rgb(255, 0, 0),
+            },
+            PaintGradientStop {
+                offset: 1.0,
+                color: Rgba8::rgb(0, 0, 255),
+            },
+        ],
+        transform: kurbo::Affine::IDENTITY,
+    };
+    let radial = PaintBrush::RadialGradient {
+        center0: kurbo::Point::new(5.0, 5.0),
+        radius0: 0.0,
+        center1: kurbo::Point::new(5.0, 5.0),
+        radius1: 5.0,
+        spread: BrushSpread::Pad,
+        stops: vec![PaintGradientStop {
+            offset: 0.5,
+            color: Rgba8::rgb(0, 255, 0),
+        }],
+        transform: kurbo::Affine::IDENTITY,
+    };
+    let pat = PaintBrush::Pattern {
+        image: Arc::clone(&img),
+        tile_width_pt: 4.0,
+        tile_height_pt: 4.0,
+        opacity: 1.0,
+        transform: kurbo::Affine::IDENTITY,
+    };
+    assert!(super::validate::estimate_brush_bytes(&PaintBrush::Solid(Rgba8::BLACK)) > 0);
+    assert!(super::validate::estimate_brush_bytes(&grad) > 96);
+    assert!(super::validate::estimate_brush_bytes(&radial) > 96);
+    assert!(super::validate::estimate_brush_bytes(&pat) >= 112);
+
+    let style = BrushStrokeStyle {
+        brush: grad.clone(),
+        width_pt: 2.0,
+        dash: StrokeDash::Solid,
+        custom_dash: Some((vec![2.0, 1.0], 0.0)),
+        cap: StrokeCap::Butt,
+        join: StrokeJoin::Miter,
+        miter_limit: 4.0,
+    };
+    let cmds = [
+        DisplayCommand::FillPath {
+            path: path.clone(),
+            color: Rgba8::BLACK,
+        },
+        DisplayCommand::StrokePathStyled {
+            path: path.clone(),
+            color: Rgba8::BLACK,
+            width_pt: 1.0,
+            dash: StrokeDash::Solid,
+        },
+        DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+            path: path.clone(),
+            fill_rule: PaintFillRule::EvenOdd,
+        })),
+        DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: path.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: pat.clone(),
+        })),
+        DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+            path: path.clone(),
+            style: style.clone(),
+        })),
+        DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+            font_key: 0,
+            size_pt: 12.0,
+            synthesis_flags: 0,
+            variations: vec![(0x7767_6874, 700.0)],
+            glyphs: vec![PositionedGlyph {
+                glyph_id: 1,
+                x: 0.0,
+                y: 0.0,
+            }],
+            stroke: style,
+        })),
+        DisplayCommand::DrawGlyphRunStyled {
+            font_key: 0,
+            size_pt: 12.0,
+            color: Rgba8::BLACK,
+            synthesis_flags: 0,
+            glyphs: vec![PositionedGlyph {
+                glyph_id: 1,
+                x: 0.0,
+                y: 0.0,
+            }],
+        },
+        DisplayCommand::DrawGlyphRunVariable(Box::new(VariableGlyphRun {
+            font_key: 0,
+            size_pt: 12.0,
+            color: Rgba8::BLACK,
+            synthesis_flags: 0,
+            variations: vec![(0x7767_6874, 400.0)],
+            glyphs: vec![PositionedGlyph {
+                glyph_id: 1,
+                x: 0.0,
+                y: 0.0,
+            }],
+        })),
+        DisplayCommand::PushLayer {
+            blend_mode: LayerBlendMode::Normal,
+            opacity: 1.0,
+            blur_radius_pt: 0.0,
+        },
+    ];
+    for cmd in &cmds {
+        assert!(super::validate::estimate_command_bytes(cmd) >= 128);
+    }
+}
+
+#[test]
+fn svg_and_raster_validators_enforce_geometry_and_brush_bounds() {
+    use rocx_paint_ir::{
+        BrushSpread, PaintBrush, PaintGradientStop, RasterImageData, Rgba8, kurbo,
+    };
+    use std::sync::Arc;
+
+    let img = Arc::new(RasterImageData {
+        id: 1,
+        width_px: 2,
+        height_px: 2,
+        rgba8: Arc::from(vec![255u8; 16]),
+    });
+    let mut path = kurbo::BezPath::new();
+    path.move_to((0.0, 0.0));
+    path.line_to((10.0, 0.0));
+    path.quad_to((12.0, 5.0), (10.0, 10.0));
+    path.curve_to((5.0, 12.0), (2.0, 10.0), (0.0, 10.0));
+    path.close_path();
+
+    let grad = PaintBrush::LinearGradient {
+        start: kurbo::Point::new(0.0, 0.0),
+        end: kurbo::Point::new(10.0, 10.0),
+        spread: BrushSpread::Pad,
+        stops: vec![
+            PaintGradientStop {
+                offset: 0.0,
+                color: Rgba8::rgb(255, 0, 0),
+            },
+            PaintGradientStop {
+                offset: 1.0,
+                color: Rgba8::rgb(0, 0, 255),
+            },
+        ],
+        transform: kurbo::Affine::IDENTITY,
+    };
+    let radial = PaintBrush::RadialGradient {
+        center0: kurbo::Point::new(5.0, 5.0),
+        radius0: 0.0,
+        center1: kurbo::Point::new(5.0, 5.0),
+        radius1: 5.0,
+        spread: BrushSpread::Pad,
+        stops: vec![PaintGradientStop {
+            offset: 0.5,
+            color: Rgba8::rgb(0, 255, 0),
+        }],
+        transform: kurbo::Affine::IDENTITY,
+    };
+    let pat = PaintBrush::Pattern {
+        image: Arc::clone(&img),
+        tile_width_pt: 4.0,
+        tile_height_pt: 4.0,
+        opacity: 1.0,
+        transform: kurbo::Affine::IDENTITY,
+    };
+
+    assert!(super::validate::validate_svg_coord(f64::NAN).is_err());
+    assert!(super::validate::validate_svg_coord(1e12).is_err());
+    assert!(super::validate::validate_svg_rect(kurbo::Rect::new(0.0, 0.0, 10.0, 10.0)).is_ok());
+    assert!(super::validate::validate_svg_affine(kurbo::Affine::IDENTITY).is_ok());
+    assert!(super::validate::validate_svg_path(&path).is_ok());
+    assert!(super::validate::validate_svg_stroke_width(0.0).is_err());
+    assert!(super::validate::validate_svg_stroke_width(f64::INFINITY).is_err());
+    assert!(super::validate::validate_svg_stroke_width(2.0).is_ok());
+    assert!(super::validate::validate_raster_data(&img).is_ok());
+    assert!(
+        super::validate::validate_raster_data(&RasterImageData {
+            id: 2,
+            width_px: 0,
+            height_px: 4,
+            rgba8: Arc::from([]),
+        })
+        .is_err()
+    );
+    assert!(
+        super::validate::validate_raster_data(&RasterImageData {
+            id: 3,
+            width_px: 20_000,
+            height_px: 2,
+            rgba8: Arc::from([]),
+        })
+        .is_err()
+    );
+    assert!(
+        super::validate::validate_raster_data(&RasterImageData {
+            id: 4,
+            width_px: 2,
+            height_px: 2,
+            rgba8: Arc::from([0u8; 4]),
+        })
+        .is_err()
+    );
+    assert!(super::validate::validate_brush_stops(&[]).is_err());
+    assert!(
+        super::validate::validate_brush_stops(&[PaintGradientStop {
+            offset: 1.5,
+            color: Rgba8::BLACK,
+        }])
+        .is_err()
+    );
+    assert!(super::validate::validate_svg_brush(&grad).is_ok());
+    assert!(super::validate::validate_svg_brush(&radial).is_ok());
+    assert!(super::validate::validate_svg_brush(&pat).is_ok());
+}
+
+#[test]
+fn sanitize_embedded_fonts_av_svg_external_refs_and_ole_edge_cases() {
+    use rocx_contracts::{ImportWarningKind, ResourceLimits};
+    use rocx_fonts::{
+        DiscoveryMode, FontRegistry, FontResolveQuery, FontWeight, MAX_EMBEDDED_FONT_BYTES,
+        obfuscate_odttf,
+    };
+    use rocx_store::{
+        CONTENT_TYPE_FONT_TABLE, OoxmlPackage, REL_TYPE_AUDIO, REL_TYPE_FONT_TABLE, RELS_NS,
+        TargetMode, WML_NS, WarningCollector, add_relationship, build_ooxml_part, ensure_part,
+        ensure_raw_part, read_xml_bounded,
+    };
+
+    // Retrieve a real bundled SFNT face for valid font / ODTTF testing.
+    let reg = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let resolved = reg
+        .resolve(&FontResolveQuery {
+            family: "Calibri",
+            weight: FontWeight::NORMAL,
+            italic: false,
+            fallback_chain: &[],
+        })
+        .expect("bundled Calibri metric twin");
+    let (sfnt_data, _) = reg.face_data(resolved.key).expect("bundled Carlito bytes");
+    let sfnt_bytes = sfnt_data.as_slice();
+    let guid = "{01234567-89AB-CDEF-0123-456789ABCDEF}";
+    let odttf_bytes = obfuscate_odttf(guid, sfnt_bytes).expect("obfuscate odttf");
+
+    let mut pkg = OoxmlPackage::new_blank();
+    let ft_id = PartId::new("word/fontTable.xml").unwrap();
+    let ft_xml = format!(
+        r#"<w:fonts xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}">
+            <w:font w:name="Carlito">
+                <w:embedRegular r:id="rId1" w:fontKey="{guid}"/>
+                <w:embedBold r:id="rId2" w:fontKey="BAD-GUID"/>
+                <w:embedItalic r:id="rId3"/>
+            </w:font>
+        </w:fonts>"#
+    );
+    let raw_ft = read_xml_bounded(ft_xml.as_bytes(), &ResourceLimits::DEFAULT).unwrap();
+    let ft_part = build_ooxml_part(
+        ft_id.clone(),
+        CONTENT_TYPE_FONT_TABLE,
+        &raw_ft,
+        &mut WarningCollector::new(8),
+    )
+    .unwrap();
+    ensure_part(&mut pkg, ft_part).unwrap();
+    let main_id = pkg.main_part_id().clone();
+    let _ = add_relationship(
+        &mut pkg,
+        Some(&main_id),
+        REL_TYPE_FONT_TABLE,
+        "fontTable.xml",
+        TargetMode::Internal,
+    );
+
+    let ok_odttf_id = PartId::new("word/fonts/font1.odttf").unwrap();
+    let bad_guid_id = PartId::new("word/fonts/font2.odttf").unwrap();
+    let no_guid_id = PartId::new("word/fonts/font3.odttf").unwrap();
+    let plain_ttf_id = PartId::new("word/fonts/plain.ttf").unwrap();
+    let corrupt_ttf_id = PartId::new("word/fonts/corrupt.ttf").unwrap();
+    let oversized_ttf_id = PartId::new("word/fonts/huge.ttf").unwrap();
+    ensure_raw_part(
+        &mut pkg,
+        ok_odttf_id.clone(),
+        "application/vnd.openxmlformats-officedocument.obfuscatedFont",
+        odttf_bytes.clone(),
+    )
+    .unwrap();
+    ensure_raw_part(
+        &mut pkg,
+        bad_guid_id.clone(),
+        "application/vnd.openxmlformats-officedocument.obfuscatedFont",
+        odttf_bytes,
+    )
+    .unwrap();
+    ensure_raw_part(
+        &mut pkg,
+        no_guid_id.clone(),
+        "application/vnd.openxmlformats-officedocument.obfuscatedFont",
+        vec![0u8; 64],
+    )
+    .unwrap();
+    ensure_raw_part(
+        &mut pkg,
+        plain_ttf_id.clone(),
+        "font/ttf",
+        sfnt_bytes.to_vec(),
+    )
+    .unwrap();
+    ensure_raw_part(
+        &mut pkg,
+        corrupt_ttf_id.clone(),
+        "font/ttf",
+        b"not-a-font".to_vec(),
+    )
+    .unwrap();
+    ensure_raw_part(
+        &mut pkg,
+        oversized_ttf_id.clone(),
+        "font/ttf",
+        vec![0u8; MAX_EMBEDDED_FONT_BYTES + 1],
+    )
+    .unwrap();
+
+    for (rid, target) in [
+        ("rId1", "fonts/font1.odttf"),
+        ("rId2", "fonts/font2.odttf"),
+        ("rId3", "fonts/font3.odttf"),
+    ] {
+        let _ = add_relationship(
+            &mut pkg,
+            Some(&ft_id),
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font",
+            target,
+            TargetMode::Internal,
+        );
+        let _ = rid;
+    }
+
+    // Audio part with executable magic disguised as .mp3 -> stripped; SVG with external URI ref -> Repair warning; corrupt SVG & raster -> warnings.
+    let bad_av_id = PartId::new("word/media/clip.mp3").unwrap();
+    ensure_raw_part(
+        &mut pkg,
+        bad_av_id.clone(),
+        "audio/mpeg",
+        b"MZ\x90\x00evil".to_vec(),
+    )
+    .unwrap();
+    let _ = add_relationship(
+        &mut pkg,
+        Some(&main_id),
+        REL_TYPE_AUDIO,
+        "media/clip.mp3",
+        TargetMode::Internal,
+    );
+
+    let ext_svg_id = PartId::new("word/media/ext.svg").unwrap();
+    let ext_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image href="https://evil.example/x.png" width="10" height="10"/><rect width="20" height="20" fill="red"/></svg>"#;
+    ensure_raw_part(
+        &mut pkg,
+        ext_svg_id.clone(),
+        "image/svg+xml",
+        ext_svg.to_vec(),
+    )
+    .unwrap();
+
+    let bad_svg_id = PartId::new("word/media/bad.svg").unwrap();
+    ensure_raw_part(
+        &mut pkg,
+        bad_svg_id.clone(),
+        "image/svg+xml",
+        b"<svg>broken".to_vec(),
+    )
+    .unwrap();
+
+    let bad_png_id = PartId::new("word/media/bad.png").unwrap();
+    ensure_raw_part(
+        &mut pkg,
+        bad_png_id.clone(),
+        "image/png",
+        b"\x89PNG\r\n\x1a\nbad".to_vec(),
+    )
+    .unwrap();
+
+    let mut warnings = Vec::new();
+    let sanitized = super::sanitize_embedded_elements(&mut pkg, false, &mut warnings);
+
+    assert!(
+        sanitized
+            .validated_embedded_fonts
+            .contains_key(&ok_odttf_id)
+    );
+    assert!(
+        sanitized
+            .validated_embedded_fonts
+            .contains_key(&plain_ttf_id)
+    );
+    assert!(
+        !sanitized
+            .validated_embedded_fonts
+            .contains_key(&bad_guid_id)
+    );
+    assert!(!sanitized.validated_embedded_fonts.contains_key(&no_guid_id));
+    assert!(
+        !sanitized
+            .validated_embedded_fonts
+            .contains_key(&corrupt_ttf_id)
+    );
+    assert!(
+        !sanitized
+            .validated_embedded_fonts
+            .contains_key(&oversized_ttf_id)
+    );
+    assert!(
+        pkg.raw_part(&bad_av_id).is_none(),
+        "unsafe AV must be stripped"
+    );
+    assert!(sanitized.predecoded_media.contains_key(&ext_svg_id));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.kind == ImportWarningKind::Repair && w.message.contains("external URI"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.part.as_deref() == Some("word/media/bad.svg"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.part.as_deref() == Some("word/media/bad.png"))
+    );
+
+    // Split multi-byte UTF-8 sequence straddling byte 512 must not break `<svg` sniffing.
+    let mut split_svg = b"<svg xmlns='http://www.w3.org/2000/svg'><!-- ".to_vec();
+    while split_svg.len() < 511 {
+        split_svg.push(b'a');
+    }
+    split_svg.extend_from_slice("é".as_bytes()); // bytes 511..513 straddle 512
+    split_svg.extend_from_slice(b" --></svg>");
+    assert!(super::validate::is_svg_part(
+        "word/media/unknown.bin",
+        None,
+        &split_svg
+    ));
+
+    // OLE edge cases: empty payload and oversized payload.
+    assert!(super::ole_extension_passthrough_reason("obj.bin", &[]).is_some());
+    assert!(super::ole_extension_passthrough_reason("obj.unknown", b"data").is_some());
+    // Skip-media mode still strips unsafe AV parts.
+    let mut skip_pkg = OoxmlPackage::new_blank();
+    ensure_raw_part(
+        &mut skip_pkg,
+        bad_av_id.clone(),
+        "audio/mpeg",
+        b"MZ\x90\x00evil".to_vec(),
+    )
+    .unwrap();
+    let mut skip_warnings = Vec::new();
+    let _ = super::sanitize_embedded_elements(&mut skip_pkg, true, &mut skip_warnings);
+    assert!(skip_pkg.raw_part(&bad_av_id).is_none());
 }

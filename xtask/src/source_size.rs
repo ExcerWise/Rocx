@@ -41,6 +41,10 @@ fn classify(path: &str, source: &str) -> (&'static str, Option<usize>) {
 }
 
 pub(super) fn report(json: bool) -> io::Result<()> {
+    report_to_writer(json, &mut io::stdout().lock())
+}
+
+fn report_to_writer<W: io::Write>(json: bool, out: &mut W) -> io::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let output = Command::new("git")
         .current_dir(&root)
@@ -82,7 +86,7 @@ pub(super) fn report(json: bool) -> io::Result<()> {
     }
     files.sort_by_key(|file| std::cmp::Reverse(file.lines));
     if json {
-        serde_json::to_writer(io::stdout().lock(), &files)?;
+        serde_json::to_writer(out, &files)?;
     } else {
         for category in ["production", "module", "tests", "data"] {
             let lines: usize = files
@@ -90,7 +94,7 @@ pub(super) fn report(json: bool) -> io::Result<()> {
                 .filter(|file| file.category == category)
                 .map(|file| file.lines)
                 .sum();
-            println!("{category:12} {lines:8} lines");
+            writeln!(out, "{category:12} {lines:8} lines")?;
         }
         for file in files.iter().filter(|file| file.needs_review()) {
             let note = if file.inline_tests {
@@ -98,7 +102,11 @@ pub(super) fn report(json: bool) -> io::Result<()> {
             } else {
                 ""
             };
-            println!("{:6}  {:12} {}{note}", file.lines, file.category, file.path);
+            writeln!(
+                out,
+                "{:6}  {:12} {}{note}",
+                file.lines, file.category, file.path
+            )?;
         }
     }
     Ok(())

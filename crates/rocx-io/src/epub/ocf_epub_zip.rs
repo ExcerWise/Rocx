@@ -4,39 +4,7 @@ use super::*;
 /// `"application/epub+zip"`.
 #[must_use]
 pub(crate) fn sniff_epub_zip_magic(bytes: &[u8]) -> bool {
-    if bytes.len() < ZIP_LOCAL_HEADER_FIXED_LEN {
-        return false;
-    }
-    if &bytes[0..4] != b"PK\x03\x04" {
-        return false;
-    }
-    if bytes[8..10] != 0u16.to_le_bytes() {
-        return false;
-    }
-    let Ok(mime_len) = u32::try_from(EPUB_MIME.len()) else {
-        return false;
-    };
-    let expected_size = mime_len.to_le_bytes();
-    if bytes[18..22] != expected_size || bytes[22..26] != expected_size {
-        return false;
-    }
-    if bytes[26..28] != 8u16.to_le_bytes() {
-        return false;
-    }
-    let extra_len = usize::from(u16::from_le_bytes([bytes[28], bytes[29]]));
-    if extra_len > MAX_SNIFF_EXTRA_LEN {
-        return false;
-    }
-    if bytes.get(30..38) != Some(MIMETYPE_NAME) {
-        return false;
-    }
-    let Some(payload_start) = 38usize.checked_add(extra_len) else {
-        return false;
-    };
-    let Some(payload_end) = payload_start.checked_add(EPUB_MIME.len()) else {
-        return false;
-    };
-    bytes.get(payload_start..payload_end) == Some(EPUB_MIME.as_bytes())
+    crate::shared::sniff_zip_mimetype(bytes, EPUB_MIME)
 }
 
 /// Decodes bounded EPUB 2/3 OCF ZIP `bytes` into a validated canonical [`ImportResult`].
@@ -128,15 +96,7 @@ pub fn export_document_to_epub(
     })
 }
 
-pub(super) fn map_store_error(err: StoreError) -> IoError {
-    match err {
-        StoreError::Contract(EngineError::ResourceLimitExceeded(msg)) => {
-            IoError::LimitExceeded(msg)
-        }
-        StoreError::Contract(contract) => IoError::Engine(contract),
-        other => IoError::Store(other),
-    }
-}
+pub(super) use crate::shared::map_store_error;
 
 pub(super) fn validate_epub_mimetype(zip: &rocx_store::RawZipPackage) -> Result<(), IoError> {
     if let Some(entry) = zip.get("mimetype") {

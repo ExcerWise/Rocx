@@ -96,6 +96,17 @@ pub(crate) use super::dropdown_presets_with_custom;
 const TWIPS_PER_PT: f64 = 20.0;
 const EMU_PER_PT: f64 = 12_700.0;
 
+fn replace_optional_preview_image(
+    slot: &mut Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    next: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    drops: &mut Vec<std::sync::Arc<gpui_kit::RenderImage>>,
+) {
+    if let Some(prev) = slot.take() {
+        drops.push(prev);
+    }
+    *slot = next;
+}
+
 mod font_state;
 pub use self::font_state::{FontDialogState, FontDialogTab};
 
@@ -219,8 +230,6 @@ pub(super) use self::font_basic_tab::{build_font_dialog, font_body};
 mod font_toggle_row;
 pub(super) use self::font_toggle_row::border_style_options;
 use self::font_toggle_row::render_border_style_pills;
-#[cfg(test)]
-pub(crate) use self::font_toggle_row::{line_stroke_geometry, underline_stroke_pattern};
 pub(in crate::ui) use self::font_toggle_row::{
     border_style_stroke_pattern, painted_stroke_option_pill,
 };
@@ -232,6 +241,8 @@ use self::font_toggle_row::{
 pub(crate) use self::font_toggle_row::{
     insert_table_border_preset_icon, shape_dash_stroke_pattern, tab_leader_stroke_pattern,
 };
+#[cfg(test)]
+pub(crate) use self::font_toggle_row::{line_stroke_geometry, underline_stroke_pattern};
 
 mod paragraph;
 pub(super) use self::paragraph::build_paragraph_dialog;

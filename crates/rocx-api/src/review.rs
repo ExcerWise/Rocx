@@ -558,6 +558,8 @@ struct PrivacyAuditReportWire {
     images_with_metadata: usize,
     #[serde(default)]
     people_count: usize,
+    #[serde(default)]
+    zotero_pref_count: usize,
 }
 
 impl PrivacyAuditReportWire {
@@ -574,6 +576,7 @@ impl PrivacyAuditReportWire {
             has_printer_settings: self.has_printer_settings,
             images_with_metadata: self.images_with_metadata,
             people_count: self.people_count,
+            zotero_pref_count: self.zotero_pref_count,
         }
     }
 }

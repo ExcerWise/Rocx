@@ -447,3 +447,4 @@ fn assert_inner_omath_promotion_update() {
 mod field_ops_allow;
 mod index_persists_escaped;
 mod table_formula_evaluates;
+mod zotero_fields;

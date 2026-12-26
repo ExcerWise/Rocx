@@ -192,6 +192,7 @@ pub fn audit_privacy_metadata(pkg: &OoxmlPackage) -> PrivacyAuditReport {
         .filter(|pid| pkg.raw_part(pid).is_some_and(image_has_metadata))
         .count();
     let people_count = count_people_and_comment_pii(pkg);
+    let zotero_pref_count = crate::zotero_prefs::count_zotero_pref_properties(pkg);
 
     PrivacyAuditReport {
         has_core_metadata: core_part_has_metadata(pkg),
@@ -205,6 +206,7 @@ pub fn audit_privacy_metadata(pkg: &OoxmlPackage) -> PrivacyAuditReport {
         has_printer_settings,
         images_with_metadata,
         people_count,
+        zotero_pref_count,
     }
 }
 
@@ -330,8 +332,32 @@ pub(super) fn scrub_app_properties_part(
 
 pub(super) fn scrub_custom_properties(
     pkg: &mut OoxmlPackage,
+    preserve_zotero_prefs: bool,
     touched: &mut Vec<PartId>,
 ) -> Result<usize, StoreRejection> {
+    if preserve_zotero_prefs {
+        let existing = crate::ops::lifecycle::read_custom_properties(pkg);
+        let zotero_only: Vec<_> = existing
+            .iter()
+            .filter(|p| crate::zotero_prefs::is_zotero_pref_property_name(&p.name))
+            .cloned()
+            .collect();
+
+        if !zotero_only.is_empty() {
+            let removed = existing.len().saturating_sub(zotero_only.len());
+
+            if removed > 0 {
+                let summary = crate::ops::lifecycle::apply_set_custom_properties(pkg, &zotero_only)?;
+
+                for pid in summary.touched_parts {
+                    push_unique_part(touched, pid);
+                }
+            }
+
+            return Ok(removed);
+        }
+    }
+
     let mut removed = 0usize;
     for pid in collect_custom_property_part_ids(pkg) {
         let count = count_custom_props_in_part(pkg, &pid).max(1);

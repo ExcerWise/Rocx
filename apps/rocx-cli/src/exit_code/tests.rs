@@ -153,3 +153,50 @@ fn maps_api_and_cli_errors_to_deterministic_codes() {
     assert_security_and_document_mappings();
     assert_io_mappings();
 }
+
+#[test]
+fn maps_sandbox_load_and_nested_security_errors_deterministically() {
+    use rocx_api::{RetryTier, SandboxError, SandboxFailureKind};
+    use rocx_contracts::EngineError;
+
+    let sb_err = |kind: SandboxFailureKind| {
+        CommandError::SandboxLoadFailed(Box::new(SandboxError {
+            kind,
+            detail: "test".to_owned(),
+            exit_status: None,
+            tier: RetryTier::Standard,
+            skip_embedded_media: false,
+        }))
+    };
+    for kind in [
+        SandboxFailureKind::SandboxUnavailable,
+        SandboxFailureKind::ProtocolViolation,
+    ] {
+        assert_eq!(map_command_error(&sb_err(kind)), ExitCode::IoOrConnection);
+    }
+    for kind in [
+        SandboxFailureKind::TimedOut,
+        SandboxFailureKind::MemoryLimitExceeded,
+        SandboxFailureKind::WorkerCrashed,
+        SandboxFailureKind::Cancelled,
+        SandboxFailureKind::WorkerIoError,
+    ] {
+        assert_eq!(
+            map_command_error(&sb_err(kind)),
+            ExitCode::DocumentOrCommand
+        );
+    }
+
+    assert_eq!(
+        map_command_error(&CommandError::Engine(EngineError::SecurityViolation(
+            "blocked".to_owned()
+        ))),
+        ExitCode::SecurityOrAuth
+    );
+    assert_eq!(
+        map_command_error(&CommandError::Recovery(
+            rocx_recovery::RecoveryError::UnsafePath("bad".to_owned(), "symlink".to_owned())
+        )),
+        ExitCode::SecurityOrAuth
+    );
+}

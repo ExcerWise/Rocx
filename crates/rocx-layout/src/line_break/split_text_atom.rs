@@ -5,11 +5,224 @@ use super::{
     ResolvedRunStyle, Script, ShapedRun, ShapingOptions, SplitTextOutcome, TabStopAlignment,
     TextAtom, TextMeasurer, UnicodeScript, VerticalAlign, VerticalLayoutMode, VerticalOrientation,
     VerticalRunOrientation, apply_cjk_and_space_adjustments, cjk_boundary_gap,
-    collect_space_utf16_offsets, contains_rtl_char, effective_line_alignment,
-    extract_hyphenatable_word, line_atoms_trimmed_and_spaces_w, measure_text_spaces_w,
-    measurer_space_pt, resolve_char_run_orientation, scan_linebreaks_for_split,
-    should_prefer_whole_word_break, uax50_vertical_orientation,
+    collect_space_utf16_offsets, collect_text_break_candidates, contains_rtl_char,
+    effective_line_alignment, extract_hyphenatable_word, is_ea_overflow_punct,
+    is_overflow_punct_enabled, line_atoms_trimmed_and_spaces_w, measure_text_spaces_w,
+    measurer_space_pt, resolve_char_run_orientation, should_prefer_whole_word_break,
+    uax50_vertical_orientation,
 };
+
+#[derive(Clone, Copy)]
+struct SplitFitParams {
+    remaining_w: f64,
+    wrap_trail: bool,
+    allow_hang: bool,
+    max_hang_w: f64,
+}
+
+fn is_whole_word_break(text: &str, cand: &str, byte_idx: usize) -> bool {
+    text[..byte_idx].ends_with(' ')
+        && !cand
+            .trim_end()
+            .ends_with(['-', '/', '\u{2013}', '\u{2014}', '(', '[', '‘', '“'])
+        && !text[byte_idx..].starts_with([',', '.', ';', ':', ')', ']', '’', '”', '—'])
+}
+
+fn candidate_slice(text: &str, byte_idx: usize, wrap_trail: bool) -> &str {
+    if wrap_trail {
+        &text[..byte_idx]
+    } else {
+        text[..byte_idx].trim_end_matches(' ')
+    }
+}
+
+fn break_candidate_fits(
+    ctx: &LineBuildCtx<'_>,
+    txt: &TextAtom,
+    byte_idx: usize,
+    params: SplitFitParams,
+) -> Result<bool, LayoutError> {
+    let cand = candidate_slice(&txt.text, byte_idx, params.wrap_trail);
+    let w = measure_text_advance(ctx, cand, &txt.style)?;
+    if w <= params.remaining_w + 1e-6 {
+        Ok(true)
+    } else if params.allow_hang
+        && let Some(last_ch) = cand.chars().next_back()
+        && is_ea_overflow_punct(last_ch)
+    {
+        let without_last = &cand[..cand.len() - last_ch.len_utf8()];
+        let w_before = measure_text_advance(ctx, without_last, &txt.style)?;
+        let punct_w = (w - w_before).max(0.0);
+        Ok(w_before <= params.remaining_w + 1e-6 && punct_w <= params.max_hang_w + 1e-6)
+    } else {
+        Ok(false)
+    }
+}
+
+fn advance_ascii_space_boundary(text: &str, start: usize) -> usize {
+    let end = text.len().min(start.saturating_add(64));
+    match text.as_bytes()[start..end].iter().position(|&b| b == b' ') {
+        Some(rel) => start + rel + 1,
+        None => start,
+    }
+}
+
+fn collect_bounded_split_candidates(
+    ctx: &LineBuildCtx<'_>,
+    txt: &TextAtom,
+    params: SplitFitParams,
+) -> Result<Vec<usize>, LayoutError> {
+    if ctx.vertical_mode == VerticalLayoutMode::Horizontal
+        && !ctx.para_style.bidi()
+        && txt.style.letter_spacing_pt >= 0.0
+        && txt.text.len() > 512
+        && !contains_rtl_char(&txt.text)
+    {
+        let font_sz = f64::from(effective_run_font_size(&txt.style)).max(1.0);
+        let char_scale = f64::from(txt.style.horizontal_scale_pct.max(100)) / 100.0;
+        let mut window = ((params.remaining_w / (font_sz * 0.20)).ceil() as usize).clamp(256, 1024);
+        while window + 128 < txt.text.len() {
+            let slice_end =
+                advance_ascii_space_boundary(&txt.text, txt.text.ceil_char_boundary(window));
+            if slice_end + 64 >= txt.text.len() {
+                break;
+            }
+            let probe_cand = candidate_slice(&txt.text, slice_end, params.wrap_trail);
+            let probe_w = measure_text_advance(ctx, probe_cand, &txt.style)?;
+            if probe_w > params.remaining_w + params.max_hang_w + font_sz * 2.0 * char_scale + 1e-6
+            {
+                let ctx_start = txt
+                    .text
+                    .ceil_char_boundary((slice_end + 64).min(txt.text.len()));
+                let ctx_end = advance_ascii_space_boundary(&txt.text, ctx_start);
+                let mut cands =
+                    collect_text_break_candidates(ctx, &txt.text[..ctx_end], |_| &txt.style);
+                cands.retain(|&b| b <= slice_end);
+                if let Some(&last_b) = cands.last()
+                    && !break_candidate_fits(ctx, txt, last_b, params)?
+                {
+                    return Ok(cands);
+                }
+            }
+            window = window.saturating_mul(2);
+        }
+    }
+    Ok(collect_text_break_candidates(ctx, &txt.text, |_| {
+        &txt.style
+    }))
+}
+
+struct SplitCandidateBounds {
+    best_fit: Option<usize>,
+    whole_word: Option<usize>,
+    overflow_end: Option<usize>,
+}
+
+fn binary_search_split_candidates(
+    ctx: &LineBuildCtx<'_>,
+    txt: &TextAtom,
+    cands: &[usize],
+    params: SplitFitParams,
+) -> Result<SplitCandidateBounds, LayoutError> {
+    if !break_candidate_fits(ctx, txt, cands[0], params)? {
+        return Ok(SplitCandidateBounds {
+            best_fit: None,
+            whole_word: None,
+            overflow_end: Some(cands[0]),
+        });
+    }
+    let mut lo = 0usize;
+    let mut step = 2usize;
+    let mut hi = None;
+    while lo + 1 < cands.len() {
+        let probe = (lo + step).min(cands.len() - 1);
+        if break_candidate_fits(ctx, txt, cands[probe], params)? {
+            lo = probe;
+            step = step.saturating_mul(2);
+        } else {
+            hi = Some(probe);
+            break;
+        }
+    }
+    let overflow_idx = if let Some(mut hi_idx) = hi {
+        while lo + 1 < hi_idx {
+            let mid = lo + (hi_idx - lo) / 2;
+            if break_candidate_fits(ctx, txt, cands[mid], params)? {
+                lo = mid;
+            } else {
+                hi_idx = mid;
+            }
+        }
+        Some(hi_idx)
+    } else {
+        None
+    };
+    let whole_word = cands[..=lo].iter().rev().copied().find(|&byte_idx| {
+        let cand = candidate_slice(&txt.text, byte_idx, params.wrap_trail);
+        is_whole_word_break(&txt.text, cand, byte_idx)
+    });
+    Ok(SplitCandidateBounds {
+        best_fit: Some(cands[lo]),
+        whole_word,
+        overflow_end: overflow_idx.map(|idx| cands[idx]),
+    })
+}
+
+pub(super) fn scan_linebreaks_for_split(
+    ctx: &LineBuildCtx<'_>,
+    txt: &TextAtom,
+    remaining_w: f64,
+) -> Result<(Option<usize>, Option<usize>), LayoutError> {
+    let params = SplitFitParams {
+        remaining_w,
+        wrap_trail: ctx.compat.applies(CompatibilityRule::WrapTrailSpaces),
+        allow_hang: is_overflow_punct_enabled(ctx),
+        max_hang_w: f64::from(effective_run_font_size(&txt.style)) * 1.05,
+    };
+    let cands = collect_bounded_split_candidates(ctx, txt, params)?;
+    let use_binary = !params.allow_hang
+        && txt.style.letter_spacing_pt >= 0.0
+        && !ctx.para_style.bidi()
+        && !contains_rtl_char(&txt.text)
+        && ctx.vertical_mode == VerticalLayoutMode::Horizontal
+        && cands.len() >= 6;
+
+    let SplitCandidateBounds {
+        mut best_fit,
+        whole_word,
+        overflow_end,
+    } = if use_binary {
+        binary_search_split_candidates(ctx, txt, &cands, params)?
+    } else {
+        let mut best_fit: Option<usize> = None;
+        let mut whole_word = None;
+        let mut overflow_end: Option<usize> = None;
+        for byte_idx in cands {
+            if break_candidate_fits(ctx, txt, byte_idx, params)? {
+                best_fit = Some(byte_idx);
+                let cand = candidate_slice(&txt.text, byte_idx, params.wrap_trail);
+                if is_whole_word_break(&txt.text, cand, byte_idx) {
+                    whole_word = best_fit;
+                }
+            } else {
+                overflow_end = Some(byte_idx);
+                break;
+            }
+        }
+        SplitCandidateBounds {
+            best_fit,
+            whole_word,
+            overflow_end,
+        }
+    };
+    if ctx.para_style.suppress_auto_hyphens()
+        && let Some(end) = best_fit
+        && should_prefer_whole_word_break(&txt.text, end)
+    {
+        best_fit = whole_word.or(best_fit);
+    }
+    Ok((best_fit, overflow_end))
+}
 
 pub(super) fn should_trigger_auto_hyphen(
     ctx: &LineBuildCtx<'_>,
@@ -182,19 +395,45 @@ pub(super) fn split_text_atom_at_width(
     } else {
         had_emergency_break = true;
         // Emergency break inside single overlong unbreakable word.
-        let mut fallback = txt
-            .text
-            .char_indices()
-            .nth(1)
-            .map_or(txt.text.len(), |(i, _)| i);
-        for (i, _) in txt.text.char_indices().skip(1) {
-            let w = measure_text_advance(ctx, &txt.text[..i], &txt.style)?;
-            if w > split_in.rem + 1e-6 {
-                break;
+        let char_ends: Vec<usize> = txt.text.char_indices().skip(1).map(|(i, _)| i).collect();
+        if char_ends.is_empty() {
+            txt.text.len()
+        } else if ctx.vertical_mode == VerticalLayoutMode::Horizontal
+            && !ctx.para_style.bidi()
+            && !contains_rtl_char(&txt.text)
+            && txt.style.letter_spacing_pt >= 0.0
+            && char_ends.len() >= 6
+        {
+            if measure_text_advance(ctx, &txt.text[..char_ends[0]], &txt.style)?
+                > split_in.rem + 1e-6
+            {
+                char_ends[0]
+            } else {
+                let mut lo = 0usize;
+                let mut hi = char_ends.len();
+                while lo + 1 < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if measure_text_advance(ctx, &txt.text[..char_ends[mid]], &txt.style)?
+                        <= split_in.rem + 1e-6
+                    {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                char_ends[lo]
             }
-            fallback = i;
+        } else {
+            let mut fallback = char_ends[0];
+            for i in char_ends {
+                let w = measure_text_advance(ctx, &txt.text[..i], &txt.style)?;
+                if w > split_in.rem + 1e-6 {
+                    break;
+                }
+                fallback = i;
+            }
+            fallback
         }
-        fallback
     };
 
     let head_str = &txt.text[..split_at];

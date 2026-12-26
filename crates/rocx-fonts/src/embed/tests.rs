@@ -3,8 +3,9 @@ use std::collections::BTreeSet;
 use skrifa::{FontRef, MetadataProvider};
 
 use super::{
-    FontEmbedPermission, FontError, MAX_EMBEDDED_FONT_BYTES, deterministic_odttf_guid,
-    inject_sfnt_table, inspect_embed_permission, obfuscate_odttf, prepare_embedded_odttf,
+    FontEmbedPermission, FontError, MAX_EMBEDDED_FONT_BYTES, SFNT_CHECKSUM_MAGIC,
+    deterministic_odttf_guid, inject_sfnt_table, inspect_embed_permission, obfuscate_odttf,
+    prepare_embedded_odttf, sfnt_checksum,
 };
 use crate::{DiscoveryMode, FontRegistry, FontResolveQuery, FontWeight, deobfuscate_odttf};
 
@@ -168,4 +169,58 @@ fn ttc_collection_extracts_standalone_sfnt_for_requested_face_index() {
     let f = FontRef::from_index(&restored, 0).expect("standalone SFNT loads at face 0");
     assert!(f.charmap().map('A').is_some());
     assert!(FontRef::from_index(&restored, 1).is_err());
+}
+
+#[test]
+fn inject_sfnt_table_rejects_overlapping_table_bomb_and_preserves_head_checksum() {
+    // 256 overlapping table records each pointing at the same 128 KiB slice = 32 MiB > 16 MiB cap.
+    let num_tables: u16 = 256;
+    let payload_len: u32 = 128 * 1024;
+    let dir_len = 12 + usize::from(num_tables) * 16;
+    let mut bomb = vec![0u8; dir_len + payload_len as usize];
+    bomb[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    bomb[4..6].copy_from_slice(&num_tables.to_be_bytes());
+    for i in 0..usize::from(num_tables) {
+        let rec = 12 + i * 16;
+        let tag = [
+            b'T',
+            b'0' + (i / 100) as u8,
+            b'0' + ((i / 10) % 10) as u8,
+            b'0' + (i % 10) as u8,
+        ];
+        bomb[rec..rec + 4].copy_from_slice(&tag);
+        bomb[rec + 8..rec + 12].copy_from_slice(&(dir_len as u32).to_be_bytes());
+        bomb[rec + 12..rec + 16].copy_from_slice(&payload_len.to_be_bytes());
+    }
+    assert!(matches!(
+        inject_sfnt_table(&bomb, *b"cmap", &[1, 2, 3, 4]),
+        Err(FontError::ResourceLimitExceeded(_))
+    ));
+
+    // Truncated header and out-of-bounds table offset fail cleanly.
+    assert!(matches!(
+        inject_sfnt_table(&[0u8; 8], *b"cmap", &[1, 2, 3, 4]),
+        Err(FontError::InvalidFontData(_))
+    ));
+
+    // Valid patched SFNT preserves OpenType head checkSumAdjustment invariant.
+    let (sfnt, _) = bundled_carlito_sfnt();
+    let patched = patch_os2_fs_type(&sfnt, 0x0004);
+    assert_eq!(sfnt_checksum(&patched), SFNT_CHECKSUM_MAGIC);
+
+    // Short (< 12-byte) malformed `head` table must not overwrite bytes of the next table (`hhea`).
+    let mut short_head = vec![0u8; 12 + 16 + 8];
+    short_head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    short_head[4..6].copy_from_slice(&1u16.to_be_bytes());
+    short_head[12..16].copy_from_slice(b"head");
+    short_head[20..24].copy_from_slice(&28u32.to_be_bytes());
+    short_head[24..28].copy_from_slice(&8u32.to_be_bytes());
+    short_head[28..36].copy_from_slice(&[0x11; 8]);
+    let hhea_payload = [0xDE, 0xAD, 0xBE, 0xEF, 0xAA, 0xBB, 0xCC, 0xDD];
+    let assembled = inject_sfnt_table(&short_head, *b"hhea", &hhea_payload)
+        .expect("assemble SFNT with short head table");
+    // Directory has 2 tables sorted (`head`, then `hhea`), total header+dir = 12 + 32 = 44.
+    // `head` is at 44..52, `hhea` is at 52..60 and must remain intact.
+    assert_eq!(&assembled[44..52], &[0x11; 8]);
+    assert_eq!(&assembled[52..60], &hhea_payload);
 }

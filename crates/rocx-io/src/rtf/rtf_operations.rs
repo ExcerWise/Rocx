@@ -313,7 +313,7 @@ pub(super) fn emit_rtf_ppr_direct(pr: &OoxmlElement, out: &mut String) {
             .wml_attr("hanging")
             .and_then(|s| s.trim().parse::<i32>().ok())
         {
-            let _ = write!(out, "\\fi-{}", h.abs());
+            let _ = write!(out, "\\fi-{}", h.unsigned_abs());
         }
     }
     if let Some(sp) = find_wml_child(pr, "spacing") {

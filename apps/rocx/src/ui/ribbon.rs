@@ -422,6 +422,7 @@ use self::tab_layouts::{
     INSERT_TABLES_LAYOUT, LAYOUT_PAGE_SETUP_LAYOUT, LAYOUT_PARAGRAPH_LAYOUT,
     REFERENCES_CAPTIONS_LAYOUT, REFERENCES_CITATIONS_LAYOUT, REFERENCES_FOOTNOTES_LAYOUT,
     REFERENCES_INDEX_LAYOUT, REFERENCES_MASTER_LAYOUT, REFERENCES_TOC_LAYOUT,
+    REFERENCES_ZOTERO_LAYOUT,
     REVIEW_CHANGES_LAYOUT, REVIEW_COMMENTS_LAYOUT, REVIEW_COMPARE_LAYOUT, REVIEW_HISTORY_LAYOUT,
     REVIEW_TRACKING_LAYOUT, TOOLS_MASTER_LAYOUT, TOOLS_PROOFING_LAYOUT, TOOLS_SETTINGS_LAYOUT,
     TOOLS_UTILITIES_LAYOUT, VIEW_APPEARANCE_LAYOUT, VIEW_SHOW_LAYOUT, VIEW_VIEWS_LAYOUT,
@@ -518,6 +519,7 @@ pub struct SidePaneProps<'a> {
     pub image_pane: &'a ImagePaneProps<'a>,
     pub table_pane: &'a TablePaneProps<'a>,
     pub edition_side_pane: &'a crate::ui::edition_side_pane::EditionSidePaneProps<'a>,
+    pub zotero_pane: &'a crate::ui::zotero_pane::ZoteroPaneProps<'a>,
     pub on_slot: SlotDispatcher,
     pub on_pane_command: PaneCommandDispatcher,
     pub on_select_styles_filter: StylesFilterCallback,
@@ -574,7 +576,8 @@ impl SidePaneLogicalDividerEdge {
             | ActivePanel::VersionHistory
             | ActivePanel::ImageSettings
             | ActivePanel::TableSettings
-            | ActivePanel::EditionSidePanel => Some(Self::Start),
+            | ActivePanel::EditionSidePanel
+            | ActivePanel::Zotero => Some(Self::Start),
         }
     }
 

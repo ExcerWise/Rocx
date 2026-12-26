@@ -485,8 +485,7 @@ impl EditionHighlightRange {
     /// Returns the explicit highlight rectangle in points, if present.
     #[must_use]
     pub fn rect_pt(&self) -> Option<[f64; 4]> {
-        self.rect_milli_pt
-            .map(|r| r.map(|v| f64::from(v) / 1000.0))
+        self.rect_milli_pt.map(|r| r.map(|v| f64::from(v) / 1000.0))
     }
 }
 
@@ -611,9 +610,7 @@ pub enum EditionSidePanelEffect {
         callback_cmd_id: String,
     },
     /// Open the Document Properties dialog for the active document (`None`) or an external `.docx`.
-    OpenDocumentProperties {
-        target_path: Option<PathBuf>,
-    },
+    OpenDocumentProperties { target_path: Option<PathBuf> },
     /// Refresh the active editor canvas selection/IME state after session mutations.
     RefreshSession,
 }
@@ -664,7 +661,11 @@ pub trait EditionHooks: Send + Sync + 'static {
 
     /// Validates and installs raw license file contents into the writable application profile
     /// folder, returning a user-facing confirmation message on success.
-    fn install_license_bytes(&self, _profile: &ProfilePaths, _bytes: &[u8]) -> Result<String, String> {
+    fn install_license_bytes(
+        &self,
+        _profile: &ProfilePaths,
+        _bytes: &[u8],
+    ) -> Result<String, String> {
         Err("license import is not supported in this build".to_owned())
     }
 
@@ -966,13 +967,162 @@ mod library_meta_tests {
 
         assert!(!hooks.supports_library_status_tags_sort(&session));
         assert!(!hooks.action_uses_modeless_window(&session, "any.action"));
-        assert!(hooks.library_document_metadata(&session, &profile, &paths).is_empty());
+        assert!(
+            hooks
+                .library_document_metadata(&session, &profile, &paths)
+                .is_empty()
+        );
         assert_eq!(
             EditionLibraryDocumentMeta::default(),
             EditionLibraryDocumentMeta {
                 status: None,
                 tags: Vec::new(),
+                owner: String::new(),
+                due: String::new(),
             }
+        );
+    }
+
+    #[test]
+    fn community_hooks_query_defaults_return_empty_or_false() {
+        use std::path::Path;
+
+        use super::{EditionActionCategory, EditionActionDescriptor};
+        use rocx_contracts::EditionInfo;
+
+        let hooks = CommunityHooks;
+        let session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        let profile = ProfilePaths::from_root(std::env::temp_dir().join("rocx-hooks-defaults"));
+
+        assert_eq!(hooks.edition(), EditionInfo::COMMUNITY);
+        assert!(hooks.ui_actions(&session, &profile).is_empty());
+        let mut dummy = EditionActionDescriptor {
+            id: "test.action".to_owned(),
+            label: "Test".to_owned(),
+            description: String::new(),
+            category: EditionActionCategory::Export,
+            fields: Vec::new(),
+            submit_label: "Run".to_owned(),
+        };
+        hooks.prepare_ui_action(&session, &mut dummy);
+        assert_eq!(hooks.action_details_heading(&session, "any"), "Details");
+        assert!(hooks.action_chrome(&session, "any").is_none());
+        assert!(!hooks.auto_run_ui_action(&session, "any"));
+        assert!(!hooks.action_uses_modeless_window(&session, "any"));
+        assert!(hooks.tools_menu_actions(&session).is_empty());
+        assert!(hooks.library_action(&session).is_none());
+        assert!(hooks.status_badges(&session, &profile).is_empty());
+        assert!(hooks.library_search_options(&session).is_none());
+        assert!(hooks.workspace_menu(&session).is_none());
+        assert!(hooks.file_menu_actions(&session).is_empty());
+        assert!(hooks.immediate_file_action(&session, "any").is_none());
+        assert!(hooks.window_title_hint(&session).is_none());
+        assert!(!hooks.action_opens_side_panel(&session, "any"));
+        assert!(hooks.side_panel_descriptor(&session, &profile).is_none());
+        assert!(
+            hooks
+                .document_properties_extra_fields(&session, None)
+                .is_empty()
+        );
+        assert!(hooks.validate_document_property_extra("k", "v").is_ok());
+        assert!(
+            hooks
+                .resolve_workspace_startup(&profile, Path::new("ws"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn community_hooks_workspace_and_action_executors_default_safely() {
+        use std::collections::BTreeMap;
+        use std::path::Path;
+
+        use super::EditionActionContext;
+
+        let hooks = CommunityHooks;
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        let profile = ProfilePaths::from_root(std::env::temp_dir().join("rocx-hooks-exec"));
+
+        assert!(
+            hooks
+                .known_workspaces(&session, &profile)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            hooks
+                .prepare_workspace_window(&session, &profile, None)
+                .is_err()
+        );
+        assert!(hooks.close_workspace(&session).is_ok());
+        assert!(
+            hooks
+                .persist_workspace_settings(
+                    &profile,
+                    Path::new("ws"),
+                    &serde_json::Map::new(),
+                    None
+                )
+                .is_ok()
+        );
+        assert!(
+            hooks
+                .reset_workspace_settings(&profile, Path::new("ws"))
+                .is_ok()
+        );
+
+        let values = BTreeMap::new();
+        let mut filter = None;
+        assert!(
+            hooks
+                .execute_library_action(
+                    EditionActionContext {
+                        session: &mut session,
+                        profile: &profile,
+                        values: &values,
+                    },
+                    &[],
+                    &mut filter
+                )
+                .is_err()
+        );
+        assert!(
+            hooks
+                .execute_ui_action(
+                    "any",
+                    EditionActionContext {
+                        session: &mut session,
+                        profile: &profile,
+                        values: &values,
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            hooks
+                .execute_ui_action_result(
+                    "any",
+                    EditionActionContext {
+                        session: &mut session,
+                        profile: &profile,
+                        values: &values,
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            hooks
+                .execute_side_panel_command(
+                    "p",
+                    "c",
+                    EditionActionContext {
+                        session: &mut session,
+                        profile: &profile,
+                        values: &values,
+                    }
+                )
+                .is_err()
         );
     }
 }

@@ -629,6 +629,8 @@ pub(super) fn build_slot_params(
         | "fields.updateAll"
         | "bibliography.manageSources"
         | "bibliography.insertBibliography"
+        | "zotero.insertBibliography"
+        | "zotero.refresh"
         | "master.manage"
         | "master.showDocument"
         | "master.expandCollapse"

@@ -336,32 +336,7 @@ fn classify_drawings_and_shapes(elem: &OoxmlElement, cats: &mut BTreeSet<HwpxLos
     }
 }
 
-fn is_watermark_marker(elem: &OoxmlElement) -> bool {
-    if elem.kind == NodeKind::DrawingDocPr
-        || (elem.namespace == XmlNamespace::Wp && elem.local_name.as_ref() == "docPr")
-    {
-        return elem.attr(&XmlNamespace::None, "name").is_some_and(|name| {
-            let lower = name.to_ascii_lowercase();
-            lower.contains("powerpluswatermark")
-                || lower.contains("wordpicturewatermark")
-                || lower.starts_with("watermark")
-        });
-    }
-    false
-}
-
-fn has_flipped_xfrm(elem: &OoxmlElement) -> bool {
-    if elem.kind != NodeKind::PictureTransform
-        && !(elem.namespace == XmlNamespace::DrawingMl && elem.local_name.as_ref() == "xfrm")
-    {
-        return false;
-    }
-    ["flipH", "flipV"].into_iter().any(|attr| {
-        elem.attr(&XmlNamespace::None, attr)
-            .map(str::trim)
-            .is_some_and(|val| val == "1" || val.eq_ignore_ascii_case("true"))
-    })
-}
+use crate::shared::{has_flipped_xfrm, is_watermark_marker};
 
 fn classify_comments_and_revisions(elem: &OoxmlElement, cats: &mut BTreeSet<HwpxLossCategory>) {
     if matches!(
@@ -406,13 +381,18 @@ fn inspect_ppr_element(p_pr: &OoxmlElement, cats: &mut BTreeSet<HwpxLossCategory
             continue;
         };
         if ce.is_wml("rPr") || ce.kind == NodeKind::RunProperties {
-            if ce.children.iter().filter_map(OoxmlNode::as_element).any(|c| {
-                c.namespace == XmlNamespace::Wml
-                    && matches!(
-                        c.local_name.as_ref(),
-                        "ins" | "del" | "moveFrom" | "moveTo" | "rPrChange"
-                    )
-            }) {
+            if ce
+                .children
+                .iter()
+                .filter_map(OoxmlNode::as_element)
+                .any(|c| {
+                    c.namespace == XmlNamespace::Wml
+                        && matches!(
+                            c.local_name.as_ref(),
+                            "ins" | "del" | "moveFrom" | "moveTo" | "rPrChange"
+                        )
+                })
+            {
                 cats.insert(HwpxLossCategory::CommentsAndRevisions);
             }
         } else if ce.is_wml("pPrChange") {

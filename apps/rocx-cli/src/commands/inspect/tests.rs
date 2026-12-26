@@ -307,3 +307,67 @@ fn inspects_summary_text_paragraphs_tables_outline_selection_and_json_cleanly() 
     assert_combined_and_paginated_projections(&doc_str);
     assert_human_and_sandbox_denial(&doc_str);
 }
+
+#[test]
+fn inspect_summary_omits_zotero_on_plain_doc_and_includes_on_cited_doc() {
+    let temp = TempDirGuard::new("zotero_summary");
+    let plain_path = temp.path().join("plain.docx");
+    write_sample_docx(&plain_path);
+
+    let mut plain_out = Vec::new();
+    let mut plain_err = Vec::new();
+    let code = run_args_with_io(
+        args(&[
+            "rocx-cli",
+            "inspect",
+            plain_path.to_str().unwrap(),
+            "--summary",
+            "--json",
+        ]),
+        &mut plain_out,
+        &mut plain_err,
+    );
+    assert_eq!(code, ExitCode::Success);
+    let plain_json: Value = serde_json::from_slice(&plain_out).unwrap();
+    assert!(plain_json.get("zotero").is_none());
+
+    let cited_path = temp.path().join("cited.docx");
+    let mut client = rocx_api::DocxClient::new_blank(rocx_api::ApiConfig::default()).unwrap();
+    client
+        .execute_json(
+            "zotero.insertCitation",
+            serde_json::json!({
+                "items": [{
+                    "id": 1,
+                    "uris": ["http://zotero.org/users/0/items/CLITEST1"],
+                    "itemData": {
+                        "id": "CLITEST1",
+                        "type": "book",
+                        "title": "CLI Citation Book",
+                        "author": [{"family": "Hopper", "given": "Grace"}],
+                        "issued": {"date-parts": [[1952]]}
+                    }
+                }]
+            }),
+        )
+        .unwrap();
+    client.save_as(&cited_path).unwrap();
+
+    let mut cited_out = Vec::new();
+    let mut cited_err = Vec::new();
+    let code2 = run_args_with_io(
+        args(&[
+            "rocx-cli",
+            "inspect",
+            cited_path.to_str().unwrap(),
+            "--summary",
+            "--json",
+        ]),
+        &mut cited_out,
+        &mut cited_err,
+    );
+    assert_eq!(code2, ExitCode::Success);
+    let cited_json: Value = serde_json::from_slice(&cited_out).unwrap();
+    assert_eq!(cited_json["zotero"]["hasPrefs"], true);
+    assert_eq!(cited_json["zotero"]["citationCount"], 1);
+}

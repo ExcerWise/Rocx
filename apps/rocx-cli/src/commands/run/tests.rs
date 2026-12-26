@@ -299,3 +299,77 @@ fn runs_dotx_edit_template_and_preserves_template_kind() {
     assert_eq!(pkg.package_kind(), PackageKind::Template);
     validate_package_invariants(&pkg).expect("valid saved dotx");
 }
+
+#[test]
+fn run_text_summary_covers_dry_run_saved_path_and_missing_script() {
+    let dir = TempDirGuard::new("text-summary");
+    let work_dir = dir.path();
+    let script = work_dir.join("ok.json");
+    std::fs::write(
+        &script,
+        br#"{ "version": 1, "steps": [{ "command": "edit.insertText", "params": { "text": "Hi" } }] }"#,
+    )
+    .expect("write script");
+
+    let saved = work_dir.join("out.docx");
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let dry_code = run_args_with_io(
+        args(&[
+            "rocx-cli",
+            "run",
+            "--script",
+            &script.to_string_lossy(),
+            "--dry-run",
+            "--automation-read-root",
+            &work_dir.to_string_lossy(),
+            "--automation-write-root",
+            &work_dir.to_string_lossy(),
+        ]),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(dry_code, ExitCode::Success);
+    assert!(String::from_utf8_lossy(&out).contains("script dry-run:"));
+
+    out.clear();
+    err.clear();
+    let live_code = run_args_with_io(
+        args(&[
+            "rocx-cli",
+            "run",
+            "--script",
+            &script.to_string_lossy(),
+            "--save",
+            &saved.to_string_lossy(),
+            "--automation-read-root",
+            &work_dir.to_string_lossy(),
+            "--automation-write-root",
+            &work_dir.to_string_lossy(),
+        ]),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(live_code, ExitCode::Success);
+    let summary = String::from_utf8_lossy(&out);
+    assert!(summary.contains("script executed:") && summary.contains("saved to"));
+
+    // Missing script fails cleanly before execution.
+    out.clear();
+    err.clear();
+    let missing_code = run_args_with_io(
+        args(&[
+            "rocx-cli",
+            "run",
+            "--script",
+            &work_dir.join("nope.json").to_string_lossy(),
+            "--automation-read-root",
+            &work_dir.to_string_lossy(),
+            "--automation-write-root",
+            &work_dir.to_string_lossy(),
+        ]),
+        &mut out,
+        &mut err,
+    );
+    assert_ne!(missing_code, ExitCode::Success);
+}

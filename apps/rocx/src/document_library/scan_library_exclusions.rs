@@ -181,6 +181,9 @@ pub(super) fn toggle_bounded_folder_flag(
         list.remove(pos);
         false
     } else {
+        if cap == 0 {
+            return false;
+        }
         if list.len() >= cap {
             list.remove(0);
         }
@@ -309,14 +312,15 @@ pub(super) fn lowercase_filename(path: &Path) -> String {
 }
 
 pub(super) fn scanned_meta_from_fs(meta: &std::fs::Metadata) -> ScannedLibraryDocumentMeta {
-    let modified_secs = meta.modified().ok().and_then(|mtime| {
-        match mtime.duration_since(std::time::UNIX_EPOCH) {
-            Ok(dur) => i64::try_from(dur.as_secs()).ok(),
-            Err(err) => i64::try_from(err.duration().as_secs())
-                .ok()
-                .map(i64::saturating_neg),
-        }
-    });
+    let modified_secs =
+        meta.modified()
+            .ok()
+            .and_then(|mtime| match mtime.duration_since(std::time::UNIX_EPOCH) {
+                Ok(dur) => i64::try_from(dur.as_secs()).ok(),
+                Err(err) => i64::try_from(err.duration().as_secs())
+                    .ok()
+                    .map(i64::saturating_neg),
+            });
     ScannedLibraryDocumentMeta {
         modified_secs,
         byte_len: Some(meta.len()),
@@ -332,7 +336,8 @@ enum SortKeyValue {
 }
 
 fn normalized_status(meta: Option<&EditionLibraryDocumentMeta>) -> Option<String> {
-    meta?.status
+    meta?
+        .status
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1054,8 +1059,8 @@ mod sort_tests {
     use rocx_commands::PathSandbox;
 
     use super::{
-        build_document_library_model, build_document_library_model_with_sort,
-        scan_library_folders, sort_library_paths,
+        build_document_library_model, build_document_library_model_with_sort, scan_library_folders,
+        sort_library_paths,
     };
     use crate::document_library::{
         DocumentLibraryState, ScannedLibraryDocumentMeta, ScannedLibraryRoot, ScannedSubfolder,
@@ -1158,7 +1163,10 @@ mod sort_tests {
             &file_meta,
             &edition_meta,
         );
-        assert_eq!(names(&date_paths), vec!["b.docx", "a.docx", "c.docx", "d.docx"]);
+        assert_eq!(
+            names(&date_paths),
+            vec!["b.docx", "a.docx", "c.docx", "d.docx"]
+        );
 
         sort_library_paths(
             &mut date_paths,
@@ -1168,7 +1176,10 @@ mod sort_tests {
             &file_meta,
             &edition_meta,
         );
-        assert_eq!(names(&date_paths), vec!["a.docx", "c.docx", "b.docx", "d.docx"]);
+        assert_eq!(
+            names(&date_paths),
+            vec!["a.docx", "c.docx", "b.docx", "d.docx"]
+        );
 
         let mut size_paths = vec![d.clone(), a.clone(), c.clone(), b.clone()];
         sort_library_paths(
@@ -1179,7 +1190,10 @@ mod sort_tests {
             &file_meta,
             &edition_meta,
         );
-        assert_eq!(names(&size_paths), vec!["b.docx", "c.docx", "a.docx", "d.docx"]);
+        assert_eq!(
+            names(&size_paths),
+            vec!["b.docx", "c.docx", "a.docx", "d.docx"]
+        );
 
         sort_library_paths(
             &mut size_paths,
@@ -1189,7 +1203,10 @@ mod sort_tests {
             &file_meta,
             &edition_meta,
         );
-        assert_eq!(names(&size_paths), vec!["a.docx", "b.docx", "c.docx", "d.docx"]);
+        assert_eq!(
+            names(&size_paths),
+            vec!["a.docx", "b.docx", "c.docx", "d.docx"]
+        );
     }
 
     #[test]
@@ -1242,7 +1259,10 @@ mod sort_tests {
             &file_meta,
             &edition_meta,
         );
-        assert_eq!(names(&status_paths), vec!["b.docx", "a.docx", "d.docx", "c.docx"]);
+        assert_eq!(
+            names(&status_paths),
+            vec!["b.docx", "a.docx", "d.docx", "c.docx"]
+        );
 
         sort_library_paths(
             &mut status_paths,
@@ -1252,7 +1272,10 @@ mod sort_tests {
             &file_meta,
             &edition_meta,
         );
-        assert_eq!(names(&status_paths), vec!["a.docx", "d.docx", "b.docx", "c.docx"]);
+        assert_eq!(
+            names(&status_paths),
+            vec!["a.docx", "d.docx", "b.docx", "c.docx"]
+        );
 
         let mut tag_paths = vec![c.clone(), b.clone(), d.clone(), a.clone()];
         sort_library_paths(
@@ -1263,7 +1286,10 @@ mod sort_tests {
             &file_meta,
             &edition_meta,
         );
-        assert_eq!(names(&tag_paths), vec!["a.docx", "d.docx", "b.docx", "c.docx"]);
+        assert_eq!(
+            names(&tag_paths),
+            vec!["a.docx", "d.docx", "b.docx", "c.docx"]
+        );
 
         sort_library_paths(
             &mut tag_paths,
@@ -1273,7 +1299,10 @@ mod sort_tests {
             &file_meta,
             &edition_meta,
         );
-        assert_eq!(names(&tag_paths), vec!["b.docx", "a.docx", "d.docx", "c.docx"]);
+        assert_eq!(
+            names(&tag_paths),
+            vec!["b.docx", "a.docx", "d.docx", "c.docx"]
+        );
 
         // Community fallback: Status and Tags fall back to Filename ordering.
         sort_library_paths(
@@ -1284,7 +1313,10 @@ mod sort_tests {
             &file_meta,
             &edition_meta,
         );
-        assert_eq!(names(&status_paths), vec!["a.docx", "b.docx", "c.docx", "d.docx"]);
+        assert_eq!(
+            names(&status_paths),
+            vec!["a.docx", "b.docx", "c.docx", "d.docx"]
+        );
 
         sort_library_paths(
             &mut tag_paths,
@@ -1294,7 +1326,10 @@ mod sort_tests {
             &file_meta,
             &edition_meta,
         );
-        assert_eq!(names(&tag_paths), vec!["d.docx", "c.docx", "b.docx", "a.docx"]);
+        assert_eq!(
+            names(&tag_paths),
+            vec!["d.docx", "c.docx", "b.docx", "a.docx"]
+        );
     }
 
     #[test]
@@ -1355,12 +1390,19 @@ mod sort_tests {
             ..Default::default()
         };
         // Community fallback ignores Status and orders by Filename.
-        let community = build_document_library_model(&[root.clone()], &settings, &state, None);
-        assert_eq!(names(&community.visible_paths_order), vec!["a.docx", "b.docx", "sa.docx", "sb.docx"]);
+        let community =
+            build_document_library_model(std::slice::from_ref(&root), &settings, &state, None);
+        assert_eq!(
+            names(&community.visible_paths_order),
+            vec!["a.docx", "b.docx", "sa.docx", "sb.docx"]
+        );
 
         // Pro sorts by Status and keeps missing values last.
         let pro = build_document_library_model_with_sort(&[root], &settings, &state, None, true);
-        assert_eq!(names(&pro.visible_paths_order), vec!["a.docx", "b.docx", "sb.docx", "sa.docx"]);
+        assert_eq!(
+            names(&pro.visible_paths_order),
+            vec!["a.docx", "b.docx", "sb.docx", "sa.docx"]
+        );
     }
 
     #[test]

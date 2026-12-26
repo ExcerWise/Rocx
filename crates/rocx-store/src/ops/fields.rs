@@ -332,6 +332,19 @@ use self::ff_kind_elem::{
 };
 pub use self::ff_kind_elem::{is_table_formula_updatable, read_doc_variables, set_doc_variable};
 
+mod zotero;
+pub use self::zotero::{
+    ScannedZoteroBibliography, ScannedZoteroCitation, find_zotero_citation_at_cursor,
+    format_zotero_bibl_instruction, format_zotero_citation_instruction,
+    is_allowed_zotero_addin_instruction, parse_zotero_bibl_instruction,
+    parse_zotero_citation_instruction, scan_zotero_bibliographies, scan_zotero_citations,
+};
+use self::zotero::{
+    ZoteroInsertBibArgs, ZoteroInsertCitationArgs, ZoteroReplaceBibArgs, ZoteroUpdateCitationArgs,
+    apply_insert_zotero_bibliography, apply_insert_zotero_citation,
+    apply_replace_zotero_bibliography, apply_unlink_zotero_fields, apply_update_zotero_citation,
+};
+
 struct ComplexFieldInsertArgs<'a> {
     paragraph_id: NodeId,
     offset: usize,
@@ -972,6 +985,69 @@ pub(crate) fn apply_field_op(
             spec,
             alloc,
         ),
+        TreeDocOp::InsertZoteroCitation {
+            paragraph_id,
+            offset,
+            instruction,
+            runs,
+        } => apply_insert_zotero_citation(
+            pkg,
+            index,
+            target_part,
+            &ZoteroInsertCitationArgs {
+                paragraph_id: *paragraph_id,
+                offset: *offset,
+                instruction,
+                runs,
+            },
+            alloc,
+        ),
+        TreeDocOp::UpdateZoteroCitation {
+            begin_fld_char_id,
+            instruction,
+            runs,
+        } => apply_update_zotero_citation(
+            pkg,
+            index,
+            target_part,
+            &ZoteroUpdateCitationArgs {
+                begin_fld_char_id: *begin_fld_char_id,
+                instruction: instruction.as_deref(),
+                runs,
+            },
+            alloc,
+        ),
+        TreeDocOp::InsertZoteroBibliography {
+            insert_after_paragraph_id,
+            instruction,
+            paragraphs,
+        } => apply_insert_zotero_bibliography(
+            pkg,
+            index,
+            target_part,
+            &ZoteroInsertBibArgs {
+                insert_after_paragraph_id: *insert_after_paragraph_id,
+                instruction,
+                paragraphs,
+            },
+            alloc,
+        ),
+        TreeDocOp::ReplaceZoteroBibliography {
+            begin_fld_char_id,
+            instruction,
+            paragraphs,
+        } => apply_replace_zotero_bibliography(
+            pkg,
+            index,
+            target_part,
+            &ZoteroReplaceBibArgs {
+                begin_fld_char_id: *begin_fld_char_id,
+                instruction: instruction.as_deref(),
+                paragraphs,
+            },
+            alloc,
+        ),
+        TreeDocOp::UnlinkZoteroFields => apply_unlink_zotero_fields(pkg, index, target_part),
         _ => Err(StoreRejection::InvalidOperation(
             "unexpected non-field op in apply_field_op".to_owned(),
         )),

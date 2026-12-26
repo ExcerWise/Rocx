@@ -10,7 +10,7 @@ use rocx_commands::{
     CommandError, CommandOutcome, CommandRequest, ControlClient, EditorSession, PathSandbox,
     RemoteCanExecuteState, SessionConfig, SessionSnapshot,
 };
-use rocx_contracts::{CommandId, ResourceLimits};
+use rocx_contracts::{CommandId, ResourceLimits, SecretCredential, ZoteroConfig};
 use rocx_fonts::DiscoveryMode;
 use rocx_io::{FormatId, FormatRegistry, ImportOptions, ImportResult, IoError, TemplateOpenMode};
 use rocx_sandbox::{SandboxPolicy, SandboxedDocumentLoader, SandboxedImportResult};
@@ -43,8 +43,9 @@ impl std::fmt::Debug for DocxClient {
 impl DocxClient {
     /// Creates an untitled blank document backed by an in-process [`EditorSession`].
     pub fn new_blank(config: ApiConfig) -> Result<Self, ApiError> {
-        let session_cfg = build_session_config(config)?;
-        let session = EditorSession::new_blank(session_cfg)?;
+        let (session_cfg, zotero) = build_session_config(config)?;
+        let mut session = EditorSession::new_blank(session_cfg)?;
+        apply_zotero_session_config(&mut session, zotero);
         Ok(Self {
             backend: DocxBackend::headless(session),
         })
@@ -55,7 +56,7 @@ impl DocxClient {
         let template_open_mode = config.template_open_mode;
         let sandbox_policy = SandboxPolicy::for_tier(config.sandbox_tier)
             .with_skip_embedded_media(config.skip_embedded_media);
-        let session_cfg = build_session_config(config)?;
+        let (session_cfg, zotero) = build_session_config(config)?;
         let limits = session_cfg.resource_limits;
         let (resolved, bytes) = read_sandboxed_regular_file(
             &session_cfg.sandbox,
@@ -105,12 +106,13 @@ impl DocxClient {
             matches!(sandboxed.import.format, FormatId::Dotx | FormatId::Dotm)
                 && sandboxed.import.package.package_kind() == PackageKind::Document;
         let bound_source = (!converted_dotx_to_doc).then_some(resolved);
-        let session = EditorSession::from_sandboxed_import_with_bytes(
+        let mut session = EditorSession::from_sandboxed_import_with_bytes(
             sandboxed,
             bound_source,
             Some(bytes),
             session_cfg,
         )?;
+        apply_zotero_session_config(&mut session, zotero);
         Ok(Self {
             backend: DocxBackend::headless(session),
         })
@@ -123,7 +125,7 @@ impl DocxClient {
     ) -> Result<Self, ApiError> {
         let sandbox_policy = SandboxPolicy::for_tier(config.sandbox_tier)
             .with_skip_embedded_media(config.skip_embedded_media);
-        let session_cfg = build_session_config(config)?;
+        let (session_cfg, zotero) = build_session_config(config)?;
         let limits = session_cfg.resource_limits;
         let (doc_pkg, warnings) = match template_path {
             Some(raw_path) => load_new_document_from_template_path(
@@ -140,7 +142,8 @@ impl DocxClient {
             warnings,
             lossy_source: false,
         };
-        let session = EditorSession::from_import_result(result, None, session_cfg)?;
+        let mut session = EditorSession::from_import_result(result, None, session_cfg)?;
+        apply_zotero_session_config(&mut session, zotero);
         Ok(Self {
             backend: DocxBackend::headless(session),
         })
@@ -152,8 +155,9 @@ impl DocxClient {
         source_path: Option<PathBuf>,
         config: ApiConfig,
     ) -> Result<Self, ApiError> {
-        let session_cfg = build_session_config(config)?;
-        let session = EditorSession::from_package(package, source_path, session_cfg)?;
+        let (session_cfg, zotero) = build_session_config(config)?;
+        let mut session = EditorSession::from_package(package, source_path, session_cfg)?;
+        apply_zotero_session_config(&mut session, zotero);
         Ok(Self {
             backend: DocxBackend::headless(session),
         })
@@ -250,8 +254,37 @@ impl DocxClient {
     }
 }
 
-fn build_session_config(config: ApiConfig) -> Result<SessionConfig, ApiError> {
+struct ResolvedZoteroConfig {
+    config: Option<ZoteroConfig>,
+    api_key: Option<SecretCredential>,
+    profile_dir: Option<PathBuf>,
+}
+
+fn apply_zotero_session_config(session: &mut EditorSession, zotero: ResolvedZoteroConfig) {
+    if let Some(cfg) = zotero.config {
+        session.set_zotero_config(cfg);
+    }
+    if zotero.api_key.is_some() {
+        session.set_zotero_api_key(zotero.api_key);
+    }
+    if zotero.profile_dir.is_some() {
+        session.set_zotero_profile_dir(zotero.profile_dir);
+    }
+}
+
+fn build_session_config(config: ApiConfig) -> Result<(SessionConfig, ResolvedZoteroConfig), ApiError> {
     let version_store = resolve_api_version_store(&config)?;
+    let zotero_api_key = config
+        .zotero_api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(SecretCredential::new);
+    let zotero = ResolvedZoteroConfig {
+        config: config.zotero_config,
+        api_key: zotero_api_key,
+        profile_dir: config.zotero_profile_dir,
+    };
     let mut session_cfg = SessionConfig {
         discovery_mode: if config.bundled_fonts_only {
             DiscoveryMode::BundledOnly
@@ -268,7 +301,7 @@ fn build_session_config(config: ApiConfig) -> Result<SessionConfig, ApiError> {
     if let Some(author) = config.author {
         session_cfg.author = author;
     }
-    Ok(session_cfg)
+    Ok((session_cfg, zotero))
 }
 
 fn resolve_api_version_store(config: &ApiConfig) -> Result<Option<Arc<VersionStore>>, ApiError> {
@@ -357,21 +390,7 @@ fn load_new_document_from_normal(
     Ok((doc_pkg, warnings))
 }
 
-fn strip_verbatim_disk_prefix(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        if let Some(Component::Prefix(prefix)) = path.components().next()
-            && matches!(prefix.kind(), Prefix::VerbatimDisk(_))
-            && let Some(s) = path.to_str()
-            && s.len() < 248
-            && let Some(rest) = s.strip_prefix(r"\\?\")
-        {
-            return PathBuf::from(rest);
-        }
-    }
-    path
-}
+use rocx_commands::sandbox::strip_verbatim_disk_prefix;
 
 #[cfg(test)]
 mod tests;

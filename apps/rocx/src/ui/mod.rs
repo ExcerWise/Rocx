@@ -29,6 +29,7 @@ pub mod template_previews;
 pub mod theme;
 pub mod toolbar_layout;
 pub mod version_pane;
+pub mod zotero_pane;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};

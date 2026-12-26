@@ -1,4 +1,6 @@
 mod android;
+#[cfg(feature = "bench")]
+mod bench;
 mod deb;
 mod dict_pack;
 mod dist;
@@ -95,18 +97,36 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("bench") => run_bench_subcommand(&args[1..]),
         Some(other) => {
             eprintln!("unknown xtask command or extra arguments: `{other}`");
             eprintln!(
-                "usage: cargo xtask <verify|i18n|android|layers|source-size|dist|fidelity|dict-pack>"
+                "usage: cargo xtask <verify|i18n|android|layers|source-size|dist|fidelity|dict-pack|bench>"
             );
             ExitCode::FAILURE
         }
         None => {
             eprintln!(
-                "usage: cargo xtask <verify|i18n|android|layers|source-size|dist|fidelity|dict-pack>"
+                "usage: cargo xtask <verify|i18n|android|layers|source-size|dist|fidelity|dict-pack|bench>"
             );
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(feature = "bench")]
+fn run_bench_subcommand(args: &[String]) -> ExitCode {
+    match bench::run_bench_cli(args.iter().map(String::as_str)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("bench: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(feature = "bench"))]
+fn run_bench_subcommand(_args: &[String]) -> ExitCode {
+    eprintln!("bench requires `--features bench` (e.g. `cargo run --release --locked -p xtask --features bench -- bench ...`)");
+    ExitCode::FAILURE
 }

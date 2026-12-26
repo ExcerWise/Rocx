@@ -547,4 +547,171 @@ fn helpers_sanitize_notes_filenames_and_sizes() {
     assert_eq!(format_byte_size(512), "512 B");
     assert_eq!(format_byte_size(2048), "2 KB");
     assert_eq!(format_byte_size(3 * 1024 * 1024), "3.0 MB");
+    assert_eq!(sanitize_release_notes(None), "");
+    assert_eq!(
+        sanitize_release_notes(Some("  line1\r\nline2\rline3\x07\tkeep  ")),
+        "line1\nline2\nline3\tkeep"
+    );
+}
+
+#[test]
+fn url_validation_rejects_path_traversal_encoded_escapes_and_prefix_spoofing() {
+    for bad_api in [
+        "https://api.github.com/repos/ExcerWise/Rocx/releases-evil",
+        "https://api.github.com/repos/ExcerWise/Rocx/releases/../../other/repo/releases",
+        "https://api.github.com/repos/ExcerWise/Rocx/releases/%2e%2e/other",
+        "https://api.github.com/repos/ExcerWise/Rocx/releases\\..\\other",
+        "https://api.github.com:notaport/repos/ExcerWise/Rocx/releases",
+        "https://[::1]/repos/ExcerWise/Rocx/releases",
+        "",
+    ] {
+        assert!(
+            matches!(validate_api_url(bad_api), Err(UpdateError::UntrustedUrl(_))),
+            "expected API URL rejection for `{bad_api}`"
+        );
+    }
+
+    for bad_dl in [
+        "https://github.com/ExcerWise/Rocx/releases/../../attacker/repo/releases/download/v1/x.exe",
+        "https://github.com/ExcerWise/Rocx/releases/download/%2E%2E/evil.exe",
+        "https://github.com/ExcerWise/Rocx/releases/download/a%2fb.exe",
+        "https://github.com/ExcerWise/Rocx/releases/download/a%5cb.exe",
+        "https://github.com/ExcerWise/Rocx/releases/./download/v1/x.exe",
+        "https://objects.githubusercontent.com/bucket/../other",
+    ] {
+        assert!(
+            matches!(
+                validate_download_url(bad_dl),
+                Err(UpdateError::UntrustedUrl(_))
+            ),
+            "expected download URL rejection for `{bad_dl}`"
+        );
+    }
+
+    assert_eq!(
+        validate_release_page_url("https://github.com/ExcerWise/Rocx/releases-evil"),
+        GITHUB_RELEASES_WEB_URL
+    );
+    assert_eq!(
+        validate_release_page_url("https://github.com/ExcerWise/Rocx/releases/../../evil"),
+        GITHUB_RELEASES_WEB_URL
+    );
+    assert_eq!(
+        validate_release_page_url("https://github.com/ExcerWise/Rocx/releases?page=2"),
+        "https://github.com/ExcerWise/Rocx/releases?page=2"
+    );
+}
+
+#[test]
+fn stream_body_http_helpers_and_client_validation_cover_edge_paths() {
+    use super::download_verify::{
+        format_http_status_error, is_redirect_status, stream_body_with_hash, validate_request_url,
+    };
+    use super::{UreqUpdateClient, launch_downloaded_update};
+
+    assert!(TargetOs::current().is_some());
+    assert!(is_redirect_status(302) && is_redirect_status(308) && !is_redirect_status(200));
+    assert!(format_http_status_error(403).to_string().contains("403"));
+    assert!(format_http_status_error(429).to_string().contains("429"));
+    assert!(format_http_status_error(500).to_string().contains("500"));
+    assert!(validate_request_url(GITHUB_RELEASES_API_URL, true).is_ok());
+    assert!(validate_request_url("https://evil.invalid/x", false).is_err());
+
+    let temp = TempDirGuard::new("stream_body");
+    let out_path = temp.path().join("payload.bin");
+    let progress = DownloadProgress::new(10);
+    let mut f = std::fs::File::create(&out_path).expect("create file");
+    let digest = stream_body_with_hash(&b"0123456789"[..], &mut f, 10, &progress).expect("stream");
+    assert_eq!(digest, hex::encode(Sha256::digest(b"0123456789")));
+    assert_eq!(progress.snapshot(), (10, 10));
+
+    let mut f_limit = std::fs::File::create(temp.path().join("over.bin")).expect("create");
+    assert!(matches!(
+        stream_body_with_hash(
+            &b"0123456789X"[..],
+            &mut f_limit,
+            10,
+            &DownloadProgress::default()
+        ),
+        Err(UpdateError::SizeLimit(_))
+    ));
+
+    let cancelled = DownloadProgress::default();
+    cancelled.cancel();
+    let mut f_cancel = std::fs::File::create(temp.path().join("cancel.bin")).expect("create");
+    assert!(matches!(
+        stream_body_with_hash(&b"hello"[..], &mut f_cancel, 10, &cancelled),
+        Err(UpdateError::Cancelled)
+    ));
+
+    let client = UreqUpdateClient::default();
+    assert!(matches!(
+        client.get_bytes(
+            "http://api.github.com/repos/ExcerWise/Rocx/releases",
+            1024,
+            true
+        ),
+        Err(UpdateError::UntrustedUrl(_))
+    ));
+    assert!(matches!(
+        client.download_to_file(
+            "http://evil.invalid/x.exe",
+            &temp.path().join("x.part"),
+            1024,
+            &DownloadProgress::default(),
+        ),
+        Err(UpdateError::UntrustedUrl(_))
+    ));
+    assert!(matches!(
+        launch_downloaded_update(&temp.path().join("does-not-exist-installer.exe")),
+        Err(UpdateError::LaunchFailed(_))
+    ));
+}
+
+#[test]
+fn linux_tar_extraction_covers_subdirs_and_corrupt_archive_errors() {
+    let temp = TempDirGuard::new("linux_tar_edges");
+    let with_dir = build_tar_gz(&[
+        ("sub/", b'5', b""),
+        ("sub/readme.txt", b'0', b"ok"),
+        ("rocx-installer", b'0', b"BIN"),
+        ("payload.zip", b'0', b"ZIP"),
+    ]);
+    let ok_tgz = temp.path().join("ok.tar.gz");
+    std::fs::write(&ok_tgz, &with_dir).expect("write ok");
+    let dest = temp.path().join("out_ok");
+    let bin = extract_linux_tarball_safe(&ok_tgz, &dest).expect("extract with subdir");
+    assert_eq!(bin, dest.join("rocx-installer"));
+    assert!(dest.join("sub").join("readme.txt").is_file());
+
+    // Missing required payload.zip fails closed.
+    let missing_payload = build_tar_gz(&[("rocx-installer", b'0', b"BIN")]);
+    let mp_tgz = temp.path().join("missing_payload.tar.gz");
+    std::fs::write(&mp_tgz, &missing_payload).expect("write");
+    assert!(matches!(
+        extract_linux_tarball_safe(&mp_tgz, &temp.path().join("out_mp")),
+        Err(UpdateError::Parse(_))
+    ));
+
+    // Corrupt tar header checksum fails closed.
+    let mut raw_entry = build_ustar_entry("rocx-installer", b'0', b"BIN");
+    raw_entry[0] ^= 0xFF;
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&raw_entry).expect("write corrupt");
+    let corrupt_tgz = temp.path().join("corrupt.tar.gz");
+    std::fs::write(&corrupt_tgz, enc.finish().expect("finish")).expect("write");
+    assert!(matches!(
+        extract_linux_tarball_safe(&corrupt_tgz, &temp.path().join("out_corrupt")),
+        Err(UpdateError::Parse(_))
+    ));
+
+    // Truncated tar header fails closed.
+    let mut enc2 = GzEncoder::new(Vec::new(), Compression::default());
+    enc2.write_all(&[1u8; 100]).expect("write trunc");
+    let trunc_tgz = temp.path().join("trunc.tar.gz");
+    std::fs::write(&trunc_tgz, enc2.finish().expect("finish")).expect("write");
+    assert!(matches!(
+        extract_linux_tarball_safe(&trunc_tgz, &temp.path().join("out_trunc")),
+        Err(UpdateError::Parse(_))
+    ));
 }

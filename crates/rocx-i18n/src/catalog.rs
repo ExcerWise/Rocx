@@ -78,11 +78,11 @@ impl TextDirection {
 
 // Preserve the original variant order for serialized preferences.
 macro_rules! locales {
-    ($($variant:ident $tag:literal $name:literal),+ $(,)?) => {
+    ($($(#[$attr:meta])* $variant:ident $tag:literal $name:literal),+ $(,)?) => {
         /// Supported UI language.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[repr(u8)]
-        pub enum Locale { $(#[doc = $name] $variant),+ }
+        pub enum Locale { $(#[doc = $name] $(#[$attr])* $variant),+ }
 
         impl Locale {
             /// All shipped catalogs in stable order.
@@ -115,6 +115,7 @@ macro_rules! locales {
 locales! {
     Ar "ar" "العربية",
     De "de" "Deutsch",
+    #[default]
     En "en" "English",
     Es "es" "Español",
     Fr "fr" "Français",
@@ -147,12 +148,6 @@ locales! {
     Sk "sk" "Slovenčina",
     Sl "sl" "Slovenščina",
     Sv "sv" "Svenska",
-}
-
-impl Default for Locale {
-    fn default() -> Self {
-        Self::En
-    }
 }
 
 impl Locale {
@@ -196,6 +191,22 @@ impl Locale {
             };
         }
         match_primary_language(lang)
+    }
+
+    /// Validates a CLI `--locale` argument (rejecting empty strings, `..` traversal, and
+    /// disallowed characters) and normalizes it via [`Self::from_bcp47`].
+    #[must_use]
+    pub fn parse_cli_tag(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.contains("..")
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
+        {
+            return None;
+        }
+        Some(Self::from_bcp47(trimmed))
     }
 
     /// Returns the UI text direction for this locale (`Rtl` for `Ar` and `He`, `Ltr` otherwise).

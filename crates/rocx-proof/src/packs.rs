@@ -223,15 +223,15 @@ impl DictionaryRegistry {
     }
 
     fn all_language_keys(&self) -> BTreeSet<String> {
-        let mut keys = BTreeSet::new();
-        for key in self.bundled.keys() {
-            keys.insert(key.clone());
-        }
-        for key in self.user.keys() {
-            keys.insert(key.clone());
-        }
-        keys
+        merged_language_keys(&self.bundled, &self.user)
     }
+}
+
+pub(crate) fn merged_language_keys<A, B>(
+    bundled: &BTreeMap<String, A>,
+    user: &BTreeMap<String, B>,
+) -> BTreeSet<String> {
+    bundled.keys().chain(user.keys()).cloned().collect()
 }
 
 #[derive(Default)]

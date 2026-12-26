@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::IoError;
-use crate::limits::{MAX_WPD_DEPTH, MAX_WPD_PACKETS, MAX_WPD_TABLE_COLS};
+use crate::limits::{MAX_WPD_BYTES, MAX_WPD_DEPTH, MAX_WPD_PACKETS, MAX_WPD_TABLE_COLS};
 use crate::wpd::builder::{
     WpdAlign, WpdBlock, WpdDocumentAst, WpdInline, WpdMetadata, WpdStreamBuilder,
 };
@@ -25,6 +25,9 @@ pub(crate) fn parse_wp6(bytes: &[u8], doc_offset: usize) -> Result<WpdDocumentAs
         headers: Vec::new(),
         footers: Vec::new(),
         note_seq: 0,
+        active_packets: Vec::new(),
+        packet_expansions: 0,
+        decoded_bytes: 0,
     };
     let blocks = decode_wp6_slice(&mut ctx, doc_offset, bytes.len(), 0)?;
     Ok(WpdDocumentAst {
@@ -45,6 +48,9 @@ struct Wp6DecodeCtx<'a> {
     headers: Vec<Vec<WpdBlock>>,
     footers: Vec<Vec<WpdBlock>>,
     note_seq: u32,
+    active_packets: Vec<u16>,
+    packet_expansions: usize,
+    decoded_bytes: usize,
 }
 
 fn parse_prefix_packets(bytes: &[u8], doc_offset: usize) -> Result<Wp6Prefix, IoError> {
@@ -366,19 +372,50 @@ fn handle_char_group(
     }
 }
 
+fn decode_referenced_packet(
+    ctx: &mut Wp6DecodeCtx<'_>,
+    payload: &[u8],
+    depth: usize,
+) -> Result<Option<Vec<WpdBlock>>, IoError> {
+    let Some(pid) = find_packet_pid_ref(payload) else {
+        return Ok(None);
+    };
+    let Some(&(s, e)) = ctx.prefix.text_packets.get(&pid) else {
+        return Ok(None);
+    };
+    if ctx.active_packets.contains(&pid) {
+        return Err(IoError::LimitExceeded(format!(
+            "WordPerfect cyclic text packet reference (pid={pid})"
+        )));
+    }
+    ctx.packet_expansions = ctx.packet_expansions.saturating_add(1);
+    if ctx.packet_expansions > MAX_WPD_PACKETS {
+        return Err(IoError::LimitExceeded(format!(
+            "WordPerfect packet expansions exceeded MAX_WPD_PACKETS ({MAX_WPD_PACKETS})"
+        )));
+    }
+    let slice_len = e.saturating_sub(s);
+    ctx.decoded_bytes = ctx.decoded_bytes.saturating_add(slice_len);
+    if ctx.decoded_bytes > MAX_WPD_BYTES {
+        return Err(IoError::LimitExceeded(format!(
+            "WordPerfect expanded packet bytes exceeded MAX_WPD_BYTES ({MAX_WPD_BYTES})"
+        )));
+    }
+    ctx.active_packets.push(pid);
+    let res = decode_wp6_slice(ctx, s, e, depth + 1);
+    ctx.active_packets.pop();
+    res.map(Some)
+}
+
 fn handle_header_footer_group(
     ctx: &mut Wp6DecodeCtx<'_>,
     subgroup: u8,
     payload: &[u8],
     depth: usize,
 ) -> Result<(), IoError> {
-    let Some(pid) = find_packet_pid_ref(payload) else {
+    let Some(blocks) = decode_referenced_packet(ctx, payload, depth)? else {
         return Ok(());
     };
-    let Some(&(s, e)) = ctx.prefix.text_packets.get(&pid) else {
-        return Ok(());
-    };
-    let blocks = decode_wp6_slice(ctx, s, e, depth + 1)?;
     if subgroup <= 1 {
         ctx.headers.push(blocks);
     } else if subgroup <= 3 {
@@ -394,13 +431,9 @@ fn handle_note_group(
     payload: &[u8],
     depth: usize,
 ) -> Result<(), IoError> {
-    let Some(pid) = find_packet_pid_ref(payload) else {
+    let Some(blocks) = decode_referenced_packet(ctx, payload, depth)? else {
         return Ok(());
     };
-    let Some(&(s, e)) = ctx.prefix.text_packets.get(&pid) else {
-        return Ok(());
-    };
-    let blocks = decode_wp6_slice(ctx, s, e, depth + 1)?;
     ctx.note_seq = ctx.note_seq.saturating_add(1);
     let id = ctx.note_seq;
     if subgroup == 0 {

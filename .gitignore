@@ -10,6 +10,8 @@ Thumbs.db
 /tools/ooxml-validator/obj/
 /tools/word-exporter/bin/
 /tools/word-exporter/obj/
+/tools/word-exporter.Tests/bin/
+/tools/word-exporter.Tests/obj/
 /fixtures/*
 /docs/plan/*
 /apps/rocx-android/.gradle/

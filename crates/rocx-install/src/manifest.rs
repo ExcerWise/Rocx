@@ -155,7 +155,9 @@ impl InstallManifest {
                 "manifest path has no parent directory".to_owned(),
             ));
         };
-        std::fs::create_dir_all(parent)?;
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
         if let Ok(meta) = std::fs::symlink_metadata(path)
             && meta.file_type().is_symlink()
         {
@@ -171,13 +173,19 @@ impl InstallManifest {
             ".{INSTALL_MANIFEST_FILENAME}.tmp.{}.{seq}",
             std::process::id()
         ));
-        {
-            let mut tmp = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)?;
+        let mut tmp = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        let write_result = (|| -> std::io::Result<()> {
             tmp.write_all(&json)?;
             tmp.sync_all()?;
+            Ok(())
+        })();
+        drop(tmp);
+        if let Err(err) = write_result {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(InstallError::Io(err));
         }
         if let Err(err) = std::fs::rename(&tmp_path, path) {
             let _ = std::fs::remove_file(&tmp_path);

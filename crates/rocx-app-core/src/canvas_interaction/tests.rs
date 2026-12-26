@@ -482,3 +482,19 @@ mod free_rotation;
 mod header_footer_canvas;
 mod resize_constrain_aspect;
 mod rotated_frame_handles;
+
+#[test]
+fn comment_author_match_handles_greek_final_sigma_and_whitespace() {
+    assert!(super::is_comment_authored_by_current_user("ΝΙΚΟΣ", "νικος"));
+    assert!(super::is_comment_authored_by_current_user(
+        "  ΑΝΔΡΕΑΣ ",
+        "ανδρεας"
+    ));
+    assert!(super::is_comment_authored_by_current_user("Alice", "alice"));
+    assert!(!super::is_comment_authored_by_current_user(
+        "ΝΙΚΟΣ",
+        "νικοσ"
+    ));
+    assert!(!super::is_comment_authored_by_current_user("   ", "alice"));
+    assert!(!super::is_comment_authored_by_current_user("alice", ""));
+}

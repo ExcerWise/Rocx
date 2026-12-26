@@ -425,7 +425,7 @@ pub(super) fn upsert_custom_properties_part(
     }
 }
 
-pub(super) fn apply_set_custom_properties(
+pub(crate) fn apply_set_custom_properties(
     pkg: &mut OoxmlPackage,
     props: &[DocumentCustomProperty],
 ) -> Result<LifecycleSummary, StoreRejection> {

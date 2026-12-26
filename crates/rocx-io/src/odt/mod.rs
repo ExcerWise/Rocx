@@ -7,6 +7,7 @@ pub mod loss;
 pub mod package;
 pub mod styles;
 pub mod units;
+mod zotero;
 
 pub use fodt::{FodtCodec, export_document_to_fodt, import_fodt_to_package};
 pub use loss::{OdtLossCategory, OdtSaveInspection, inspect_odt_save_loss};

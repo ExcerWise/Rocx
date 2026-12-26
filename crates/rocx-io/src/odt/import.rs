@@ -726,6 +726,7 @@ struct StoryStreamState {
     active_rev_ins: Vec<ChangedRegion>,
     active_rev_fmt: Vec<ChangedRegion>,
     para_started_rev_fmt: Option<ChangedRegion>,
+    open_zotero_ref_marks: BTreeSet<String>,
 }
 
 mod paragraph_collection;
@@ -899,6 +900,7 @@ struct OpcStaticParts<'a> {
     numbering_xml: &'a str,
     settings_xml: &'a str,
     core_xml: Option<&'a str>,
+    custom_xml: Option<&'a str>,
     comments_parts: Option<&'a (String, String)>,
 }
 

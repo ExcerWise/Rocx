@@ -39,6 +39,7 @@ pub(in super::super) fn build_settings_dialog(
         SettingsTab::Appearance => build_settings_appearance_tab(ws, &weak, cat, cx),
         SettingsTab::Editing => build_settings_editing_tab(ws, &weak, cat, cx),
         SettingsTab::Proofing => build_settings_proofing_tab(ws, &weak, cat, cx),
+        SettingsTab::References => build_settings_references_tab(ws, &weak, cat, cx),
         SettingsTab::Keyboard => build_settings_keyboard_tab(ws, &weak, cat, cx),
         SettingsTab::FileAssociations => build_settings_file_associations_tab(st, &weak, cat, cx),
         SettingsTab::Features => build_settings_features_tab(st, &weak, cat, cx),
@@ -137,11 +138,19 @@ pub(in super::super) fn build_settings_dialog(
         cx,
         move |window, app| {
             let _ = w_ok.update(app, |view, cx| {
+                let next = super::settings_references::read_zotero_settings_from_inputs(view, cx);
+                view.state.session.set_zotero_config(next);
+                view.dialog_host
+                    .set_input_text("settings.zotero.webApiKey", "", window, cx);
                 super::super::confirm_and_close_dialog(view, ActiveDialog::Settings, window, cx);
             });
         },
         move |window, app| {
-            let _ = w_cancel.update(app, |view, cx| close_active_modal(view, window, cx));
+            let _ = w_cancel.update(app, |view, cx| {
+                view.dialog_host
+                    .set_input_text("settings.zotero.webApiKey", "", window, cx);
+                close_active_modal(view, window, cx);
+            });
         },
     );
     (body, footer)

@@ -111,7 +111,12 @@ pub(crate) fn apply_tree_op_with_signature_provider(
         | TreeDocOp::SetLegacyDropdown { .. }
         | TreeDocOp::SetTextFormFieldDefault { .. }
         | TreeDocOp::InsertLegacyFormField { .. }
-        | TreeDocOp::SetDocVariable { .. } => {
+        | TreeDocOp::SetDocVariable { .. }
+        | TreeDocOp::InsertZoteroCitation { .. }
+        | TreeDocOp::UpdateZoteroCitation { .. }
+        | TreeDocOp::InsertZoteroBibliography { .. }
+        | TreeDocOp::ReplaceZoteroBibliography { .. }
+        | TreeDocOp::UnlinkZoteroFields => {
             fields::apply_field_op(pkg, index, target_part, op, alloc)
         }
         TreeDocOp::InsertContentControl { .. }

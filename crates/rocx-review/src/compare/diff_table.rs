@@ -45,7 +45,7 @@ pub(super) fn row_logical_col_count(tr: &OoxmlElement) -> usize {
                 .unwrap_or(1)
                 .max(1)
         })
-        .sum();
+        .fold(0usize, usize::saturating_add);
     trpr_span.saturating_add(cell_span)
 }
 

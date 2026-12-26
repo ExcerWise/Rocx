@@ -357,6 +357,7 @@ pub(super) struct StoryCtx<'a> {
     pub(super) table_depth: usize,
     pub(super) table_seq: u32,
     pub(super) note_depth: usize,
+    pub(super) zotero_seq: u64,
     pub(super) cancel: &'a CancellationToken,
     pub(super) warnings: &'a mut WarningCollector,
 }

@@ -94,7 +94,8 @@ pub(super) fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Optio
         | TreeDocOp::InsertBarcode { paragraph_id, .. }
         | TreeDocOp::InsertOleObject { paragraph_id, .. }
         | TreeDocOp::InsertEmbeddedMedia { paragraph_id, .. }
-        | TreeDocOp::InsertLegacyFormField { paragraph_id, .. } => Some(*paragraph_id),
+        | TreeDocOp::InsertLegacyFormField { paragraph_id, .. }
+        | TreeDocOp::InsertZoteroCitation { paragraph_id, .. } => Some(*paragraph_id),
         TreeDocOp::JoinParagraphs { first_id, .. } => Some(*first_id),
         TreeDocOp::DeleteBlock { block_id } => Some(*block_id),
         TreeDocOp::SetSectionProperties {
@@ -132,6 +133,10 @@ pub(super) fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Optio
         | TreeDocOp::InsertBibliography {
             insert_after_paragraph_id,
             ..
+        }
+        | TreeDocOp::InsertZoteroBibliography {
+            insert_after_paragraph_id,
+            ..
         } => *insert_after_paragraph_id,
         TreeDocOp::InsertTableRow { table_id, .. }
         | TreeDocOp::InsertTableColumn { table_id, .. }
@@ -158,7 +163,15 @@ pub(super) fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Optio
         | TreeDocOp::RemoveHyperlink { hyperlink_id } => Some(*hyperlink_id),
         TreeDocOp::DeleteBookmark { name } => index.bookmark(name),
         TreeDocOp::SetFieldResult { field_start_id, .. } => Some(*field_start_id),
-        TreeDocOp::RefreshFieldResults { .. } | TreeDocOp::SetDocVariable { .. } => None,
+        TreeDocOp::RefreshFieldResults { .. }
+        | TreeDocOp::SetDocVariable { .. }
+        | TreeDocOp::UnlinkZoteroFields => None,
+        TreeDocOp::UpdateZoteroCitation {
+            begin_fld_char_id, ..
+        }
+        | TreeDocOp::ReplaceZoteroBibliography {
+            begin_fld_char_id, ..
+        } => Some(*begin_fld_char_id),
         TreeDocOp::SetTableCellFormula { cell_id, .. } => Some(*cell_id),
         TreeDocOp::RefreshTableFormulas { table_id } => Some(*table_id),
         TreeDocOp::ReplaceTocResult { toc_id, .. }

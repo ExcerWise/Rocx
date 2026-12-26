@@ -759,6 +759,51 @@ impl AppWorkspaceView {
                 self.trigger_save(window, cx);
                 true
             }
+            "zotero.togglePane" => {
+                self.toggle_workspace_panel_in_default_dock(ActivePanel::Zotero);
+                if self.state.chrome.is_panel_open(ActivePanel::Zotero) {
+                    crate::zotero_bridge::sync_zotero_document_state(self);
+                    let q = self.dialog_host.zotero.search_query.clone();
+                    let grp = self.dialog_host.zotero.selected_group_id.clone();
+                    let col = self.dialog_host.zotero.selected_collection_key.clone();
+                    crate::zotero_bridge::trigger_zotero_connection_probe(self, None, cx);
+                    crate::zotero_bridge::trigger_zotero_collections_and_groups_load(
+                        self,
+                        grp.clone(),
+                        cx,
+                    );
+                    crate::zotero_bridge::trigger_zotero_search(self, q, col, grp, cx);
+                }
+                cx.notify();
+                true
+            }
+            "zotero.refresh" => {
+                crate::zotero_bridge::trigger_zotero_document_refresh(self, false, cx);
+                true
+            }
+            "zotero.addEditCitation" => {
+                self.dialog_host.zotero.reset_citation_draft();
+                let ordered = self.state.session.ordered_selection();
+                let pkg = self.state.session.package();
+                let found = match self.state.session.selection().story() {
+                    rocx_store::StoryScope::Body => rocx_store::find_zotero_citation_at_cursor(
+                        pkg.main_part(),
+                        self.state.session.store().body().index(),
+                        ordered.start.paragraph_id,
+                        usize::try_from(ordered.start.utf16_offset).unwrap_or(0),
+                    ),
+                    _ => None,
+                };
+                if let Some((bid, cluster)) = found {
+                    self.dialog_host.zotero.editing_begin_fld_char_id = Some(bid);
+                    self.dialog_host.zotero.cluster_items = cluster.citation_items;
+                    self.dialog_host.zotero.selected_chip_index =
+                        (!self.dialog_host.zotero.cluster_items.is_empty()).then_some(0);
+                }
+                self.open_dialog_for_kind(ActiveDialog::ZoteroCitation, window, cx);
+                cx.notify();
+                true
+            }
             "image.cropApply" | "image.cropCancel" => {
                 self.state.chrome.image_crop_mode = false;
                 cx.notify();

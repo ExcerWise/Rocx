@@ -22,6 +22,7 @@ members = [
     "crates/rocx-sandbox",
     "crates/rocx-store",
     "crates/rocx-versioning",
+    "crates/rocx-zotero",
     "apps/rocx",
     "apps/rocx-cli",
     "apps/rocx-installer",
@@ -55,6 +56,7 @@ rocx-review = { path = "crates/rocx-review" }
 rocx-sandbox = { path = "crates/rocx-sandbox" }
 rocx-store = { path = "crates/rocx-store" }
 rocx-versioning = { path = "crates/rocx-versioning" }
+rocx-zotero = { path = "crates/rocx-zotero" }
 libc = "0.2.191"
 windows-sys = "0.61.2"
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
@@ -104,6 +106,7 @@ uniffi = "0.33.0"
 sys-locale = "0.3.2"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "3.0", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip"] }
+hayagriva = { version = "0.10", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

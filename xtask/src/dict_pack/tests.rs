@@ -119,16 +119,27 @@ fn normalization_preserves_indigenous_diacritics_and_filters_ipa_noise() {
 #[test]
 fn hunspell_generator_and_upstream_validator_roundtrip_via_spellbook() {
     let mut words = BTreeSet::new();
-    for w in ["nheengatu", "paraná", "ka'a", "g\u{0303}uaig\u{0303}ui", "ỹrỹ"] {
+    for w in [
+        "nheengatu",
+        "paraná",
+        "ka'a",
+        "g\u{0303}uaig\u{0303}ui",
+        "ỹrỹ",
+    ] {
         words.insert(w.to_owned());
     }
-    let generated = build_and_validate_hunspell(&words, false, &["nheengatu", "ka'a", "ka’a", "g\u{0303}uaig\u{0303}ui"])
-        .expect("hunspell generation");
+    let generated = build_and_validate_hunspell(
+        &words,
+        false,
+        &["nheengatu", "ka'a", "ka’a", "g\u{0303}uaig\u{0303}ui"],
+    )
+    .expect("hunspell generation");
     assert_eq!(generated.word_count, 5);
     assert!(generated.aff.contains("SET UTF-8"));
     assert!(generated.aff.contains("ICONV ’ '"));
 
-    let dict = HunspellDictionary::from_aff_dic_bytes(&generated.aff, &generated.dic).expect("parse generated");
+    let dict = HunspellDictionary::from_aff_dic_bytes(&generated.aff, &generated.dic)
+        .expect("parse generated");
     assert!(dict.check("kaʼa"));
     assert!(dict.check("y\u{0303}ry\u{0303}"));
 
@@ -172,14 +183,19 @@ fn deterministic_bundle_zip_and_repo_output_are_reproducible() {
 
     let dir_a = TempGuard::new("repo-a");
     let dir_b = TempGuard::new("repo-b");
-    let (sha_a, bytes_a) = write_dictionary_repo(&dir_a.path, &compiled, &excluded, &sources)
-        .expect("write repo a");
-    let (sha_b, bytes_b) = write_dictionary_repo(&dir_b.path, &compiled, &excluded, &sources)
-        .expect("write repo b");
+    let (sha_a, bytes_a) =
+        write_dictionary_repo(&dir_a.path, &compiled, &excluded, &sources).expect("write repo a");
+    let (sha_b, bytes_b) =
+        write_dictionary_repo(&dir_b.path, &compiled, &excluded, &sources).expect("write repo b");
     assert_eq!(sha_a, sha_b);
     assert_eq!(bytes_a, bytes_b);
     assert!(dir_a.path.join("dictionaries/yrl-BR/yrl-BR.aff").is_file());
-    assert!(dir_a.path.join("packs/br-indigenous-v1.manifest.json").is_file());
+    assert!(
+        dir_a
+            .path
+            .join("packs/br-indigenous-v1.manifest.json")
+            .is_file()
+    );
     assert!(dir_a.path.join("sources.json").is_file());
     assert!(dir_a.path.join("ATTRIBUTION.md").is_file());
 
@@ -188,7 +204,12 @@ fn deterministic_bundle_zip_and_repo_output_are_reproducible() {
     let mut names = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).expect("entry");
-        names.push(entry.name().expect("valid utf8 zip entry name").into_owned());
+        names.push(
+            entry
+                .name()
+                .expect("valid utf8 zip entry name")
+                .into_owned(),
+        );
         let mut content = String::new();
         entry.read_to_string(&mut content).expect("utf8 entry");
         assert!(!content.is_empty());
@@ -214,8 +235,18 @@ fn cli_arg_parser_and_tier_thresholds_enforce_rules() {
     assert_eq!(classify_lexicon_tier(499), Some(LexiconTier::Core));
     assert_eq!(classify_lexicon_tier(500), Some(LexiconTier::Standard));
 
-    let opts = parse_build_args(["--out", "out_dir", "--cache", "cache_dir", "--pack", "na-indigenous"].into_iter())
-        .expect("parse args");
+    let opts = parse_build_args(
+        [
+            "--out",
+            "out_dir",
+            "--cache",
+            "cache_dir",
+            "--pack",
+            "na-indigenous",
+        ]
+        .into_iter(),
+    )
+    .expect("parse args");
     assert_eq!(opts.out_dir, PathBuf::from("out_dir"));
     assert_eq!(opts.cache_dir, PathBuf::from("cache_dir"));
     assert_eq!(opts.pack, PackSelection::NaIndigenous);
@@ -262,7 +293,11 @@ fn na_scripts_orthographies_and_multipack_repo_merging_work_end_to_end() {
         allow_ucas: false,
     };
     let mut latin_words = BTreeSet::new();
-    collect_clean_words("a\u{0328}\u{0301}ł shé:kon č̓ač̓aš lakȟóta bibədaʔ :bad", na_latin, &mut latin_words);
+    collect_clean_words(
+        "a\u{0328}\u{0301}ł shé:kon č̓ač̓aš lakȟóta bibədaʔ :bad",
+        na_latin,
+        &mut latin_words,
+    );
     assert!(latin_words.contains("ą\u{0301}ł"));
     assert!(latin_words.contains("shé:kon"));
     assert!(latin_words.contains("č̓ač̓aš"));
@@ -286,13 +321,11 @@ fn na_scripts_orthographies_and_multipack_repo_merging_work_end_to_end() {
     assert!(chr_words.contains("ᏣᎳᎩ"));
     assert!(!chr_words.contains("english_ignored"));
 
-    let chr_gen = build_and_validate_hunspell_profile(
-        &chr_words,
-        AffixProfile::NonLatinScript,
-        &["ᏣᎳᎩ"],
-    )
-    .expect("cherokee hunspell");
-    let chr_dict = HunspellDictionary::from_aff_dic_bytes(&chr_gen.aff, &chr_gen.dic).expect("parse chr");
+    let chr_gen =
+        build_and_validate_hunspell_profile(&chr_words, AffixProfile::NonLatinScript, &["ᏣᎳᎩ"])
+            .expect("cherokee hunspell");
+    let chr_dict =
+        HunspellDictionary::from_aff_dic_bytes(&chr_gen.aff, &chr_gen.dic).expect("parse chr");
     assert!(chr_dict.check("ᏣᎳᎩ"));
 
     let nav_gen = build_and_validate_hunspell_profile(
@@ -304,7 +337,8 @@ fn na_scripts_orthographies_and_multipack_repo_merging_work_end_to_end() {
         &["ą\u{0301}ł", "shé:kon", "lakȟóta"],
     )
     .expect("na latin hunspell");
-    let nav_dict = HunspellDictionary::from_aff_dic_bytes(&nav_gen.aff, &nav_gen.dic).expect("parse na");
+    let nav_dict =
+        HunspellDictionary::from_aff_dic_bytes(&nav_gen.aff, &nav_gen.dic).expect("parse na");
     assert!(nav_dict.check("shé:kon"));
     assert!(nav_dict.check("lakȟóta"));
 
@@ -365,4 +399,392 @@ fn na_scripts_orthographies_and_multipack_repo_merging_work_end_to_end() {
     assert!(merged_sources.contains("br-src") && merged_sources.contains("na-src"));
     let readme = fs::read_to_string(dir.path.join("README.md")).expect("readme");
     assert!(readme.contains("pack-br-indigenous") && readme.contains("pack-na-indigenous"));
+}
+
+#[test]
+fn dict_pack_cli_and_hunspell_reject_invalid_inputs() {
+    use super::run_dict_pack_cli;
+
+    assert!(run_dict_pack_cli(std::iter::empty()).is_ok());
+    assert!(run_dict_pack_cli(["--help"].into_iter()).is_ok());
+    assert!(run_dict_pack_cli(["unknown-sub"].into_iter()).is_err());
+    assert!(parse_build_args(["--help"].into_iter()).is_err());
+    assert!(parse_build_args(["--out"].into_iter()).is_err());
+    assert!(parse_build_args(["--cache"].into_iter()).is_err());
+    assert!(parse_build_args(["--pack"].into_iter()).is_err());
+    assert_eq!(
+        parse_build_args(["--pack", "br-indigenous"].into_iter())
+            .unwrap()
+            .pack,
+        PackSelection::BrIndigenous
+    );
+    assert_eq!(
+        parse_build_args(["--pack", "all"].into_iter())
+            .unwrap()
+            .pack,
+        PackSelection::All
+    );
+
+    assert!(build_and_validate_hunspell(&BTreeSet::new(), false, &[]).is_err());
+    let tiny: BTreeSet<String> = ["paraná".to_owned()].into_iter().collect();
+    assert!(build_and_validate_hunspell(&tiny, true, &["missingword"]).is_err());
+}
+
+#[test]
+fn offline_cache_seeded_sources_compile_br_and_na_targets_without_network() {
+    use std::collections::BTreeMap;
+
+    use sha2::{Digest, Sha256};
+
+    use super::na_sources::{NaLanguageSpec, compile_na_language};
+    use super::sources::{
+        CHACO_COMMIT, CachedFetcher, IDS_COMMIT, LO_COMMIT, LanguageSpec,
+        fetch_incubator_article_extracts, fetch_incubator_headwords, fetch_libreoffice_gug,
+        fetch_ud_tokens, fetch_wiktionary_category_words, load_chaco_forms, load_ids_forms,
+        push_record,
+    };
+    use super::{compile_libreoffice_gug, compile_target_language, print_build_summary};
+
+    fn seed_cache(cache_dir: &std::path::Path, url: &str, content: &str) {
+        let key = hex::encode(Sha256::digest(url.as_bytes()));
+        fs::write(cache_dir.join(format!("{key}.bin")), content.as_bytes()).expect("seed cache");
+    }
+
+    let cache = TempGuard::new("offline-cache");
+    let fetcher = CachedFetcher::new(&cache.path).expect("init cached fetcher");
+
+    // Seed LibreOffice gug (.aff + .dic).
+    let aff_url = format!(
+        "https://raw.githubusercontent.com/LibreOffice/dictionaries/{LO_COMMIT}/gug/gug.aff"
+    );
+    let dic_url = format!(
+        "https://raw.githubusercontent.com/LibreOffice/dictionaries/{LO_COMMIT}/gug/gug.dic"
+    );
+    seed_cache(&cache.path, &aff_url, "SET UTF-8\nWORDCHARS '̃\n");
+    seed_cache(&cache.path, &dic_url, "2\nág\u{0303}a\nñanduti\n");
+    let mut records = Vec::new();
+    let (aff, dic) = fetch_libreoffice_gug(&fetcher, &mut records).expect("cached gug");
+    assert!(aff.contains("SET UTF-8") && dic.contains("ñanduti"));
+    let gug = compile_libreoffice_gug(&fetcher, &mut records).expect("compile gug");
+    assert_eq!(gug.bcp47, "gug");
+    // Duplicate push_record deduplicates by URL.
+    let before_recs = records.len();
+    push_record(&mut records, "dup", "dup", &aff_url, "MIT", b"x");
+    assert_eq!(records.len(), before_recs);
+
+    // Seed IDS & Chaco CLDF CSVs.
+    let ids_url = format!(
+        "https://raw.githubusercontent.com/intercontinental-dictionary-series/ids/{IDS_COMMIT}/cldf/forms.csv"
+    );
+    let chaco_url = format!(
+        "https://raw.githubusercontent.com/lexibank/chacolanguages/{CHACO_COMMIT}/cldf/forms.csv"
+    );
+    let mut ids_csv = String::from("ID,Language_ID,Form,Value\n");
+    for i in 0..320 {
+        ids_csv.push_str(&format!("{i},173,abword{i},abval{i}\n"));
+    }
+    seed_cache(&cache.path, &ids_url, &ids_csv);
+    seed_cache(
+        &cache.path,
+        &chaco_url,
+        "ID,Language_ID,Form,Value\n1,ch1,chacoword,chacoval\n",
+    );
+    let ids_targets: BTreeSet<&str> = ["173"].into_iter().collect();
+    let ids_map = load_ids_forms(&fetcher, &ids_targets, &mut records).expect("cached ids");
+    assert!(ids_map["173"].len() >= 320);
+    let chaco_targets: BTreeSet<&str> = ["ch1"].into_iter().collect();
+    let chaco_map = load_chaco_forms(&fetcher, &chaco_targets, &mut records).expect("cached chaco");
+    assert!(chaco_map["ch1"].contains(&"chacoword".to_owned()));
+    assert!(index_cldf_forms("A,B\n1,2\n", &ids_targets).is_err());
+
+    // Seed UD CoNLL-U, paginated Wiktionary (en & pt), Incubator Wt & Wp.
+    let ud_url = "https://raw.githubusercontent.com/test/ud/deadbeef/sample.conllu";
+    seed_cache(
+        &cache.path,
+        ud_url,
+        "# sent = 1\n1\ttudword\ttudlemma\tNOUN\t_\n",
+    );
+    let ud_toks = fetch_ud_tokens(
+        &fetcher,
+        "test/ud",
+        "deadbeef",
+        "sample.conllu",
+        &mut records,
+    )
+    .expect("cached ud");
+    assert!(ud_toks.contains(&"tudword".to_owned()));
+
+    let en_p1 = "https://en.wiktionary.org/w/api.php?action=query&list=categorymembers&cmtitle=Category%3ATest%20lemmas&cmnamespace=0&cmlimit=500&format=json";
+    let en_p2 = "https://en.wiktionary.org/w/api.php?action=query&list=categorymembers&cmtitle=Category%3ATest%20lemmas&cmnamespace=0&cmlimit=500&format=json&cmcontinue=page2";
+    seed_cache(
+        &cache.path,
+        en_p1,
+        r#"{"query":{"categorymembers":[{"title":"enwiktone"},{"title":"Skip/languages list"}]},"continue":{"cmcontinue":"page2"}}"#,
+    );
+    seed_cache(
+        &cache.path,
+        en_p2,
+        r#"{"query":{"categorymembers":[{"title":"enwikttwo"}]}}"#,
+    );
+    let pt_p1 = "https://pt.wiktionary.org/w/api.php?action=query&list=categorymembers&cmtitle=Categoria%3ATeste&cmnamespace=0&cmlimit=500&format=json";
+    seed_cache(
+        &cache.path,
+        pt_p1,
+        r#"{"query":{"categorymembers":[{"title":"ptwiktone"}]}}"#,
+    );
+    let wt_p1 = "https://incubator.wikimedia.org/w/api.php?action=query&list=allpages&apprefix=Wt%2Ftst%2F&aplimit=500&format=json";
+    let wt_p2 = "https://incubator.wikimedia.org/w/api.php?action=query&list=allpages&apprefix=Wt%2Ftst%2F&aplimit=500&format=json&apcontinue=wt2";
+    seed_cache(
+        &cache.path,
+        wt_p1,
+        r#"{"query":{"allpages":[{"title":"Wt/tst/incwordone"},{"title":"Wt/tst/Bad:Skip"}]},"continue":{"apcontinue":"wt2"}}"#,
+    );
+    seed_cache(
+        &cache.path,
+        wt_p2,
+        r#"{"query":{"allpages":[{"title":"Wt/tst/incwordtwo"}]}}"#,
+    );
+    let wp_p1 = "https://incubator.wikimedia.org/w/api.php?action=query&generator=allpages&gapprefix=Wp%2Ftst%2F&gaplimit=50&prop=revisions&rvprop=content&rvslots=main&format=json";
+    seed_cache(
+        &cache.path,
+        wp_p1,
+        r##"{"query":{"pages":{"1":{"title":"Wp/tst/Main","revisions":[{"slots":{"main":{"*":"'''artwordone''' [[Wp/tst/Sub|artwordtwo]]"}}}]},"2":{"title":"Wp/tst/Redir","revisions":[{"slots":{"main":{"*":"#REDIRECT [[Main]]"}}}]},"3":{"title":"Wp/tst/Cat:Skip","revisions":[{"slots":{"main":{"*":"skipped"}}}]}}}}"##,
+    );
+
+    let mut w = BTreeSet::new();
+    assert_eq!(
+        fetch_wiktionary_category_words(
+            &fetcher,
+            "en.wiktionary.org",
+            "Category:Test lemmas",
+            CleanPolicy::default(),
+            &mut w
+        )
+        .expect("en wikt"),
+        2
+    );
+    assert_eq!(
+        fetch_incubator_headwords(&fetcher, "Wt/tst/", CleanPolicy::default(), &mut w).expect("wt"),
+        2
+    );
+    assert_eq!(
+        fetch_incubator_article_extracts(&fetcher, "Wp/tst/", CleanPolicy::default(), &mut w)
+            .expect("wp"),
+        1
+    );
+
+    // Compile full BR target spec (>= 300 words via IDS + all source types) and an excluded spec (< 300).
+    let mut big_ids = BTreeMap::new();
+    let alpha_words: Vec<String> = (0..310)
+        .map(|i| {
+            let a = (b'a' + (i / 26) as u8) as char;
+            let b = (b'a' + (i % 26) as u8) as char;
+            format!("parana{a}{b}")
+        })
+        .collect();
+    big_ids.insert("173".to_owned(), alpha_words.clone());
+
+    let br_spec = LanguageSpec {
+        bcp47: "tst-BR",
+        display_name: "Test BR",
+        native_name: "Test BR",
+        family: "Test",
+        policy: CleanPolicy::default(),
+        sample_checks: &["paranaaa", "tudword"],
+        ud_conllu: Some(("test/ud", "deadbeef", "sample.conllu")),
+        en_wikt_cats: &["Category:Test lemmas"],
+        pt_wikt_cats: &["Categoria:Teste"],
+        incubator_wt_prefix: Some("Wt/tst/"),
+        incubator_wp_prefix: Some("Wp/tst/"),
+        ids_lang_id: Some("173"),
+        chaco_lang_id: Some("ch1"),
+    };
+    let br_dict = compile_target_language(&br_spec, &fetcher, &big_ids, &chaco_map, &mut records)
+        .expect("compile br")
+        .expect("br included");
+    assert!(br_dict.word_count >= 310);
+
+    let small_br_spec = LanguageSpec {
+        ids_lang_id: None,
+        chaco_lang_id: None,
+        en_wikt_cats: &[],
+        pt_wikt_cats: &[],
+        incubator_wt_prefix: None,
+        incubator_wp_prefix: None,
+        ud_conllu: None,
+        sample_checks: &[],
+        ..br_spec
+    };
+    assert!(
+        compile_target_language(&small_br_spec, &fetcher, &big_ids, &chaco_map, &mut records)
+            .expect("compile small br")
+            .is_err()
+    );
+
+    print_build_summary(
+        "br-indigenous-v1",
+        &cache.path,
+        &[br_dict],
+        &[("tiny-BR".to_owned(), 12)],
+        "abc",
+        2048,
+    );
+
+    // Seed NA .lexc + unimorph and compile NA target language (both included and excluded).
+    let lexc_url = "https://raw.githubusercontent.com/test/lexc/deadbeef/nouns.lexc";
+    seed_cache(&cache.path, lexc_url, "LEXICON Nouns\nlexcstem Noun ;\n");
+    let unimorph_url = "https://raw.githubusercontent.com/test/uni/deadbeef/forms";
+    seed_cache(&cache.path, unimorph_url, "unistem\tunival\tN\n");
+    static TEST_LEXC: &[(&str, &str, &str, &str, &str)] =
+        &[("t-lexc", "test/lexc", "deadbeef", "nouns.lexc", "GPL-3.0")];
+    let na_spec = NaLanguageSpec {
+        bcp47: "tst-US",
+        display_name: "Test NA",
+        native_name: "Test NA",
+        family: "Test",
+        policy: CleanPolicy::default(),
+        affix_profile: AffixProfile::NorthAmericanLatin {
+            include_saltillo_wordchar: false,
+            include_medial_colon: false,
+        },
+        sample_checks: &["paranaaa", "lexcstem", "unistem"],
+        lexc_sources: TEST_LEXC,
+        ud_conllu: Some(("test/ud", "deadbeef", "sample.conllu")),
+        unimorph: Some(("test/uni", "deadbeef", "forms", "CC-BY-SA-3.0")),
+        en_wikt_cats: &["Category:Test lemmas"],
+        ids_lang_id: Some("173"),
+    };
+    let na_dict = compile_na_language(
+        &na_spec,
+        &fetcher,
+        &big_ids,
+        &mut records,
+        classify_lexicon_tier,
+    )
+    .expect("compile na")
+    .expect("na included");
+    assert!(na_dict.word_count >= 310);
+
+    let small_na_spec = NaLanguageSpec {
+        lexc_sources: &[],
+        ud_conllu: None,
+        unimorph: None,
+        en_wikt_cats: &[],
+        ids_lang_id: None,
+        sample_checks: &[],
+        ..na_spec
+    };
+    assert!(
+        compile_na_language(
+            &small_na_spec,
+            &fetcher,
+            &big_ids,
+            &mut records,
+            classify_lexicon_tier
+        )
+        .expect("compile small na")
+        .is_err()
+    );
+}
+
+#[test]
+fn normalize_csv_lexc_nfc_wikitext_and_orthographic_edge_cases() {
+    use super::normalize::{
+        CleanPolicy, collect_clean_words, extract_lexc_stems, extract_unimorph_forms,
+        is_valid_orthographic_word, normalize_latin_nfc, parse_csv_records, strip_wikitext_markup,
+    };
+
+    // CSV: UTF-8 BOM, CRLF, escaped quotes, blank line, and unterminated quote error.
+    let rows = parse_csv_records("\u{FEFF}a,b\r\n\r\n\"x\"\"y\",z\r\n").expect("csv ok");
+    assert_eq!(rows, vec![vec!["a", "b"], vec!["x\"y", "z"]]);
+    assert!(parse_csv_records("\"unterminated").is_err());
+
+    // LEXC: skip Root/Punctuation/Multichar_Symbols/Definitions, keep escaped chars & strip glosses.
+    let lexc = concat!(
+        "Multichar_Symbols +N\n",
+        "Definitions V = a ;\n",
+        "LEXICON Root\nIgnored Noun ;\n",
+        "LEXICON Punctuation\n! comment\n. # ;\n",
+        "LEXICON Nouns\n",
+        "stem%!:lower%:stem Noun \"gloss\" ; ! trailing comment\n",
+        "0:zero Noun ;\n",
+        "xxxbad Noun ;\n",
+        "num123 Noun ;\n",
+        "goodstem Noun ;\n",
+    );
+    let stems = extract_lexc_stems(lexc);
+    assert!(stems.contains(&"lower:stem".to_owned()));
+    assert!(stems.contains(&"goodstem".to_owned()));
+    assert!(
+        !stems
+            .iter()
+            .any(|s| s.contains("Ignored") || s.contains("num123"))
+    );
+
+    // UniMorph: skip comments and blanks.
+    assert_eq!(
+        extract_unimorph_forms("# comment\n\nlemma\tform\tN\n"),
+        vec!["lemma", "form"]
+    );
+
+    // NFC composition across all supported combining sequences (both cases).
+    let nfd = concat!(
+        "a\u{0300}a\u{0301}a\u{0302}a\u{0303}a\u{0304}a\u{0308}a\u{0328}",
+        "A\u{0300}A\u{0301}A\u{0302}A\u{0303}A\u{0304}A\u{0308}A\u{0328}",
+        "c\u{030C}C\u{030C}c\u{0327}C\u{0327}",
+        "e\u{0300}e\u{0301}e\u{0302}e\u{0303}e\u{0304}e\u{0308}e\u{0328}",
+        "E\u{0300}E\u{0301}E\u{0302}E\u{0303}E\u{0304}E\u{0308}E\u{0328}",
+        "g\u{030C}G\u{030C}h\u{030C}H\u{030C}",
+        "i\u{0300}i\u{0301}i\u{0302}i\u{0303}i\u{0304}i\u{0308}i\u{0328}",
+        "I\u{0300}I\u{0301}I\u{0302}I\u{0303}I\u{0304}I\u{0308}I\u{0328}",
+        "n\u{0303}N\u{0303}",
+        "o\u{0300}o\u{0301}o\u{0302}o\u{0303}o\u{0304}o\u{0308}o\u{0328}",
+        "O\u{0300}O\u{0301}O\u{0302}O\u{0303}O\u{0304}O\u{0308}O\u{0328}",
+        "s\u{030C}S\u{030C}z\u{030C}Z\u{030C}",
+        "u\u{0300}u\u{0301}u\u{0302}u\u{0303}u\u{0304}u\u{0308}",
+        "U\u{0300}U\u{0301}U\u{0302}U\u{0303}U\u{0304}U\u{0308}",
+        "y\u{0301}y\u{0303}y\u{0308}Y\u{0301}Y\u{0303}",
+    );
+    let nfc = normalize_latin_nfc(nfd);
+    assert!(
+        nfc.contains("àáâãāäą")
+            && nfc.contains("čČçÇ")
+            && nfc.contains("ǧǦȟȞ")
+            && nfc.contains("šŠžŽ")
+    );
+
+    // Wikitext stripping: nested templates, tables, XML tags, categories, Wp/ prefix, unclosed [[.
+    let wiki = "{{outer {{inner}}}}\n{| class=\"w\"\n|-\n! style=\"x\"|Hdr\n| style=\"y\"|Cell\n|}\n<b>Bold</b> [[Category:X]] [[Wp/tst/Page]] [[unclosed";
+    let plain = strip_wikitext_markup(wiki);
+    assert!(
+        plain.contains("Hdr")
+            && plain.contains("Cell")
+            && plain.contains("Bold")
+            && plain.contains("Page")
+    );
+    assert!(!plain.contains("Category"));
+
+    // Word validation & clean-word policies.
+    let ext_policy = CleanPolicy {
+        allow_extended_latin: true,
+        allow_medial_colon: true,
+        allow_saltillo_glottal: true,
+        ..CleanPolicy::default()
+    };
+    assert!(is_valid_orthographic_word("shé:kon", ext_policy));
+    assert!(is_valid_orthographic_word("ʔaƛ", ext_policy));
+    assert!(!is_valid_orthographic_word(
+        "https://example.com",
+        ext_policy
+    ));
+    assert!(!is_valid_orthographic_word("-leading", ext_policy));
+    assert!(!is_valid_orthographic_word(":leading", ext_policy));
+    assert!(!is_valid_orthographic_word(&"a".repeat(65), ext_policy));
+    let mut words = BTreeSet::new();
+    collect_clean_words(
+        "(gloss) [ipa] *proto key=val 'a shé:kon-word",
+        ext_policy,
+        &mut words,
+    );
+    assert!(words.contains("shé:kon-word") && words.contains("shé:kon") && words.contains("word"));
 }

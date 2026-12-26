@@ -252,10 +252,10 @@ fn printable_key_char(raw: Option<&str>) -> Option<&str> {
 }
 
 fn gpui_key_to_keycode(key: &str) -> Option<KeyCode> {
-    let trimmed = key.trim();
-    if trimmed == " " {
+    if key == " " {
         return Some(KeyCode::Space);
     }
+    let trimmed = key.trim();
     let lower = trimmed.to_ascii_lowercase();
     if let Some(special) = match_named_key(&lower) {
         return Some(special);

@@ -2,6 +2,7 @@ use super::{
     Arc, AuthorIdentity, Deserialize, Locale, NodeId, PartId, PathBuf, PathSandbox, ResourceLimits,
     RetryTier, Serialize, SocketAddr, StoryScope, TemplateOpenMode, VersionStore,
 };
+use rocx_contracts::ZoteroConfig;
 
 /// Execution target of a [`crate::DocxClient`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +17,7 @@ pub enum BackendKind {
 }
 
 /// Configuration for initializing a headless [`crate::DocxClient`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ApiConfig {
     /// Read/write path confinement policy enforced by filesystem operations.
     pub sandbox: PathSandbox,
@@ -41,6 +42,36 @@ pub struct ApiConfig {
     pub sandbox_tier: RetryTier,
     /// When `true`, skips decoding/loading embedded images, SVGs, and fonts inside the sandbox worker.
     pub skip_embedded_media: bool,
+    /// Optional non-secret Zotero integration configuration.
+    pub zotero_config: Option<ZoteroConfig>,
+    /// Optional Zotero Web API v3 key (never serialized or printed in `Debug`).
+    pub zotero_api_key: Option<String>,
+    /// Optional profile directory holding cached CSL styles (`<profile>/csl/`).
+    pub zotero_profile_dir: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for ApiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiConfig")
+            .field("sandbox", &self.sandbox)
+            .field("resource_limits", &self.resource_limits)
+            .field("author", &self.author)
+            .field("locale", &self.locale)
+            .field("bundled_fonts_only", &self.bundled_fonts_only)
+            .field("version_store", &self.version_store.is_some())
+            .field("version_profile_dir", &self.version_profile_dir)
+            .field("template_open_mode", &self.template_open_mode)
+            .field("allow_autorecover", &self.allow_autorecover)
+            .field("sandbox_tier", &self.sandbox_tier)
+            .field("skip_embedded_media", &self.skip_embedded_media)
+            .field("zotero_config", &self.zotero_config)
+            .field(
+                "zotero_api_key",
+                &self.zotero_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("zotero_profile_dir", &self.zotero_profile_dir)
+            .finish()
+    }
 }
 
 impl Default for ApiConfig {
@@ -57,6 +88,9 @@ impl Default for ApiConfig {
             allow_autorecover: false,
             sandbox_tier: RetryTier::Standard,
             skip_embedded_media: false,
+            zotero_config: None,
+            zotero_api_key: None,
+            zotero_profile_dir: None,
         }
     }
 }

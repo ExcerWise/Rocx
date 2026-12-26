@@ -149,3 +149,14 @@ fn all_187_presets_non_empty_and_unique_except_straight_connector() {
         .to_svg();
     assert_ne!(s8_a, s8_b);
 }
+
+#[test]
+fn guide_op_pin_handles_non_finite_operands_without_panicking() {
+    assert_eq!(super::eval_guide_op("pin", f64::NAN, 5.0, f64::NAN), 0.0);
+    assert_eq!(
+        super::eval_guide_op("pin", f64::INFINITY, 5.0, f64::NEG_INFINITY),
+        0.0
+    );
+    assert_eq!(super::eval_guide_op("pin", 10.0, 25.0, 20.0), 20.0);
+    assert_eq!(super::eval_guide_op("pin", 20.0, 5.0, 10.0), 10.0);
+}

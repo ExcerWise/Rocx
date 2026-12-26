@@ -91,7 +91,9 @@ pub fn pack_payload_zip(
             entries.len()
         )));
     }
-    if let Some(parent) = out_zip.parent() {
+    if let Some(parent) = out_zip.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent)?;
     }
 
@@ -144,7 +146,9 @@ pub fn append_embedded_payload(
             "payload zip exceeds {MAX_PAYLOAD_ZIP_BYTES} bytes"
         )));
     }
-    if let Some(parent) = out_exe.parent() {
+    if let Some(parent) = out_exe.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent)?;
     }
 
@@ -210,7 +214,9 @@ fn certificate_offset(file: &mut File, len: u64) -> Result<Option<u64>, InstallE
         return Ok(None);
     }
     if start < pe + 24 + optional_size || start % 8 != 0 || size < 8 || start + size != len {
-        return Err(InstallError::InvalidPayload("invalid PE certificate bounds".into()));
+        return Err(InstallError::InvalidPayload(
+            "invalid PE certificate bounds".into(),
+        ));
     }
     Ok(Some(start))
 }
@@ -225,12 +231,20 @@ pub fn read_embedded_payload_zip(exe_path: &Path) -> Result<Option<Vec<u8>>, Ins
 
     let cert = certificate_offset(&mut file, total_len)?;
     let mut total_len = cert.unwrap_or(total_len);
+    if total_len < PAYLOAD_FOOTER_LEN as u64 {
+        return Ok(None);
+    }
     let mut footer = [0u8; PAYLOAD_FOOTER_LEN];
     for padding in 0..=7 {
-        file.seek(SeekFrom::Start(total_len - PAYLOAD_FOOTER_LEN as u64))?;
+        let Some(footer_pos) = total_len.checked_sub(PAYLOAD_FOOTER_LEN as u64) else {
+            return Ok(None);
+        };
+        file.seek(SeekFrom::Start(footer_pos))?;
         file.read_exact(&mut footer)?;
-        if &footer[..12] == PAYLOAD_TRAILER_MAGIC || cert.is_none()
-            || padding == 7 || footer[PAYLOAD_FOOTER_LEN - 1] != 0
+        if &footer[..12] == PAYLOAD_TRAILER_MAGIC
+            || cert.is_none()
+            || padding == 7
+            || footer[PAYLOAD_FOOTER_LEN - 1] != 0
         {
             break;
         }

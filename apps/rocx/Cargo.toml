@@ -29,6 +29,7 @@ rocx-review = { workspace = true }
 rocx-sandbox = { workspace = true }
 rocx-store = { workspace = true }
 rocx-versioning = { workspace = true }
+rocx-zotero = { workspace = true }
 gpui-kit = { workspace = true }
 hex = { workspace = true }
 image = { workspace = true, features = ["png"] }

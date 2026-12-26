@@ -30,9 +30,35 @@ namespace Rocx.WordExporter
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
 
-            if (args.Length == 1 && args[0] == "--serve")
+            if (args.Length >= 1 && args[0] == "--serve")
             {
-                return RunServer();
+                bool suppressPdfWarning = false;
+                bool benchmarkMode = false;
+
+                for (int i = 1; i < args.Length; i++)
+                {
+                    if (args[i] == "--suppress-pdf-warning")
+                    {
+                        suppressPdfWarning = true;
+                    }
+                    else if (args[i] == "--benchmark")
+                    {
+                        benchmarkMode = true;
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine("Usage: WordExporter <input-path> <output-pdf> | WordExporter --serve [--benchmark] [--suppress-pdf-warning]");
+
+                        return 2;
+                    }
+                }
+
+                if (benchmarkMode)
+                {
+                    return RunBenchmarkServer(suppressPdfWarning);
+                }
+
+                return RunServer(suppressPdfWarning);
             }
 
             if (args.Length == 2 && !args[0].StartsWith("--", StringComparison.Ordinal))
@@ -71,9 +97,90 @@ namespace Rocx.WordExporter
             }
         }
 
-        private static int RunServer()
+        private static int RunBenchmarkServer(bool suppressPdfWarning)
         {
+            using WordRegistryGuard? registryGuard = suppressPdfWarning
+                ? WordRegistryGuard.TryActivateWindows()
+                : null;
+            using WordBenchmarkHost benchHost = new WordBenchmarkHost();
+
+            try
+            {
+                benchHost.Start();
+            }
+            catch (Exception ex)
+            {
+                WriteStartup(false, null, ex.Message);
+
+                return 4;
+            }
+
+            WriteStartup(true, benchHost.WordPid, null);
+
+            string? line;
+
+            while ((line = Console.ReadLine()) != null)
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                HandleBenchmarkLine(benchHost, line);
+            }
+
+            return 0;
+        }
+
+        private static void HandleBenchmarkLine(WordBenchmarkHost benchHost, string line)
+        {
+            BenchmarkRequest? parsed = null;
+
+            try
+            {
+                parsed = WordOutcomeClassifier.ParseRequest(line);
+            }
+            catch (Exception ex)
+            {
+                BenchmarkResponse invalid = BenchmarkResponse.Failure(
+                    BenchmarkOutcomes.ComError,
+                    $"invalid request JSON: {ex.Message}",
+                    benchHost.WordPid,
+                    benchHost.WordVersion);
+
+                Console.WriteLine(WordOutcomeClassifier.SerializeResponse(invalid));
+                Console.Out.Flush();
+
+                return;
+            }
+
+            if (parsed == null)
+            {
+                BenchmarkResponse empty = BenchmarkResponse.Failure(
+                    BenchmarkOutcomes.ComError,
+                    "benchmark request JSON was null",
+                    benchHost.WordPid,
+                    benchHost.WordVersion);
+
+                Console.WriteLine(WordOutcomeClassifier.SerializeResponse(empty));
+                Console.Out.Flush();
+
+                return;
+            }
+
+            BenchmarkResponse resp = benchHost.Execute(parsed);
+
+            Console.WriteLine(WordOutcomeClassifier.SerializeResponse(resp));
+            Console.Out.Flush();
+        }
+
+        private static int RunServer(bool suppressPdfWarning)
+        {
+            using WordRegistryGuard? registryGuard = suppressPdfWarning
+                ? WordRegistryGuard.TryActivateWindows()
+                : null;
             using WordComHost host = new WordComHost();
+            using WordBenchmarkHost benchHost = new WordBenchmarkHost();
 
             try
             {
@@ -97,10 +204,43 @@ namespace Rocx.WordExporter
                     continue;
                 }
 
-                HandleServeRequest(host, line);
+                DispatchServeLine(host, benchHost, line);
             }
 
             return 0;
+        }
+
+        private static void DispatchServeLine(
+            WordComHost host,
+            WordBenchmarkHost benchHost,
+            string line)
+        {
+            BenchmarkRequest? parsed = null;
+
+            try
+            {
+                parsed = WordOutcomeClassifier.ParseRequest(line);
+            }
+            catch (Exception ex)
+            {
+                WriteResponse(false, $"invalid request JSON: {ex.Message}", host.WordPid);
+
+                return;
+            }
+
+            if (parsed != null && WordOutcomeClassifier.IsBenchmarkRequest(parsed))
+            {
+                host.Dispose();
+
+                BenchmarkResponse benchResp = benchHost.Execute(parsed);
+
+                Console.WriteLine(WordOutcomeClassifier.SerializeResponse(benchResp));
+                Console.Out.Flush();
+
+                return;
+            }
+
+            HandleServeRequest(host, line);
         }
 
         private static void HandleServeRequest(WordComHost host, string line)

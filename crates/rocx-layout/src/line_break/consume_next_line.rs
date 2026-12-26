@@ -2,13 +2,14 @@ use super::{
     BTreeSet, BreakOpportunity, CompatibilityRule, ConsumeLineOpts, ConsumedLineStep,
     InlineBreakKind, LayoutError, LineAtom, LineBox, LineBuildCtx, LineSplitInputs,
     LogicalLineSpec, MAX_PARAGRAPH_LINES, ParagraphComposerMode, ResolvedRunStyle, Script, TabAtom,
-    TabStopAlignment, UnicodeScript, apply_split_outcome, atom_fits_with_overflow_punct,
-    cjk_boundary_gap, compute_list_marker_metrics, compute_marker_pen_next,
-    compute_pic_bullet_size_pt, line_available_width, line_start_rel,
-    line_visual_horizontal_bounds, linebreaks, materialize_line_boxes,
-    materialize_line_boxes_with_start, measure_text_advance, note_ref_run_style,
-    note_separator_rule_width, peek_cross_atom_kinsoku_split, resolve_line_top_punct_bonus,
-    resolve_note_ref_label, resolve_tab_stop_for_atom, split_text_atom_at_width,
+    TabStopAlignment, TextAtom, UnicodeScript, VerticalLayoutMode, apply_split_outcome,
+    atom_fits_with_overflow_punct, cjk_boundary_gap, compute_list_marker_metrics,
+    compute_marker_pen_next, compute_pic_bullet_size_pt, contains_rtl_char,
+    effective_run_font_size, line_available_width, line_start_rel, line_visual_horizontal_bounds,
+    linebreaks, materialize_line_boxes, materialize_line_boxes_with_start, measure_text_advance,
+    note_ref_run_style, note_separator_rule_width, peek_cross_atom_kinsoku_split,
+    resolve_line_top_punct_bonus, resolve_note_ref_label, resolve_tab_stop_for_atom,
+    split_text_atom_at_width,
 };
 
 pub(super) fn break_atoms_into_lines(
@@ -306,21 +307,31 @@ pub(super) fn consume_next_line_atoms(
                     top_punct_checked = true;
                     cur_w -= resolve_line_top_punct_bonus(ctx, line_idx, &cur, &txt)?;
                 }
-                let full_w = measure_text_advance(ctx, &txt.text, &txt.style)?;
-                let fit_w = if ctx.compat.applies(CompatibilityRule::WrapTrailSpaces) {
-                    full_w
-                } else {
-                    measure_text_advance(ctx, txt.text.trim_end_matches(' '), &txt.style)?
-                };
-                let fits_line = cur_w + boundary_gap + fit_w <= avail + 1e-6
-                    || txt.text.is_empty()
-                    || atom_fits_with_overflow_punct(
-                        ctx,
-                        &txt,
-                        cur_w + boundary_gap,
-                        fit_w,
-                        avail,
-                    )?;
+                let rem = (avail - cur_w - boundary_gap).max(0.0);
+                let (full_w, fit_w, fits_line) =
+                    if !txt.text.is_empty() && fast_prefix_definitely_overflows(ctx, &txt, rem)? {
+                        (0.0, 0.0, false)
+                    } else {
+                        let full_w = measure_text_advance(ctx, &txt.text, &txt.style)?;
+                        let trimmed = txt.text.trim_end_matches(' ');
+                        let fit_w = if ctx.compat.applies(CompatibilityRule::WrapTrailSpaces)
+                            || trimmed.len() == txt.text.len()
+                        {
+                            full_w
+                        } else {
+                            measure_text_advance(ctx, trimmed, &txt.style)?
+                        };
+                        let fits_line = cur_w + boundary_gap + fit_w <= avail + 1e-6
+                            || txt.text.is_empty()
+                            || atom_fits_with_overflow_punct(
+                                ctx,
+                                &txt,
+                                cur_w + boundary_gap,
+                                fit_w,
+                                avail,
+                            )?;
+                        (full_w, fit_w, fits_line)
+                    };
                 if fits_line {
                     if let Some(split) = peek_cross_atom_kinsoku_split(
                         ctx,
@@ -340,7 +351,6 @@ pub(super) fn consume_next_line_atoms(
                     cur.push(LineAtom::Text(txt));
                     *atom_idx += 1;
                 } else {
-                    let rem = (avail - cur_w - boundary_gap).max(0.0);
                     let split = split_text_atom_at_width(
                         ctx,
                         &txt,
@@ -362,6 +372,47 @@ pub(super) fn consume_next_line_atoms(
     }
 
     Ok(ConsumedLineStep::plain(cur, false, false))
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn fast_prefix_definitely_overflows(
+    ctx: &LineBuildCtx<'_>,
+    txt: &TextAtom,
+    rem: f64,
+) -> Result<bool, LayoutError> {
+    if ctx.vertical_mode != VerticalLayoutMode::Horizontal
+        || ctx.para_style.bidi()
+        || txt.style.letter_spacing_pt < 0.0
+        || txt.text.len() <= 256
+        || contains_rtl_char(&txt.text)
+    {
+        return Ok(false);
+    }
+    let font_sz = f64::from(effective_run_font_size(&txt.style)).max(1.0);
+    let char_scale = f64::from(txt.style.horizontal_scale_pct.max(100)) / 100.0;
+    let est_bytes = ((rem / (font_sz * 0.25)).ceil() as usize).clamp(128, 768);
+    if txt.text.len() <= est_bytes + 64 {
+        return Ok(false);
+    }
+    let mut probe_end = txt.text.ceil_char_boundary(est_bytes);
+    let scan_end = txt.text.len().min(probe_end.saturating_add(64));
+    if let Some(rel_sp) = txt.text.as_bytes()[probe_end..scan_end]
+        .iter()
+        .position(|&b| b == b' ')
+    {
+        probe_end += rel_sp + 1;
+    }
+    if probe_end >= txt.text.len() {
+        return Ok(false);
+    }
+    let probe_slice = txt.text[..probe_end].trim_end_matches(' ');
+    if probe_slice.is_empty() {
+        return Ok(false);
+    }
+    let probe_w = measure_text_advance(ctx, probe_slice, &txt.style)?;
+    // Generous safety margin covers hanging punctuation (1.05em) and any cross-boundary kerning.
+    let margin = font_sz * 2.5 * char_scale;
+    Ok(probe_w > rem + margin + 1e-6)
 }
 
 pub(crate) fn initial_line0_cursor_offset(ctx: &LineBuildCtx<'_>) -> Result<f64, LayoutError> {

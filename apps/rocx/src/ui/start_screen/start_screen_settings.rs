@@ -396,7 +396,7 @@ pub(super) fn render_start_screen_settings_panel(
         .filter_map(|&loc| {
             let native = locale_display_name(loc);
             let translated = cat.translate(&format!("languageName.{}", loc.bcp47_tag()));
-            let label = if native.to_lowercase() == translated.to_lowercase() {
+            let label = if rocx_proof::eq_ignore_unicode_case(native, &translated) {
                 native.to_owned()
             } else {
                 format!("{native} ({translated})")

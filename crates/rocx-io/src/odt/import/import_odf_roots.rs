@@ -67,6 +67,12 @@ pub(crate) fn import_odf_roots(
     let numbering_xml = catalog.build_numbering_xml(&ctx.list_mgr.instances)?;
     let settings_xml = build_settings_xml(&ctx, &catalog);
 
+    let custom_xml = archive
+        .entries
+        .get("meta.xml")
+        .and_then(|b| crate::odt::zotero::build_zotero_custom_xml_from_odf_meta_bytes(b, &opts.limits))
+        .or_else(|| crate::odt::zotero::build_zotero_custom_xml_from_root(content_root));
+
     let package_bytes = assemble_opc_zip(
         &mut ctx,
         OpcStaticParts {
@@ -75,6 +81,7 @@ pub(crate) fn import_odf_roots(
             numbering_xml: &numbering_xml,
             settings_xml: &settings_xml,
             core_xml: meta_xml.as_deref(),
+            custom_xml: custom_xml.as_deref(),
             comments_parts: comments_parts.as_ref(),
         },
     )?;
@@ -528,6 +535,13 @@ pub(super) fn emit_block_bookmark(
     let Some(name) = odf_attr(elem, ODF_TEXT_NS, "name").filter(|s| !s.is_empty()) else {
         return Ok(());
     };
+    if local == "bookmark-start" && crate::odt::zotero::is_zotero_marker_name(name) {
+        ctx.warn(
+            ImportWarningKind::Loss,
+            None,
+            "legacy LibreOffice Bookmark-encoded Zotero citation preserved as visible text",
+        );
+    }
     let esc_name = escape_xml_attr(name).map_err(map_store_error)?;
     match local {
         "bookmark" => {

@@ -33,9 +33,6 @@ pub const HWPX_OPF_NS: &str = "http://www.idpf.org/2007/opf";
 pub const HWPX_ODF_MANIFEST_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 
 const HWPX_OPF_NS_SLASH: &str = "http://www.idpf.org/2007/opf/";
-const MAX_SNIFF_EXTRA_LEN: usize = 1_024;
-const ZIP_LOCAL_HEADER_FIXED_LEN: usize = 30;
-const MIMETYPE_NAME: &[u8] = b"mimetype";
 
 /// Decoded raw entries, ordered section paths, and manifest media types from a bounded `.hwpx` archive.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -61,15 +58,7 @@ pub struct HwpxWriteEntry<'a> {
     pub media_type: &'a str,
 }
 
-pub(crate) fn map_store_error(err: StoreError) -> IoError {
-    match err {
-        StoreError::Contract(EngineError::ResourceLimitExceeded(msg)) => {
-            IoError::LimitExceeded(msg)
-        }
-        StoreError::Contract(contract) => IoError::Engine(contract),
-        other => IoError::Store(other),
-    }
-}
+pub(crate) use crate::shared::map_store_error;
 
 /// Returns `true` when `bytes` begins with an uncompressed ZIP entry-0 `mimetype` equal to
 /// [`HWPX_MIME`].
@@ -77,105 +66,14 @@ pub(crate) fn map_store_error(err: StoreError) -> IoError {
 /// Inspects only the bounded ZIP local header at offset `0` and never panics on truncated input.
 #[must_use]
 pub fn sniff_hwpx_zip_magic(bytes: &[u8]) -> bool {
-    if bytes.len() < ZIP_LOCAL_HEADER_FIXED_LEN {
-        return false;
-    }
-    if &bytes[0..4] != b"PK\x03\x04" {
-        return false;
-    }
-    if bytes[8..10] != 0u16.to_le_bytes() {
-        return false;
-    }
-    let Ok(mime_len) = u32::try_from(HWPX_MIME.len()) else {
-        return false;
-    };
-    let expected_size = mime_len.to_le_bytes();
-    if bytes[18..22] != expected_size || bytes[22..26] != expected_size {
-        return false;
-    }
-    if bytes[26..28] != 8u16.to_le_bytes() {
-        return false;
-    }
-    let extra_len = usize::from(u16::from_le_bytes([bytes[28], bytes[29]]));
-    if extra_len > MAX_SNIFF_EXTRA_LEN {
-        return false;
-    }
-    if bytes.get(30..38) != Some(MIMETYPE_NAME) {
-        return false;
-    }
-    let Some(payload_start) = 38usize.checked_add(extra_len) else {
-        return false;
-    };
-    let Some(payload_end) = payload_start.checked_add(HWPX_MIME.len()) else {
-        return false;
-    };
-    bytes.get(payload_start..payload_end) == Some(HWPX_MIME.as_bytes())
-}
-
-fn manifest_attr<'a>(elem: &'a RawXmlElement, local_name: &str) -> Option<&'a str> {
-    elem.attributes
-        .iter()
-        .find(|attr| {
-            attr.local_name.as_ref() == local_name
-                && (attr.namespace.as_str() == HWPX_ODF_MANIFEST_NS
-                    || attr.namespace == XmlNamespace::None)
-        })
-        .map(|attr| attr.value.as_ref())
-}
-
-fn handle_manifest_element(
-    elem: &RawXmlElement,
-    media_types: &mut BTreeMap<String, String>,
-) -> Result<(), IoError> {
-    if elem.local_name.as_ref() == "encryption-data" {
-        return Err(IoError::Engine(EngineError::EncryptedDocumentUnsupported));
-    }
-
-    let is_file_entry = elem.local_name.as_ref() == "file-entry"
-        && (elem.namespace.as_str() == HWPX_ODF_MANIFEST_NS
-            || elem.namespace == XmlNamespace::None);
-    if !is_file_entry {
-        return Ok(());
-    }
-
-    if let Some(full_path) = manifest_attr(elem, "full-path") {
-        if full_path == "/" {
-            let media_type = manifest_attr(elem, "media-type").map_or("", str::trim);
-            if !media_type.is_empty() && media_type != HWPX_MIME {
-                return Err(IoError::UnsupportedFormat(format!(
-                    "expected HWPX root manifest media-type `{HWPX_MIME}`, found `{media_type}`"
-                )));
-            }
-        } else if !full_path.ends_with('/') {
-            let normalized = normalize_part_name(full_path).map_err(map_store_error)?;
-            let media_type = manifest_attr(elem, "media-type").unwrap_or_default();
-            media_types.insert(normalized.as_str().to_owned(), media_type.to_owned());
-        }
-    }
-    Ok(())
+    crate::shared::sniff_zip_mimetype(bytes, HWPX_MIME)
 }
 
 fn parse_manifest_xml(
     manifest_bytes: &[u8],
     limits: &ResourceLimits,
 ) -> Result<BTreeMap<String, String>, IoError> {
-    let root = read_xml_bounded(manifest_bytes, limits).map_err(map_store_error)?;
-    let mut media_types = BTreeMap::new();
-    let mut stack = vec![(&root, 0usize)];
-
-    while let Some((elem, depth)) = stack.pop() {
-        handle_manifest_element(elem, &mut media_types)?;
-        if depth >= limits.max_xml_depth {
-            continue;
-        }
-        for child in &elem.children {
-            if let RawXmlNode::Element(ce) = child {
-                stack.push((ce, depth + 1));
-            }
-        }
-    }
-
-    Ok(media_types)
+    crate::shared::parse_odf_manifest_xml(manifest_bytes, HWPX_MIME, "HWPX", limits)
 }
 
 fn validate_hwpx_mimetype(zip: &RawZipPackage) -> Result<(), IoError> {

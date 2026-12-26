@@ -1,8 +1,8 @@
 use super::{
-    Arc, AtomicBool, BTreeMap, BTreeSet, BUNDLED_ASSETS, DiscoveryMode, DrawSettings,
-    FaceRegistration, FontCapabilities, FontData, FontDataEntry, FontError, FontKey, FontRef,
-    FontRegistry, FontResolveQuery, FontStyle, FontVariationCoord, FontWeight, GlyphId, KurboPen,
-    LocationRef, MAX_CUSTOM_METRIC_TWINS, MAX_EMBEDDED_FONT_BYTES, MAX_FALLBACK_CHAIN,
+    Arc, AtomicBool, BTreeMap, BTreeSet, BUNDLED_ASSETS, CachedFaceMeta, DiscoveryMode,
+    DrawSettings, FaceRegistration, FontCapabilities, FontData, FontDataEntry, FontError, FontKey,
+    FontRef, FontRegistry, FontResolveQuery, FontStyle, FontVariationCoord, FontWeight, GlyphId,
+    KurboPen, LocationRef, MAX_CUSTOM_METRIC_TWINS, MAX_EMBEDDED_FONT_BYTES, MAX_FALLBACK_CHAIN,
     MAX_OUTLINE_SIZE_PT, MAX_REGISTERED_FACES, MetadataProvider, Mutex, Ordering, ResolvedFace,
     RwLock, Size, SystemDiscoveryState, SystemFontCache, WordLineMetricsOverride,
     collect_named_instances, collect_opentype_features, collect_variation_axes, deobfuscate_odttf,
@@ -32,7 +32,6 @@ impl FontRegistry {
             registration_count: 0,
             system_cache,
             system_discovery,
-            shaper_fonts: Arc::new(RwLock::new(BTreeMap::new())),
             math_cache: Arc::new(RwLock::new(BTreeMap::new())),
             bg_registration_started: Arc::new(AtomicBool::new(false)),
             bg_registration_complete: Arc::new(AtomicBool::new(mode == DiscoveryMode::BundledOnly)),
@@ -80,7 +79,6 @@ impl FontRegistry {
             registration_count: self.registration_count,
             system_cache: self.system_cache.clone(),
             system_discovery: self.system_discovery.clone(),
-            shaper_fonts: Arc::clone(&self.shaper_fonts),
             math_cache: Arc::clone(&self.math_cache),
             bg_registration_started: Arc::clone(&self.bg_registration_started),
             bg_registration_complete: Arc::clone(&self.bg_registration_complete),
@@ -392,7 +390,7 @@ impl FontRegistry {
 
         self.font_data
             .entry(registration.key)
-            .or_insert_with(|| FontDataEntry { bytes, face_index });
+            .or_insert_with(|| FontDataEntry::new(bytes, face_index));
 
         let entries = self.by_family.entry(norm).or_default();
         if let Some(existing) = entries
@@ -428,22 +426,52 @@ impl FontRegistry {
             .map(|entry| (entry.bytes.clone(), entry.face_index))
     }
 
+    pub(crate) fn face_meta(&self, key: FontKey) -> Option<CachedFaceMeta> {
+        if let Some(entry) = self.font_data.get(&key) {
+            return *entry
+                .face_meta
+                .get_or_init(|| extract_cached_face_meta(&entry.bytes, entry.face_index));
+        }
+        let cache = self.system_cache.as_ref()?;
+        let (bytes, face_index, cell) = {
+            let guard = cache.read().ok()?;
+            let entry = guard.faces.get(&key)?;
+            (
+                entry.bytes.clone(),
+                entry.face_index,
+                Arc::clone(&entry.face_meta),
+            )
+        };
+        *cell.get_or_init(|| extract_cached_face_meta(&bytes, face_index))
+    }
+
     pub(crate) fn cached_harfrust_font(&self, key: FontKey) -> Option<Arc<harfrust::Font>> {
-        if let Ok(guard) = self.shaper_fonts.read()
-            && let Some(cached) = guard.get(&key)
-        {
-            return Some(Arc::clone(cached));
+        if let Some(entry) = self.font_data.get(&key) {
+            return entry
+                .harfrust
+                .get_or_init(|| {
+                    crate::shaper::make_harfrust_font(&entry.bytes, entry.face_index, &[])
+                        .ok()
+                        .map(Arc::new)
+                })
+                .clone();
         }
-        let (bytes, face_index) = self.font_bytes(key)?;
-        let built = Arc::new(crate::shaper::make_harfrust_font(&bytes, face_index, &[]).ok()?);
-        if let Ok(mut guard) = self.shaper_fonts.write()
-            && guard.len() < MAX_REGISTERED_FACES
-        {
-            return Some(Arc::clone(
-                guard.entry(key).or_insert_with(|| Arc::clone(&built)),
-            ));
-        }
-        Some(built)
+        let cache = self.system_cache.as_ref()?;
+        let (bytes, face_index, cell) = {
+            let guard = cache.read().ok()?;
+            let entry = guard.faces.get(&key)?;
+            (
+                entry.bytes.clone(),
+                entry.face_index,
+                Arc::clone(&entry.harfrust),
+            )
+        };
+        cell.get_or_init(|| {
+            crate::shaper::make_harfrust_font(&bytes, face_index, &[])
+                .ok()
+                .map(Arc::new)
+        })
+        .clone()
     }
 
     pub(crate) fn registered_custom_families(&self) -> Vec<Arc<str>> {
@@ -466,9 +494,10 @@ impl FontRegistry {
         if trimmed.is_empty() {
             return None;
         }
+        let norm = normalize_family(trimmed);
 
         // 1. Embedded / explicitly registered faces always outrank OS and bundled substitutes.
-        if let Some(resolved) = self.resolve_local_family(trimmed, weight, italic, false, None) {
+        if let Some(resolved) = self.resolve_local_norm(&norm, weight, italic, false, None) {
             return Some(resolved);
         }
 
@@ -478,20 +507,19 @@ impl FontRegistry {
         }
 
         // 3. Direct bundled faces (e.g., querying "Carlito" or "Selawik" directly).
-        if let Some(resolved) = self.resolve_local_family(trimmed, weight, italic, true, None) {
+        if let Some(resolved) = self.resolve_local_norm(&norm, weight, italic, true, None) {
             return Some(resolved);
         }
 
         // 4. Custom metric-twin aliases registered via extension hooks.
-        if let Some((target_family, registered_metrics)) =
-            self.custom_metric_twins.get(&normalize_family(trimmed))
-        {
+        if let Some((target_family, registered_metrics)) = self.custom_metric_twins.get(&norm) {
             let override_metrics =
                 (*registered_metrics).or_else(|| word_line_metrics_override(trimmed, weight.0));
+            let target_norm = normalize_family(target_family);
             if let Some(resolved) = self
-                .resolve_local_family(target_family, weight, italic, false, override_metrics)
+                .resolve_local_norm(&target_norm, weight, italic, false, override_metrics)
                 .or_else(|| {
-                    self.resolve_local_family(target_family, weight, italic, true, override_metrics)
+                    self.resolve_local_norm(&target_norm, weight, italic, true, override_metrics)
                 })
             {
                 return Some(resolved);
@@ -508,7 +536,7 @@ impl FontRegistry {
             }
         }
 
-        // 5. Generic fallback aliases (`sans-serif`, `serif`, `monospace`).
+        // 6. Generic fallback aliases (`sans-serif`, `serif`, `monospace`).
         if let Some(generic) = generic_bundled_alias(trimmed) {
             return self.resolve_local_family(generic, weight, italic, true, None);
         }
@@ -525,7 +553,18 @@ impl FontRegistry {
         metric_override: Option<WordLineMetricsOverride>,
     ) -> Option<ResolvedFace> {
         let norm = normalize_family(family);
-        let candidates = self.by_family.get(&norm)?;
+        self.resolve_local_norm(&norm, weight, italic, bundled_only, metric_override)
+    }
+
+    fn resolve_local_norm(
+        &self,
+        norm: &str,
+        weight: FontWeight,
+        italic: bool,
+        bundled_only: bool,
+        metric_override: Option<WordLineMetricsOverride>,
+    ) -> Option<ResolvedFace> {
+        let candidates = self.by_family.get(norm)?;
         let filtered: Vec<&FaceRegistration> = candidates
             .iter()
             .filter(|entry| entry.bundled == bundled_only)
@@ -634,10 +673,46 @@ impl FontRegistry {
             faux_italic,
             metric_scale_to_requested: None,
         };
-        let entry = FontDataEntry {
-            bytes: FontData::Owned(Arc::from(raw_bytes)),
-            face_index,
-        };
+        let entry = FontDataEntry::new(FontData::Owned(Arc::from(raw_bytes)), face_index);
         Some((face, entry))
     }
+}
+
+fn extract_cached_face_meta(bytes: &FontData, face_index: u32) -> Option<CachedFaceMeta> {
+    use skrifa::raw::TableProvider as _;
+
+    let font_ref = FontRef::from_index(bytes.as_slice(), face_index).ok()?;
+    let upem = font_ref.head().ok().map_or(0, |h| h.units_per_em());
+    if upem == 0 {
+        return None;
+    }
+    let is_symbol_charmap = font_ref.charmap().is_symbol();
+    let supports_smcp = font_ref
+        .gsub()
+        .ok()
+        .and_then(|gsub| gsub.feature_list().ok())
+        .is_some_and(|list| {
+            list.feature_records()
+                .iter()
+                .any(|rec| rec.feature_tag() == skrifa::Tag::new(b"smcp"))
+        });
+    let hhea_metrics = font_ref.hhea().ok().and_then(|hhea| {
+        let asc = f64::from(hhea.ascender().to_i16());
+        let desc = f64::from(hhea.descender().to_i16());
+        let gap = f64::from(hhea.line_gap().to_i16());
+        (asc != 0.0 || desc != 0.0).then_some((asc.max(0.0), (-desc).max(0.0), gap.max(0.0)))
+    });
+    let win_metrics = font_ref.os2().ok().map(|os2| {
+        let win_asc = f64::from(os2.us_win_ascent());
+        let win_desc = f64::from(os2.us_win_descent());
+        let use_typo_metrics = (os2.fs_selection().bits() & 0x0080) != 0;
+        (win_asc, win_desc, use_typo_metrics)
+    });
+    Some(CachedFaceMeta {
+        upem,
+        is_symbol_charmap,
+        supports_smcp,
+        hhea_metrics,
+        win_metrics,
+    })
 }

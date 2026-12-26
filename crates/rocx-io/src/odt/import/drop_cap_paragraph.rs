@@ -528,6 +528,25 @@ pub(super) fn collect_inline_element(
         (ODF_TEXT_NS, "bookmark" | "bookmark-start" | "bookmark-end") => {
             collect_inline_bookmark(ctx, state, collector, ce, local)
         }
+        (ODF_TEXT_NS, "reference-mark-start" | "reference-mark-end") => {
+            if let Some(name) = odf_attr(ce, ODF_TEXT_NS, "name")
+                && crate::odt::zotero::is_zotero_marker_name(name)
+            {
+                if local == "reference-mark-start" {
+                    let addin = crate::odt::zotero::odt_ref_mark_name_to_addin(name);
+                    let esc = escape_xml(&addin).map_err(map_store_error)?;
+                    state.open_zotero_ref_marks.insert(name.to_owned());
+                    collector.items.push(ParaItem::RawInlineXml(format!(
+                        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{esc}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#
+                    )));
+                } else if state.open_zotero_ref_marks.remove(name) {
+                    collector.items.push(ParaItem::RawInlineXml(
+                        r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#.to_owned(),
+                    ));
+                }
+            }
+            Ok(())
+        }
         (ODF_TEXT_NS, "note") => collect_inline_note(ctx, collector, ce, fmt, story),
         (
             ODF_TEXT_NS,

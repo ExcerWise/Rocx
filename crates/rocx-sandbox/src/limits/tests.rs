@@ -55,3 +55,26 @@ fn tablet_policy_hierarchy_and_desktop_comparison_invariants() {
     assert!(tab_elev.max_ipc_request_bytes < desk_elev.max_ipc_request_bytes);
     assert!(tab_elev.max_ipc_response_bytes < desk_elev.max_ipc_response_bytes);
 }
+
+#[test]
+fn sandbox_policy_builders_and_default_set_all_overrides() {
+    assert_eq!(SandboxPolicy::default(), SandboxPolicy::standard());
+    assert_eq!(
+        SandboxPolicy::for_tier(RetryTier::Standard),
+        SandboxPolicy::standard()
+    );
+    assert_eq!(
+        SandboxPolicy::for_tier(RetryTier::Elevated),
+        SandboxPolicy::elevated()
+    );
+
+    let custom = SandboxPolicy::standard()
+        .with_skip_embedded_media(true)
+        .with_wall_timeout(Duration::from_secs(9))
+        .with_max_memory_bytes(128 * 1024 * 1024)
+        .with_max_cpu_seconds(7);
+    assert!(custom.skip_embedded_media);
+    assert_eq!(custom.wall_timeout, Duration::from_secs(9));
+    assert_eq!(custom.os_limits.max_memory_bytes, 128 * 1024 * 1024);
+    assert_eq!(custom.os_limits.max_cpu_seconds, 7);
+}

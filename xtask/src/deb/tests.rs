@@ -84,3 +84,46 @@ fn builds_valid_ar_and_ustar_deb_package() {
 
     let _ = std::fs::remove_file(&out);
 }
+
+#[test]
+fn handles_long_ustar_paths_odd_ar_padding_and_limit_errors() {
+    // Path > 100 bytes with valid slash split into prefix <= 155 and name <= 100.
+    let long_prefix = format!("./usr/share/{}", "subdir/".repeat(12));
+    let long_path = format!("{long_prefix}document-icon-512.png");
+    assert!(long_path.len() > 100);
+    let gz = super::build_tar_gz(&[TarEntry {
+        path: long_path,
+        kind: TarEntryKind::Regular {
+            mode: 0o644,
+            data: vec![b'x'; 512], // exact 512-byte multiple exercises rem == 0
+        },
+    }])
+    .expect("build tar with ustar prefix split");
+    assert!(!gz.is_empty());
+
+    // Unsplittable > 255 byte path rejected.
+    let too_long = format!("./{}", "a".repeat(260));
+    assert!(
+        super::build_tar_gz(&[TarEntry {
+            path: too_long,
+            kind: TarEntryKind::Directory { mode: 0o755 },
+        }])
+        .is_err()
+    );
+
+    // Symlink target > 100 bytes rejected.
+    assert!(
+        super::build_tar_gz(&[TarEntry {
+            path: "./usr/bin/link".to_owned(),
+            kind: TarEntryKind::Symlink {
+                target: "x".repeat(101),
+            },
+        }])
+        .is_err()
+    );
+
+    // ar member name > 16 bytes rejected; odd-length payload padded with '\n'.
+    assert!(super::build_ar_archive(&[("more-than-sixteen-chars", b"a")]).is_err());
+    let ar = super::build_ar_archive(&[("odd", b"abc")]).expect("odd ar member");
+    assert!(ar.ends_with(b"abc\n"));
+}

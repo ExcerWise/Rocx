@@ -57,3 +57,37 @@ fn scope_parse_and_manifest_round_trip() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn load_and_save_handle_oversized_invalid_json_and_failed_rename_cleanup() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("rocx-install-manifest-edge-{nanos}"));
+    std::fs::create_dir_all(&root).unwrap();
+
+    // Oversized manifest rejected before JSON deserialization.
+    let huge = root.join("huge.json");
+    std::fs::write(&huge, vec![b' '; super::MAX_MANIFEST_BYTES + 1]).unwrap();
+    assert!(InstallManifest::load_optional(&huge).is_err());
+
+    // Malformed JSON rejected.
+    let bad = root.join("bad.json");
+    std::fs::write(&bad, b"{not json").unwrap();
+    assert!(InstallManifest::load_optional(&bad).is_err());
+
+    // Failing rename into an existing directory cleans up the temporary file.
+    let dir_target = root.join("as-dir");
+    std::fs::create_dir_all(&dir_target).unwrap();
+    let manifest = InstallManifest::default();
+    assert!(manifest.save_atomic(&dir_target).is_err());
+    let leftover_temps = std::fs::read_dir(&root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+        .count();
+    assert_eq!(leftover_temps, 0, "failed save_atomic leaked temp file");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

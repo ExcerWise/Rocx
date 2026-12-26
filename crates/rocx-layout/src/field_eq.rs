@@ -781,7 +781,7 @@ fn lower_eq_node(node: &EqNode, alloc: &mut NodeIdAllocator, depth: usize) -> Oo
             )
         }
         EqNode::Array { cols, items } => {
-            let c = (*cols).max(1);
+            let c = (*cols).clamp(1, 16);
             let mut rows = Vec::new();
             for chunk in items.chunks(c) {
                 let mut cells: Vec<OoxmlNode> = chunk
@@ -796,7 +796,10 @@ fn lower_eq_node(node: &EqNode, alloc: &mut NodeIdAllocator, depth: usize) -> Oo
             omml_node("m", rows, alloc)
         }
         EqNode::Overstrike { items } => {
-            if items.len() == 2 && items[1].len() == 1 && let EqNode::Text(ref mark) = items[1][0] {
+            if items.len() == 2
+                && items[1].len() == 1
+                && let EqNode::Text(ref mark) = items[1][0]
+            {
                 let trimmed = mark.trim();
                 if matches!(trimmed, "¯" | "_" | "-") {
                     return omml_node(

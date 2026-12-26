@@ -48,6 +48,7 @@ impl AppWorkspaceView {
             version_store: self.state.session.version_store().cloned(),
             sandbox_loader: Some(Arc::clone(self.state.session.sandbox_loader())),
             security_providers: Some(self.state.session.security_providers().clone()),
+            ..SessionConfig::default()
         };
 
         let mut new_session = match EditorSession::from_package(pkg, None, config) {

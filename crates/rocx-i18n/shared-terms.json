@@ -518,6 +518,33 @@
   "dialogs.settings.featuresMinimal": [
     "sv"
   ],
+  "dialogs.settings.zoteroModeWeb": [
+    "ar",
+    "bg",
+    "cs",
+    "da",
+    "el",
+    "et",
+    "fi",
+    "ga",
+    "he",
+    "hi",
+    "hr",
+    "hu",
+    "id",
+    "ja",
+    "ko",
+    "lt",
+    "lv",
+    "mt",
+    "nl",
+    "pl",
+    "ru",
+    "sk",
+    "sl",
+    "tr",
+    "zh-CN"
+  ],
   "dialogs.smartArt.layoutMatrix": [
     "da",
     "nl"
@@ -561,6 +588,111 @@
   "dialogs.tableSort.typeLabel": [
     "da",
     "nl"
+  ],
+  "dialogs.zotero.locator.figure": [
+    "fr"
+  ],
+  "dialogs.zotero.locator.folio": [
+    "cs",
+    "da",
+    "de",
+    "es",
+    "fi",
+    "fr",
+    "id",
+    "lt",
+    "lv",
+    "nl",
+    "pl",
+    "ro",
+    "sv"
+  ],
+  "dialogs.zotero.locator.note": [
+    "da",
+    "fr"
+  ],
+  "dialogs.zotero.locator.opus": [
+    "cs",
+    "da",
+    "de",
+    "el",
+    "es",
+    "et",
+    "fi",
+    "fr",
+    "ga",
+    "hr",
+    "hu",
+    "id",
+    "it",
+    "lt",
+    "lv",
+    "mt",
+    "nl",
+    "pl",
+    "pt-BR",
+    "pt-PT",
+    "ro",
+    "sk",
+    "sl",
+    "sv",
+    "tr"
+  ],
+  "dialogs.zotero.locator.page": [
+    "fr"
+  ],
+  "dialogs.zotero.locator.section": [
+    "fr"
+  ],
+  "dialogs.zotero.locator.subVerbo": [
+    "ar",
+    "bg",
+    "cs",
+    "da",
+    "de",
+    "el",
+    "es",
+    "et",
+    "fi",
+    "fr",
+    "ga",
+    "he",
+    "hi",
+    "hr",
+    "hu",
+    "id",
+    "it",
+    "ja",
+    "ko",
+    "lt",
+    "lv",
+    "mt",
+    "nl",
+    "pl",
+    "pt-BR",
+    "pt-PT",
+    "ro",
+    "ru",
+    "sk",
+    "sl",
+    "sv",
+    "tr",
+    "zh-CN"
+  ],
+  "dialogs.zotero.locator.volume": [
+    "fr",
+    "id",
+    "it",
+    "pt-BR",
+    "pt-PT"
+  ],
+  "dialogs.zotero.prefix": [
+    "ro",
+    "sv"
+  ],
+  "dialogs.zotero.suffix": [
+    "de",
+    "sv"
   ],
   "documentLibrary.sort.date": [
     "fr"
@@ -953,6 +1085,41 @@
     "cs",
     "nl",
     "sv"
+  ],
+  "ribbon.groups.zotero": [
+    "ar",
+    "bg",
+    "cs",
+    "da",
+    "de",
+    "el",
+    "es",
+    "et",
+    "fi",
+    "fr",
+    "ga",
+    "he",
+    "hi",
+    "hr",
+    "hu",
+    "id",
+    "it",
+    "ja",
+    "ko",
+    "lt",
+    "lv",
+    "mt",
+    "nl",
+    "pl",
+    "pt-BR",
+    "pt-PT",
+    "ro",
+    "ru",
+    "sk",
+    "sl",
+    "sv",
+    "tr",
+    "zh-CN"
   ],
   "ribbon.home": [
     "it"

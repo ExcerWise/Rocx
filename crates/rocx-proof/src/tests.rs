@@ -206,3 +206,122 @@ fn repeated_word_and_double_space_handle_utf16_surrogates() {
         EngineError::InvalidIdentifier(_)
     ));
 }
+
+#[test]
+fn eq_ignore_unicode_case_preserves_greek_final_sigma_in_repeated_words_and_thesaurus() {
+    assert!(crate::eq_ignore_unicode_case("Hello", "hello"));
+    assert!(crate::eq_ignore_unicode_case("Über", "über"));
+    assert!(crate::eq_ignore_unicode_case("ΟΣ", "ος"));
+    assert!(crate::eq_ignore_unicode_case("ΛΟΓΟΣ", "λογος"));
+    assert!(crate::eq_ignore_unicode_case("λογος", "ΛΟΓΟΣ"));
+    assert!(!crate::eq_ignore_unicode_case("ΟΣ", "οσ"));
+    assert!(!crate::eq_ignore_unicode_case("ΛΟΓΟΣ", "λογοσ"));
+
+    let mut engine = ProofEngine::empty();
+    engine.register_builtin_grammar_rules();
+    let spans = engine
+        .check_paragraph(
+            NodeId(90),
+            &[ProofRunInput {
+                text: "ΛΟΓΟΣ λογος",
+                lang: Some("el-GR"),
+                no_proof: false,
+            }],
+        )
+        .expect("greek repeated word check");
+    assert!(
+        spans.iter().any(|s| s.code == "grammar.repeated_word"),
+        "must detect repeated Greek word across final sigma casing: {spans:?}"
+    );
+
+    // MyThes normalization containing uppercase headword ending in Σ must deduplicate it.
+    let dat = "UTF-8\nλογος|1\n(noun)|ΛΟΓΟΣ|λέξη\n";
+    let normalized = crate::normalize_mythes_dat(dat.as_bytes()).expect("normalize mythes");
+    let idx = crate::ThesaurusIndex::from_dat_str(&normalized).expect("parse mythes");
+    let el_gr = crate::LanguageTag::from_ooxml(Some("el-GR"));
+    let entry = idx.lookup("λογος", &el_gr).expect("lookup greek headword");
+    assert_eq!(entry.senses.len(), 1);
+    assert_eq!(entry.senses[0].synonyms, vec!["λέξη".to_owned()]);
+}
+
+#[test]
+fn builtin_rule_context_matches_direct_proof_rule_calls_across_edge_paragraphs() {
+    use crate::ProofRule;
+    use crate::grammar::{
+        ArticleAnRule, ConfusedWordsRule, MixedCaseWordRule, MultilingualPunctuationRule,
+        PassiveVoiceRule, PunctuationSpacingRule, RepeatedPunctuationRule,
+        SentenceCapitalizationRule, SubjectVerbCommonRule, TypographyQuotesDashesRule,
+        UnpairedBracketsRule, WordinessRule,
+    };
+
+    let cases: &[&[ProofRunInput<'_>]] = &[
+        &[
+            ProofRunInput {
+                text: "See https://example.com/a..b and test@example.com. ",
+                lang: Some("en-US"),
+                no_proof: false,
+            },
+            ProofRunInput {
+                text: "the the a apple  ",
+                lang: Some("en-US"),
+                no_proof: true,
+            },
+            ProofRunInput {
+                text: "they was written in order to -- test... (open",
+                lang: Some("en-US"),
+                no_proof: false,
+            },
+        ],
+        &[ProofRunInput {
+            text: "שלום a apple e\u{0301}  e\u{0301} !!",
+            lang: Some("en-US"),
+            no_proof: false,
+        }],
+    ];
+
+    let direct_rules: Vec<Box<dyn ProofRule>> = vec![
+        Box::new(RepeatedWordRule),
+        Box::new(ArticleAnRule),
+        Box::new(SentenceCapitalizationRule),
+        Box::new(UnpairedBracketsRule),
+        Box::new(MixedCaseWordRule),
+        Box::new(SubjectVerbCommonRule),
+        Box::new(ConfusedWordsRule),
+        Box::new(MultilingualPunctuationRule),
+        Box::new(DoubleSpaceRule),
+        Box::new(PunctuationSpacingRule),
+        Box::new(RepeatedPunctuationRule),
+        Box::new(PassiveVoiceRule),
+        Box::new(WordinessRule),
+        Box::new(TypographyQuotesDashesRule),
+    ];
+
+    let mut engine = ProofEngine::empty();
+    engine.set_rule_config(rocx_contracts::ProofRuleConfig {
+        check_spelling: false,
+        check_grammar: true,
+        check_style: true,
+        ..rocx_contracts::ProofRuleConfig::default()
+    });
+    engine.register_builtin_grammar_rules();
+
+    for (idx, runs) in cases.iter().enumerate() {
+        let pid = NodeId(200 + idx as u64);
+        let engine_spans = engine.check_paragraph(pid, runs).expect("engine check");
+        let mut expected = Vec::new();
+        for rule in &direct_rules {
+            rule.check_paragraph(pid, runs, &mut expected);
+        }
+        expected.sort_by(|a, b| {
+            a.utf16_start
+                .cmp(&b.utf16_start)
+                .then_with(|| a.utf16_end.cmp(&b.utf16_end))
+                .then_with(|| a.code.cmp(&b.code))
+        });
+        assert_eq!(
+            engine_spans.as_ref(),
+            expected.as_slice(),
+            "ParagraphRuleContext parity mismatch on case {idx}"
+        );
+    }
+}

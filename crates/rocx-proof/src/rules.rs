@@ -117,22 +117,13 @@ pub trait ProofRule: Send + Sync {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RepeatedWordRule;
 
-impl ProofRule for RepeatedWordRule {
-    fn id(&self) -> &'static str {
-        "grammar.repeated_word"
-    }
-
-    fn category(&self) -> ProofCategory {
-        ProofCategory::Grammar
-    }
-
-    fn check_paragraph(
+impl RepeatedWordRule {
+    pub(crate) fn check_flattened(
         &self,
         paragraph_id: NodeId,
-        runs: &[ProofRunInput<'_>],
+        flattened: &FlattenedParagraph,
         out: &mut Vec<ProofSpan>,
     ) {
-        let flattened = FlattenedParagraph::from_runs(runs);
         let mut prev: Option<(usize, &str)> = None;
 
         for (byte_start, word) in flattened.text.split_word_bound_indices() {
@@ -151,7 +142,7 @@ impl ProofRule for RepeatedWordRule {
 
             if let Some((prev_end, prev_word)) = prev
                 && is_horizontal_whitespace_only(&flattened.text[prev_end..byte_start])
-                && prev_word.to_lowercase() == word.to_lowercase()
+                && eq_ignore_unicode_case(prev_word, word)
             {
                 let utf16_start = flattened.utf16_at_byte(byte_start);
                 let utf16_end = flattened.utf16_at_byte(byte_end);
@@ -173,17 +164,13 @@ impl ProofRule for RepeatedWordRule {
     }
 }
 
-/// Built-in style rule flagging runs of two or more consecutive ASCII spaces.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DoubleSpaceRule;
-
-impl ProofRule for DoubleSpaceRule {
+impl ProofRule for RepeatedWordRule {
     fn id(&self) -> &'static str {
-        "style.double_space"
+        "grammar.repeated_word"
     }
 
     fn category(&self) -> ProofCategory {
-        ProofCategory::Style
+        ProofCategory::Grammar
     }
 
     fn check_paragraph(
@@ -193,6 +180,21 @@ impl ProofRule for DoubleSpaceRule {
         out: &mut Vec<ProofSpan>,
     ) {
         let flattened = FlattenedParagraph::from_runs(runs);
+        self.check_flattened(paragraph_id, &flattened, out);
+    }
+}
+
+/// Built-in style rule flagging runs of two or more consecutive ASCII spaces.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DoubleSpaceRule;
+
+impl DoubleSpaceRule {
+    pub(crate) fn check_flattened(
+        &self,
+        paragraph_id: NodeId,
+        flattened: &FlattenedParagraph,
+        out: &mut Vec<ProofSpan>,
+    ) {
         let bytes = flattened.text.as_bytes();
         let mut idx = 0usize;
 
@@ -227,6 +229,42 @@ impl ProofRule for DoubleSpaceRule {
     }
 }
 
+impl ProofRule for DoubleSpaceRule {
+    fn id(&self) -> &'static str {
+        "style.double_space"
+    }
+
+    fn category(&self) -> ProofCategory {
+        ProofCategory::Style
+    }
+
+    fn check_paragraph(
+        &self,
+        paragraph_id: NodeId,
+        runs: &[ProofRunInput<'_>],
+        out: &mut Vec<ProofSpan>,
+    ) {
+        let flattened = FlattenedParagraph::from_runs(runs);
+        self.check_flattened(paragraph_id, &flattened, out);
+    }
+}
+
+/// Returns `true` when `a` and `b` are equal under Unicode lowercasing (`str::to_lowercase`),
+/// avoiding heap allocations for ASCII and non-`Σ` Unicode strings while preserving Greek
+/// context-sensitive final sigma (`Σ` -> `ς`) semantics.
+#[must_use]
+pub fn eq_ignore_unicode_case(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else if !a.contains('Σ') && !b.contains('Σ') {
+        a.chars()
+            .flat_map(char::to_lowercase)
+            .eq(b.chars().flat_map(char::to_lowercase))
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
 pub(crate) fn is_word_token(token: &str) -> bool {
     token.chars().any(char::is_alphabetic)
 }
@@ -247,6 +285,7 @@ pub(crate) struct FlattenedParagraph {
     pub(crate) text: String,
     pub(crate) runs: Vec<RunSpanMeta>,
     is_ascii: bool,
+    has_no_proof: bool,
     checkpoints: Vec<(usize, u32)>,
 }
 
@@ -257,11 +296,13 @@ impl FlattenedParagraph {
         let total_bytes: usize = runs.iter().map(|run| run.text.len()).sum();
         let mut text = String::with_capacity(total_bytes);
         let mut run_spans = Vec::with_capacity(runs.len());
+        let mut has_no_proof = false;
 
         for run in runs {
             let start = text.len();
             text.push_str(run.text);
             let end = text.len();
+            has_no_proof |= run.no_proof;
             run_spans.push(RunSpanMeta {
                 range: start..end,
                 lang: LanguageTag::from_ooxml(run.lang),
@@ -280,6 +321,7 @@ impl FlattenedParagraph {
             text,
             runs: run_spans,
             is_ascii,
+            has_no_proof,
             checkpoints,
         }
     }
@@ -289,7 +331,7 @@ impl FlattenedParagraph {
         if self.is_ascii {
             return clamped as u32;
         }
-        let target = floor_char_boundary(&self.text, clamped);
+        let target = self.text.floor_char_boundary(clamped);
         let cp_idx = self
             .checkpoints
             .partition_point(|&(b, _)| b <= target)
@@ -303,9 +345,10 @@ impl FlattenedParagraph {
     }
 
     pub(crate) fn overlaps_no_proof(&self, span: Range<usize>) -> bool {
-        self.runs
-            .iter()
-            .any(|meta| meta.no_proof && meta.range.start < span.end && span.start < meta.range.end)
+        self.has_no_proof
+            && self.runs.iter().any(|meta| {
+                meta.no_proof && meta.range.start < span.end && span.start < meta.range.end
+            })
     }
 
     pub(crate) fn language_at_byte(&self, byte_offset: usize) -> Option<&LanguageTag> {
@@ -330,14 +373,4 @@ fn build_utf16_checkpoints(text: &str) -> Vec<(usize, u32)> {
     }
 
     checkpoints
-}
-
-fn floor_char_boundary(s: &str, mut index: usize) -> usize {
-    if index >= s.len() {
-        return s.len();
-    }
-    while index > 0 && !s.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
 }

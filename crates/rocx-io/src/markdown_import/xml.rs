@@ -111,32 +111,7 @@ pub(super) fn heading_level_num(level: HeadingLevel) -> u8 {
     }
 }
 
-pub(super) fn sanitize_xml_10_text(raw: &str) -> (Cow<'_, str>, bool) {
-    if is_valid_xml_text(raw) {
-        return (Cow::Borrowed(raw), false);
-    }
-    let cleaned: String = raw
-        .chars()
-        .map(|c| {
-            if matches!(
-                c as u32,
-                0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
-            ) {
-                c
-            } else {
-                '\u{FFFD}'
-            }
-        })
-        .collect();
-    (Cow::Owned(cleaned), true)
-}
-
-pub(super) fn needs_xml_space_preserve(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    matches!(bytes.first(), Some(b' ' | b'\t' | b'\r' | b'\n'))
-        || matches!(bytes.last(), Some(b' ' | b'\t' | b'\r' | b'\n'))
-        || bytes.contains(&b'\t')
-}
+pub(super) use crate::shared::{needs_xml_space_preserve, sanitize_xml_10_text};
 
 pub(super) fn build_run_properties_xml(style: RunStyleKey) -> String {
     let mut inner = String::new();

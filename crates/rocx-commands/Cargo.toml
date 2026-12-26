@@ -28,6 +28,7 @@ rocx-review = { workspace = true }
 rocx-sandbox = { workspace = true }
 rocx-store = { workspace = true }
 rocx-versioning = { workspace = true }
+rocx-zotero = { workspace = true }
 kurbo = { workspace = true }
 quick-xml = { workspace = true }
 serde = { workspace = true }

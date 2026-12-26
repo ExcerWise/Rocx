@@ -157,6 +157,11 @@ impl DocumentWindowState {
         self.session
             .set_word_count_method(self.settings.word_count_method);
         crate::profile::sync_profile_proofing_settings(&self.settings, &mut self.session);
+        crate::profile::sync_profile_zotero_settings(
+            &self.settings,
+            self.profile.root(),
+            &mut self.session,
+        );
         self.chrome.show_ruler = self.settings.show_ruler;
         self.chrome.show_paragraph_marks = self.settings.show_paragraph_marks;
         self.chrome.qat_slots = sanitize_qat_slots(&self.settings.qat_slots);
@@ -856,6 +861,8 @@ impl DocumentWindowState {
         self.settings.compliance = self.session.proof().compliance_config().clone();
         self.settings.languagetool = self.session.proof().languagetool_config().clone();
         self.settings.sanitize_proofing_settings();
+        self.settings.zotero = self.session.zotero_config().clone();
+        self.settings.sanitize_zotero_settings();
         self.settings.show_ruler = self.chrome.show_ruler;
         self.settings.show_paragraph_marks = self.chrome.show_paragraph_marks;
         self.chrome.sync_from_legacy_active_panel_if_diverged();

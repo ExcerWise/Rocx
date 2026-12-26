@@ -3,8 +3,8 @@ use super::{
     CellBlockCursor, CellBoxOrigin, CellBuiltBlock, CellLayoutFlags, CellSpacingOpts, CellVAlign,
     CompatibilityProfile, FieldSettlementState, FloatXSpec, FragRowSlice, MaterializeCellCtx,
     MaterializeMutState, MaterializePos, ParagraphBox, PreparedTable, Rect, RowFragBuild,
-    RowHeightSpec, ShadingBox, ShadingKind, TableBox, TableCellBox, TableFloatSpec, TableRowBox,
-    VMergeCarryMap, build_col_xs, cell_para_gap, compute_cell_span_in_fragment,
+    RowHeightSpec, ShadingBox, ShadingKind, TableBox, TableCellBox, TableEmitSinks, TableFloatSpec,
+    TableRowBox, VMergeCarryMap, build_col_xs, cell_para_gap, compute_cell_span_in_fragment,
     compute_separated_cell_rect, cursor_is_start, emit_fragment_border_runs,
     is_suppressed_hide_mark_para, layout_cell_blocks, push_diagonal_borders,
     push_separated_cell_borders, record_settled_para_metadata,
@@ -18,10 +18,13 @@ pub(super) fn materialize_table_box(
     frag_rows: &[RowFragBuild],
     pos: MaterializePos,
     compat: &CompatibilityProfile,
-    vmerge_carries: Option<&mut VMergeCarryMap>,
-    floating_anchors: &mut Vec<AnchorPlacement>,
-    settlement: &mut FieldSettlementState,
+    sinks: TableEmitSinks<'_>,
 ) -> TableBox {
+    let TableEmitSinks {
+        vmerge_carries,
+        floating_anchors,
+        settlement,
+    } = sinks;
     let table_x0 = pos.x0;
     let table_y0 = pos.y0;
     let col_xs = build_col_xs(table_x0, &table.col_widths_pt, table.parsed.bidi_visual);
@@ -756,14 +759,7 @@ pub(super) fn layout_vertical_cell_blocks(
             (pb, x_cursor)
         };
         out.push(BlockBox::Paragraph(Arc::new(para_box)));
-        resolve_cell_paragraph_floating_anchors(
-            ap,
-            p,
-            origin,
-            origin.y0,
-            compat,
-            floating_anchors,
-        );
+        resolve_cell_paragraph_floating_anchors(ap, p, origin, origin.y0, compat, floating_anchors);
         if flags.record_settlement && !settlement.paragraph_pages.contains_key(&p.paragraph_id) {
             record_settled_para_metadata(Some(ap), p, flags.collect_tc, settlement);
         }
@@ -782,8 +778,7 @@ pub(super) fn materialize_cell_nested_table(
     cur_y: f64,
     flags: CellLayoutFlags,
     compat: &CompatibilityProfile,
-    floating_anchors: &mut Vec<AnchorPlacement>,
-    settlement: &mut FieldSettlementState,
+    sinks: TableEmitSinks<'_>,
 ) -> TableBox {
     let nested_x0 = match nt.parsed.float_spec {
         Some(fp) => compute_nested_float_x(origin.cell_x0, origin.cell_x1, fp, nt.table_width_pt),
@@ -810,8 +805,6 @@ pub(super) fn materialize_cell_nested_table(
             collect_tc: flags.collect_tc,
         },
         compat,
-        None,
-        floating_anchors,
-        settlement,
+        sinks,
     )
 }

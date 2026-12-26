@@ -301,3 +301,94 @@ fn rename_retry_backoff_sleeps_after_initial_yields() {
         "rename retry budget must execute sleeping backoff retries, observed {slept}"
     );
 }
+
+#[test]
+fn manifest_field_validators_reject_bounds_and_control_chars() {
+    use super::{
+        MAX_AUTHOR_NAME_BYTES, MAX_SOURCE_DISPLAY_NAME_BYTES, validate_author, validate_sha256_hex,
+        validate_source_display_name,
+    };
+
+    assert!(validate_sha256_hex(&"a".repeat(64)).is_ok());
+    assert!(validate_sha256_hex(&"A".repeat(64)).is_err());
+    assert!(validate_sha256_hex("short").is_err());
+
+    assert!(validate_author("Ada Lovelace").is_ok());
+    assert!(matches!(
+        validate_author(&"a".repeat(MAX_AUTHOR_NAME_BYTES + 1)),
+        Err(VersioningError::ResourceLimitExceeded(_))
+    ));
+    assert!(matches!(
+        validate_author("bad\nauthor"),
+        Err(VersioningError::CorruptManifest(_))
+    ));
+
+    assert!(validate_source_display_name("report.docx").is_ok());
+    assert!(matches!(
+        validate_source_display_name(&"d".repeat(MAX_SOURCE_DISPLAY_NAME_BYTES + 1)),
+        Err(VersioningError::ResourceLimitExceeded(_))
+    ));
+    assert!(matches!(
+        validate_source_display_name("bad\tname.docx"),
+        Err(VersioningError::CorruptManifest(_))
+    ));
+}
+
+#[test]
+fn manifest_and_entry_validation_reject_oversized_schema_key_and_duplicate_ids() {
+    use super::{MAX_VERSION_BLOB_BYTES, VersionEntry, VersionManifest};
+
+    let valid_sha = "0123456789abcdef".repeat(4);
+    let oversized_entry = VersionEntry {
+        version_id: "v1".into(),
+        sha256_hex: valid_sha.clone().into(),
+        byte_len: MAX_VERSION_BLOB_BYTES + 1,
+        kind: crate::VersionKind::Named,
+        pinned: false,
+        label: Some("v1".into()),
+        author: "Ada".into(),
+        created_epoch_secs: 1_700_000_000,
+    };
+    assert!(matches!(
+        oversized_entry.validate(),
+        Err(VersioningError::ResourceLimitExceeded(_))
+    ));
+
+    let doc_key = VersionDocKey::from_stable_id("manifest-val-doc").expect("doc key");
+    let other_key = VersionDocKey::from_stable_id("other-doc").expect("other key");
+    let ok_entry = VersionEntry {
+        version_id: "v1".into(),
+        sha256_hex: valid_sha.into(),
+        byte_len: 128,
+        kind: crate::VersionKind::Named,
+        pinned: true,
+        label: Some("Initial".into()),
+        author: "Ada".into(),
+        created_epoch_secs: 1_700_000_000,
+    };
+    assert_eq!(ok_entry.author(), "Ada");
+    assert_eq!(ok_entry.created_epoch_secs(), 1_700_000_000);
+    assert_eq!(ok_entry.kind(), crate::VersionKind::Named);
+    assert!(ok_entry.is_pinned());
+
+    let mut bad_schema = VersionManifest::new(doc_key.clone(), Some("doc.docx".to_owned()));
+    bad_schema.schema_version = 99;
+    assert!(matches!(
+        bad_schema.validate(Some(&doc_key)),
+        Err(VersioningError::CorruptManifest(_))
+    ));
+
+    let wrong_key_manifest = VersionManifest::new(doc_key.clone(), None);
+    assert!(matches!(
+        wrong_key_manifest.validate(Some(&other_key)),
+        Err(VersioningError::CorruptManifest(_))
+    ));
+
+    let mut dup_manifest = VersionManifest::new(doc_key.clone(), Some("doc.docx".to_owned()));
+    dup_manifest.entries.push(ok_entry.clone());
+    dup_manifest.entries.push(ok_entry);
+    assert!(matches!(
+        dup_manifest.validate(Some(&doc_key)),
+        Err(VersioningError::CorruptManifest(_))
+    ));
+}

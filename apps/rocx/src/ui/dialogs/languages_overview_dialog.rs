@@ -9,9 +9,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window, div, px,
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
 };
 use rocx_commands::{DocumentSelection, EditorSession};
 use rocx_contracts::{NodeId, PartId};
@@ -336,29 +335,7 @@ fn tag_rgb_hex(color_index: usize) -> u32 {
     (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)
 }
 
-fn reveal_span_in_workspace(
-    view: &mut AppWorkspaceView,
-    window: &mut Window,
-    cx: &mut Context<AppWorkspaceView>,
-) {
-    let _ = view.scroll_to_selection_after_navigation();
-    if let Some(ws_handle) = view.dialog_host.workspace_window_handle
-        && ws_handle != window.window_handle()
-    {
-        super::run_on_workspace_window(view, cx, |ws, ws_win, ws_cx| {
-            let _ = ws.scroll_to_selection_after_navigation();
-            ws.canvas_view.update(ws_cx, |cv, cv_cx| {
-                cv.notify_ime_and_selection(ws_win, cv_cx)
-            });
-            ws_win.refresh();
-            ws_cx.notify();
-        });
-    } else {
-        view.canvas_view
-            .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
-        window.refresh();
-    }
-}
+use super::edition_action_dialog::reveal_result_selection_in_workspace as reveal_span_in_workspace;
 
 fn render_language_chip(
     idx: usize,

@@ -150,6 +150,52 @@ cargo run --release -p xtask -- fidelity `
 powershell -NoProfile -ExecutionPolicy Bypass -File docs/benchmarks/run-benchmarks.ps1
 ```
 
+---
+
+## 6. Microsoft Word vs. Rocx Comparative Corpus Benchmark (`xtask bench`)
+
+The feature-gated `xtask bench` harness (`--features bench`) benchmarks **Open**, **Save (`.docx`)**, and **Export (`.pdf`)** side by side between local **Microsoft Word** (persistent STA COM via `tools/word-exporter --serve --benchmark --suppress-pdf-warning`) and **Rocx** (production OS-confined `rocx-sandbox-worker.exe` at `Standard` tier, warm `BundledAndSystem` font registry) across a deterministic, SHA-256-deduplicated corpus manifest spanning `.doc`, `.docx`, and `.pdf` files from `../rocx-data`.
+
+Fairness & validation rules:
+- **Block-alternated scheduling:** Executes manifest entries in alternating blocks (default `50` files per block) flipping `Word -> Rocx` and `Rocx -> Word` order to balance page-cache warmth and thermal behavior.
+- **Full `.docx` serialization:** `OoxmlPackage::to_bytes_with_conformance` re-serializes every modeled XML part unconditionally on save (no clean-stream passthrough shortcut).
+- **Equal output validation:** Every `ok` `.docx` output must be a readable ZIP containing `word/document.xml`, and every `ok` `.pdf` output must start with `%PDF-` and parse with `hayro-syntax` yielding `>= 1` page before scratch files are removed.
+- **Resumable checkpoints & modal safety:** Results append and flush per record to `results.jsonl` (`--resume` skips completed keys and tolerates truncated final lines). Word's `DisableConvertPdfWarning` flag is backed up and restored by both `WordRegistryGuard` and the parent `xtask` runner; `WordDialogWatchdog` detects and terminates blocking modal dialogs after `--dialog-grace-ms`.
+- **Full outcome accounting & PII scrubbing:** Reports exact counts across `ok`, `encrypted`, `unsupported_or_corrupt`, `limit_exceeded`, `modal_blocked`, `timeout`, and `crash_or_error`. Latency percentiles and speedups are computed strictly on the paired intersection where both engines succeeded. `export-site` writes a compact (`<= 50 KiB`) aggregate JSON verified free of local paths, filenames, usernames, and hostnames.
+
+```powershell
+# 1. Build Release binaries & Word exporter
+dotnet build tools/word-exporter/WordExporter.csproj -c Release
+cargo build --release --locked -p rocx -p rocx-cli -p rocx-sandbox-worker
+cargo build --release --locked -p xtask --features bench
+
+# 2. Generate frozen calibration (300 files) and full (12,000 files) manifests
+cargo run --release --locked -p xtask --features bench -- bench manifest `
+  --corpus-root ../rocx-data --out-dir ../rocx-data/baselines/benchmarks `
+  --per-format 100 --name word-vs-rocx-300
+cargo run --release --locked -p xtask --features bench -- bench manifest `
+  --corpus-root ../rocx-data --out-dir ../rocx-data/baselines/benchmarks `
+  --per-format 4000 --name word-vs-rocx-12k
+
+# 3. Run paired benchmark (resumable), secondary parallel Rocx throughput, aggregate & export
+cargo run --release --locked -p xtask --features bench -- bench run `
+  --corpus-root ../rocx-data `
+  --manifest ../rocx-data/baselines/benchmarks/word-vs-rocx-12k-manifest.jsonl `
+  --out-dir target/bench-word --block-size 50 --resume
+cargo run --release --locked -p xtask --features bench -- bench run `
+  --corpus-root ../rocx-data `
+  --manifest ../rocx-data/baselines/benchmarks/word-vs-rocx-12k-manifest.jsonl `
+  --out-dir target/bench-word --engines rocx --parallel-workers 8
+cargo run --release --locked -p xtask --features bench -- bench aggregate `
+  --manifest ../rocx-data/baselines/benchmarks/word-vs-rocx-12k-manifest.jsonl `
+  --results target/bench-word/results.jsonl --out-dir target/bench-word `
+  --parallel-results target/bench-word/parallel-rocx.json
+cargo run --release --locked -p xtask --features bench -- bench export-site `
+  --report-json target/bench-word/report.json `
+  --manifest ../rocx-data/baselines/benchmarks/word-vs-rocx-12k-manifest.jsonl `
+  --site-out ../Rocx-sites/free/src/data/word-benchmark.json
+```
+
 ## Related Documentation
 
 - [Interactive HTML Dashboard](index.html) &middot; [Raw Benchmark JSON](benchmark-data.json)

@@ -94,6 +94,25 @@ Rocx implements Microsoft Word-parity Master Document workflows while enforcing 
 - Bounds: up to `50,000` rows, `256` columns, `32 KiB` per cell, and `32 MiB` source payload (`ResourceLimits`).
 - ODBC support is guarded by the opt-in `odbc` Cargo feature (`--features odbc`, disabled by default), read-only `SELECT`-only query validation (`<= 4,096` bytes, rejecting DDL/DML and comments), and `SessionPolicy::block_external_network`. Stored `<w:mailMerge>` metadata in opened `.docx` files never triggers automatic database connections.
 
+## Zotero Reference Manager Limits
+
+Direct Zotero integration supports both the Zotero 7/8 Local Desktop HTTP API (`http://127.0.0.1:23119/api/...`) and Zotero Web API v3 (`https://api.zotero.org/...`) while enforcing strict bounds, offline document-cache fallback, and sandbox isolation (`rocx-sandbox-worker` never links `rocx-zotero` or `ureq`).
+
+| Scope | Limit | Constant |
+| --- | --- | --- |
+| `ADDIN ZOTERO_*` field JSON payload | `256 KiB` | `MAX_ZOTERO_FIELD_JSON_BYTES` |
+| Citations per document | `5,000` | `MAX_ZOTERO_CITATIONS_PER_DOC` |
+| Items per citation cluster | `64` | `MAX_ZOTERO_ITEMS_PER_CLUSTER` |
+| `.csl` style or locale XML file | `1 MiB` | `MAX_ZOTERO_CSL_BYTES` |
+| Local or Web API HTTP response body | `8 MiB` | `MAX_ZOTERO_RESPONSE_BYTES` |
+| `ZOTERO_PREF_<N>` property chunk | `255` UTF-16 code units | `MAX_ZOTERO_PREF_CHUNK_CHARS` |
+| Reassembled `ZOTERO_PREF_*` XML data | `64 KiB` | `MAX_ZOTERO_PREF_XML_BYTES` |
+| Configured endpoint URL | `512` UTF-8 bytes | `MAX_ZOTERO_ENDPOINT_BYTES` |
+| HTTP request timeout | `500–30,000 ms` (default `5,000 ms`) | `ZOTERO_MIN_TIMEOUT_MS` / `ZOTERO_MAX_TIMEOUT_MS` / `ZOTERO_DEFAULT_TIMEOUT_MS` |
+
+- API keys are stored only in owner-only `<profile>/zotero.key` on desktop (`0600` on Unix) or Android Keystore (`AES-256-GCM`) on Android 13+ tablets, or supplied via `ROCX_ZOTERO_API_KEY` for `rocx-cli`. Keys are never written to `settings.json`, `.workspace`, `.docx`, `.odt`, session snapshots, or audit logs.
+- `SessionPolicy::block_external_network` blocks Zotero Web API v3 traffic and non-loopback local endpoints (`BlockedByPolicy`), while embedded `itemData` refreshes remain available offline.
+
 ## Sandboxed Loader Resource Tiers
 
 All untrusted files are parsed inside an isolated `rocx-sandbox-worker` process before loading into memory:

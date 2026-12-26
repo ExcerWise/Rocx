@@ -336,3 +336,124 @@ fn decode_open_urls_batch_and_sdi_specs_filter_and_preserve_context() {
     assert_eq!(specs[0].locale, Some(rocx_i18n::Locale::De));
     assert!(specs[0].confined);
 }
+
+#[test]
+fn resolve_workspace_sandbox_autorecover_and_prepare_new_doc_error_paths() {
+    use rocx_app_core::edition::EditionWorkspaceContext;
+    use std::path::{Path, PathBuf};
+
+    struct WorkspaceHooks {
+        ws_result: fn(&ProfilePaths, &Path) -> Result<Option<EditionWorkspaceContext>, String>,
+        fail_prepare_new: bool,
+    }
+
+    impl EditionHooks for WorkspaceHooks {
+        fn resolve_workspace_startup(
+            &self,
+            profile: &ProfilePaths,
+            workspace_path: &Path,
+        ) -> Result<Option<EditionWorkspaceContext>, String> {
+            (self.ws_result)(profile, workspace_path)
+        }
+
+        fn prepare_new_document(&self, _session: &mut EditorSession) -> Result<(), String> {
+            if self.fail_prepare_new {
+                Err("template init rejected".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("rocx-launcher-ws-{nanos}"));
+    let profile = ProfilePaths::from_root(root.clone());
+    let settings = profile.ensure_initialized().unwrap();
+
+    // 1. CommunityHooks returns Ok(None) with informational notice.
+    let cli_ws = CliArgs {
+        workspace: Some(root.join("client.workspace").into_boxed_path()),
+        ..CliArgs::default()
+    };
+    let (_, active_none, notice_none) =
+        super::resolve_workspace_for_launch(&cli_ws, &profile, &settings, &CommunityHooks);
+    assert!(active_none.is_none());
+    assert!(
+        notice_none
+            .as_deref()
+            .is_some_and(|n| n.contains("not supported"))
+    );
+
+    // 2. Hook returning Ok(Some(ctx)) merges overrides and populates ActiveWorkspaceState.
+    let ok_hooks = WorkspaceHooks {
+        ws_result: |prof, path| {
+            Ok(Some(EditionWorkspaceContext {
+                workspace_path: path.to_path_buf(),
+                workspace_id: "ws-01".to_owned(),
+                display_name: "Client A".to_owned(),
+                thumbnails_dir: prof.root().join("thumbs"),
+                settings_overrides: serde_json::Map::new(),
+                document_library: None,
+            }))
+        },
+        fail_prepare_new: false,
+    };
+    let (_, active_some, notice_some) =
+        super::resolve_workspace_for_launch(&cli_ws, &profile, &settings, &ok_hooks);
+    assert_eq!(
+        active_some.as_ref().map(|w| w.display_name.as_str()),
+        Some("Client A")
+    );
+    assert!(notice_some.is_none());
+
+    // 3. Hook returning Err surfaces fallback warning notice.
+    let err_hooks = WorkspaceHooks {
+        ws_result: |_, _| Err("corrupt workspace manifest".to_owned()),
+        fail_prepare_new: true,
+    };
+    let (_, active_err, notice_err) =
+        super::resolve_workspace_for_launch(&cli_ws, &profile, &settings, &err_hooks);
+    assert!(active_err.is_none());
+    assert!(
+        notice_err
+            .as_deref()
+            .is_some_and(|n| n.contains("corrupt workspace manifest"))
+    );
+
+    // 4. Confined CLI outside recovery dir disables AutoRecover cleanly.
+    let confined_cli = CliArgs {
+        automation_confined: true,
+        automation_read_roots: vec![PathBuf::from(&root).join("isolated-only")],
+        ..CliArgs::default()
+    };
+    assert!(!super::is_autorecover_allowed(&confined_cli, &profile));
+    assert!(super::init_recovery_runtime(&confined_cli, &profile).is_none());
+
+    // 5. Failing prepare_new_document aborts startup cleanly.
+    let err = prepare_startup_with_hooks(
+        &CliArgs::default(),
+        &profile,
+        &settings,
+        FontRegistry::new(DiscoveryMode::BundledOnly),
+        &err_hooks,
+    )
+    .err()
+    .expect("prepare_new_document failure must abort startup");
+    assert_eq!(err, "template init rejected");
+
+    // 6. Headless probe with active workspace succeeds cleanly.
+    let ok_hooks_arc: Arc<dyn EditionHooks> = Arc::new(ok_hooks);
+    run_headless_probe(
+        &cli_ws,
+        profile,
+        settings,
+        ok_hooks_arc,
+        EditionInfo::COMMUNITY,
+    )
+    .expect("headless probe with workspace");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -95,6 +95,7 @@ pub const WORKSPACE_LAYERS: &[(&str, Layer)] = &[
     ("rocx-review", Layer::L3),
     ("rocx-sandbox", Layer::L3),
     ("rocx-versioning", Layer::L3),
+    ("rocx-zotero", Layer::L3),
     // L4
     ("rocx-commands", Layer::L4),
     ("rocx-install", Layer::L4),

@@ -314,15 +314,7 @@ pub(super) fn resolve_style_heading_level(
     heading_level_from_style_label(style_id)
 }
 
-pub(super) fn heading_level_from_style_label(label: &str) -> Option<u8> {
-    let norm = label.trim().to_ascii_lowercase();
-    let suffix = norm
-        .strip_prefix("heading")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let n = suffix.parse::<u8>().ok()?;
-    (1..=6).contains(&n).then_some(n)
-}
+pub(super) use rocx_paint_ir::heading_level_from_style_label;
 
 pub(super) fn paragraph_list_group_key(para: &ParagraphBox, elem: &OoxmlElement) -> Option<String> {
     if let Some(p_pr) = elem

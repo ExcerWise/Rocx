@@ -52,8 +52,9 @@ pub use self::relationship::{
     settings_part_id, strip_vba_macros, styles_part_id,
 };
 pub(crate) use self::relationship::{
-    add_relationship_preserving_id, collect_digital_signature_parts,
-    package_has_digital_signatures, remove_empty_rels_part, strip_digital_signatures_impl,
+    add_relationship_preserving_id, collect_digital_signature_parts, find_main_rel_part_id,
+    package_has_digital_signatures, relative_target_from, remove_empty_rels_part,
+    strip_digital_signatures_impl,
 };
 
 mod font;

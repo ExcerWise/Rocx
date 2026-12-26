@@ -228,7 +228,24 @@ fn progress_state_transitions_cover_begin_apply_and_finish() {
     assert_eq!(state.progress_detail, None);
     assert_eq!(state.last_report, Some(report));
     assert_eq!(state.last_error, None);
-    assert_eq!(state.progress_log.last().map(String::as_str), Some("Completed."));
+    assert_eq!(
+        state.progress_log.last().map(String::as_str),
+        Some("Completed.")
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn progress_state_handles_error_finish_and_bounded_log_capacity() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("rocx-installer-progress-err-{nanos}"));
+    let backend = MockBackend::new(PlatformKind::Windows, root.join("os"));
+    let engine = InstallEngine::new(InstallIdentity::community("0.1.0"), backend);
+    let mut state = InstallerWizardState::from_engine(&engine);
 
     // Error completion path.
     state.begin_progress("Removing Rocx...");
@@ -245,8 +262,11 @@ fn progress_state_transitions_cover_begin_apply_and_finish() {
     // Log stays bounded at MAX_PROGRESS_LOG_LINES.
     state.begin_progress("Start");
     for i in 0..(MAX_PROGRESS_LOG_LINES + 20) {
-        let ev = InstallProgressEvent::phase(1, 1, "Copy")
-            .with_item_progress(i as u64, (MAX_PROGRESS_LOG_LINES + 20) as u64, format!("f{i}"));
+        let ev = InstallProgressEvent::phase(1, 1, "Copy").with_item_progress(
+            i as u64,
+            (MAX_PROGRESS_LOG_LINES + 20) as u64,
+            format!("f{i}"),
+        );
         state.apply_progress(&ev);
     }
     assert_eq!(state.progress_log.len(), MAX_PROGRESS_LOG_LINES);

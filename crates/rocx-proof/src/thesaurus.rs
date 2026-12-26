@@ -348,10 +348,7 @@ fn normalize_pos_and_glued_term(pos_raw: &str) -> (String, Option<&str>) {
 
 fn push_term_capped(target: &mut Vec<String>, term: &str, headword: &str) {
     let cleaned = term.trim();
-    if cleaned.is_empty()
-        || cleaned.eq_ignore_ascii_case(headword)
-        || cleaned.to_lowercase() == headword
-    {
+    if cleaned.is_empty() || crate::rules::eq_ignore_unicode_case(cleaned, headword) {
         return;
     }
     if target.len() < MAX_THESAURUS_SYNONYMS && !target.iter().any(|existing| existing == cleaned) {
@@ -905,14 +902,7 @@ impl ThesaurusRegistry {
     }
 
     fn all_language_keys(&self) -> BTreeSet<String> {
-        let mut keys = BTreeSet::new();
-        for key in self.bundled.keys() {
-            keys.insert(key.clone());
-        }
-        for key in self.user.keys() {
-            keys.insert(key.clone());
-        }
-        keys
+        crate::packs::merged_language_keys(&self.bundled, &self.user)
     }
 }
 

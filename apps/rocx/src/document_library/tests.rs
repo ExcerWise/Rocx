@@ -157,8 +157,10 @@ fn excluding_discovered_subtree_survives_reload_and_preserves_independent_roots(
     assert!(!super::remove_library_section(&mut settings, &root, &tmp.0));
     assert!(super::remove_library_section(&mut settings, &root, &sub));
     assert!(!super::remove_library_section(&mut settings, &root, &sub));
-    let mut desktop = crate::profile::DesktopSettings::default();
-    desktop.document_library = settings;
+    let desktop = crate::profile::DesktopSettings {
+        document_library: settings,
+        ..Default::default()
+    };
     let file = tmp.0.join("prefs.json");
     desktop.save(&file).unwrap();
     let mut settings = crate::profile::DesktopSettings::load(&file)
@@ -663,9 +665,11 @@ fn content_search_counts_each_path_once_across_overlapping_roots() {
         assert_eq!(cursor, 3);
         assert_eq!(hits, paths);
 
-        let mut state = DocumentLibraryState::default();
-        state.search_query = "forecast".to_owned();
-        state.search_scope = DocumentLibrarySearchScope::Contents;
+        let mut state = DocumentLibraryState {
+            search_query: "forecast".to_owned(),
+            search_scope: DocumentLibrarySearchScope::Contents,
+            ..Default::default()
+        };
         state.begin_content_search(paths.len());
         state.update_content_search_progress(cursor, paths.len());
         assert_eq!(state.search_progress_total, 3);
@@ -810,4 +814,25 @@ fn folder_collapse_toggle_ancestor_hiding_visible_order_and_cleanup() {
     settings.folders.push(root.clone());
     assert!(remove_library_folder(&mut settings, &root));
     assert!(settings.collapsed_folders.is_empty());
+}
+
+#[test]
+fn toggle_bounded_folder_flag_handles_zero_cap_without_panicking() {
+    let mut list = Vec::new();
+    let folder = PathBuf::from("/tmp/sample");
+    assert!(!super::scan_library_exclusions::toggle_bounded_folder_flag(
+        &mut list, &folder, 0
+    ));
+    assert!(list.is_empty());
+
+    assert!(super::scan_library_exclusions::toggle_bounded_folder_flag(
+        &mut list, &folder, 1
+    ));
+    assert_eq!(list, vec![folder.clone()]);
+
+    let other = PathBuf::from("/tmp/other");
+    assert!(super::scan_library_exclusions::toggle_bounded_folder_flag(
+        &mut list, &other, 1
+    ));
+    assert_eq!(list, vec![other]);
 }

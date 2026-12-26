@@ -64,7 +64,7 @@ pub use ordinals::{OrdinalCheck, check_ordinal_token, ordinal_superscript_suffix
 pub use packs::{BUNDLED_SPELL_LOCALES, DictionaryRegistry, parse_strict_bcp47_tag};
 pub use rules::{
     ComplianceSpanMeta, DoubleSpaceRule, ProofCategory, ProofRule, ProofRuleMetadata,
-    ProofSeverity, ProofSpan, RepeatedWordRule,
+    ProofSeverity, ProofSpan, RepeatedWordRule, eq_ignore_unicode_case,
 };
 pub use thesaurus::{
     BUNDLED_THESAURUS_LOCALES, ThesaurusIndex, ThesaurusRegistry, apply_query_casing,

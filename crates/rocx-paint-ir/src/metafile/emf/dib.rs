@@ -21,6 +21,9 @@ pub(in super::super) fn decode_dib_bitmap(
         return None;
     }
     let bpp = read_le_u16(bmi, 14)?;
+    if !matches!(bpp, 1 | 4 | 8 | 24 | 32) {
+        return None;
+    }
     let compression = read_le_u32(bmi, 16)?;
     if !matches!(compression, 0 | 3) {
         return None;
@@ -35,38 +38,45 @@ pub(in super::super) fn decode_dib_bitmap(
     } else {
         0
     };
+    let pal_bytes = pal_entries.checked_mul(4)?;
     let pal_off = header_size;
     let mut palette = Vec::with_capacity(pal_entries);
     for i in 0..pal_entries {
-        let off = pal_off + i * 4;
-        let Some(entry) = bmi.get(off..off + 4) else {
+        let off = pal_off.checked_add(i * 4)?;
+        let end = off.checked_add(4)?;
+        let Some(entry) = bmi.get(off..end) else {
             break;
         };
         palette.push([entry[2], entry[1], entry[0], 255]);
     }
     let bits = if std::ptr::eq(bmi.as_ptr(), bits_container.as_ptr()) {
-        let bits_off = header_size + pal_entries * 4;
+        let bits_off = header_size.checked_add(pal_bytes)?;
         bmi.get(bits_off..)?
     } else {
         bits_container
     };
 
-    let row_stride = (usize::try_from(width).ok()? * usize::from(bpp)).div_ceil(32) * 4;
-    let total_px = usize::try_from(width)
-        .ok()?
-        .checked_mul(usize::try_from(height).ok()?)?;
-    let mut rgba = vec![0_u8; total_px * 4];
-    for y in 0..height as usize {
-        let src_row_idx = if top_down {
-            y
-        } else {
-            (height as usize - 1) - y
-        };
+    let width_usize = usize::try_from(width).ok()?;
+    let height_usize = usize::try_from(height).ok()?;
+    let row_stride = width_usize
+        .checked_mul(usize::from(bpp))?
+        .div_ceil(32)
+        .checked_mul(4)?;
+    let needed_bits = height_usize.checked_mul(row_stride)?;
+    if bits.len() < needed_bits {
+        return None;
+    }
+    let total_px = width_usize.checked_mul(height_usize)?;
+    let total_rgba_bytes = total_px.checked_mul(4)?;
+    let mut rgba = vec![0_u8; total_rgba_bytes];
+    for y in 0..height_usize {
+        let src_row_idx = if top_down { y } else { (height_usize - 1) - y };
         let row_start = src_row_idx.checked_mul(row_stride)?;
-        let row = bits.get(row_start..row_start + row_stride)?;
-        for x in 0..width as usize {
+        let row_end = row_start.checked_add(row_stride)?;
+        let row = bits.get(row_start..row_end)?;
+        for x in 0..width_usize {
             let px = decode_dib_pixel(row, x, bpp, &palette, preserve_zero_alpha);
-            let dst_off = (y * width as usize + x) * 4;
+            let dst_off = (y * width_usize + x) * 4;
             rgba[dst_off..dst_off + 4].copy_from_slice(&px);
         }
     }

@@ -56,6 +56,23 @@ pub(super) fn resolve_field_to_odf(
             );
             return Ok(result_xml.to_owned());
         }
+        "ADDIN" => {
+            if let Some(ref_name) =
+                crate::odt::zotero::addin_instr_to_odt_ref_mark_name(trimmed, ctx.zotero_seq + 1)
+            {
+                ctx.zotero_seq += 1;
+                let esc_name = esc_attr(&ref_name, ctx.warnings)?;
+                return Ok(format!(
+                    r#"<text:reference-mark-start text:name="{esc_name}"/>{result_xml}<text:reference-mark-end text:name="{esc_name}"/>"#
+                ));
+            }
+            warn_loss(
+                ctx.warnings,
+                Some(ctx.owner_part.as_str()),
+                format!("unsupported OOXML field `{upper}` degraded to cached display text in ODT"),
+            );
+            return Ok(result_xml.to_owned());
+        }
         _ => {
             warn_loss(
                 ctx.warnings,

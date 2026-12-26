@@ -5,6 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = []
+bench = [
+    "dep:rocx-fonts",
+    "dep:rocx-io",
+    "dep:rocx-layout",
+    "dep:rocx-sandbox",
+]
+
 [dependencies]
 cargo_metadata = { workspace = true }
 flate2 = { workspace = true }
@@ -15,8 +24,12 @@ hex = { workspace = true }
 image = { workspace = true, features = ["png"] }
 quick-xml = { workspace = true }
 rocx-contracts = { workspace = true }
+rocx-fonts = { workspace = true, optional = true }
 rocx-install = { workspace = true }
+rocx-io = { workspace = true, optional = true }
+rocx-layout = { workspace = true, optional = true }
 rocx-proof = { workspace = true }
+rocx-sandbox = { workspace = true, optional = true }
 rocx-store = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }

@@ -1159,6 +1159,11 @@ pub fn render_active_side_pane(props: &SidePaneProps<'_>, cx: &App) -> Option<An
         ActivePanel::EditionSidePanel => Some(
             crate::ui::edition_side_pane::render_edition_side_pane_body(props.edition_side_pane, cx),
         ),
+        ActivePanel::Zotero => Some(crate::ui::zotero_pane::render_zotero_pane_body(
+            props.zotero_pane,
+            cat,
+            cx,
+        )),
     }
 }
 

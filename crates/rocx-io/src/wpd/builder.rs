@@ -10,7 +10,7 @@ use rocx_store::{
     OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_CORE_PROPERTIES, REL_TYPE_ENDNOTES,
     REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER, REL_TYPE_OFFICE_DOCUMENT,
     REL_TYPE_SETTINGS, REL_TYPE_STYLES, RELS_NS, WML_NS, WarningCollector, escape_xml,
-    escape_xml_attr, is_valid_xml_text, write_zip_deterministic,
+    escape_xml_attr, write_zip_deterministic,
 };
 
 use crate::IoError;
@@ -671,16 +671,4 @@ fn build_core_xml(meta: &WpdMetadata) -> Result<Option<String>, IoError> {
     Ok(Some(out))
 }
 
-fn sanitize_xml_text(s: &str) -> String {
-    if is_valid_xml_text(s) {
-        return s.to_owned();
-    }
-    s.chars()
-        .filter(|&c| {
-            matches!(
-                c,
-                '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
-            )
-        })
-        .collect()
-}
+use crate::shared::strip_invalid_xml_chars as sanitize_xml_text;

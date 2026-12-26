@@ -428,3 +428,108 @@ fn phase2_runtime_and_document_handle_exports_work_end_to_end() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn zotero_commands_slots_and_policy_work_over_android_ffi() {
+    let dir = unique_temp_dir("zotero");
+    #[cfg(not(feature = "pro"))]
+    let runtime = AndroidAppRuntime::new(
+        dir.to_string_lossy().into_owned(),
+        Box::<TestTransport>::default(),
+        None,
+    )
+    .expect("runtime initializes");
+    #[cfg(feature = "pro")]
+    let runtime = AndroidAppRuntime::new_with_hooks(
+        dir.to_string_lossy().into_owned(),
+        Box::<TestTransport>::default(),
+        None,
+        Arc::new(
+            rocx_pro_core::ProEditionHooks::from_license_startup()
+                .with_license_path(dir.join("license.rocxlic")),
+        ),
+    )
+    .expect("runtime initializes");
+
+    let doc = runtime.new_blank_document().expect("blank doc");
+
+    // Verify all 6 Zotero slots appear in the ribbon projection
+    let ribbon = doc.ribbon_projection().expect("ribbon");
+    let refs = ribbon
+        .iter()
+        .find(|t| t.id == "references")
+        .expect("references tab");
+    let zgroup = refs
+        .groups
+        .iter()
+        .find(|g| g.id == "references.zotero")
+        .expect("references.zotero group");
+    for expected in [
+        "zotero.addEditCitation",
+        "zotero.insertBibliography",
+        "zotero.refresh",
+        "zotero.documentPrefs",
+        "zotero.unlinkCitations",
+        "zotero.togglePane",
+    ] {
+        assert!(zgroup.slots.iter().any(|s| s.id == expected));
+    }
+
+    // Configure Web API key via zotero.configure (never echoed back)
+    let cfg_out = doc
+        .execute_command(
+            "zotero.configure".to_owned(),
+            r#"{"enabled":true,"mode":"webApi","webUserId":"42","apiKey":"android-secret-key"}"#
+                .to_owned(),
+        )
+        .expect("configure");
+    assert!(cfg_out.contains("\"hasApiKey\":true"));
+    assert!(!cfg_out.contains("android-secret-key"));
+
+    // Insert citation, bibliography, switch style, refresh offline, unlink
+    let ins_json = r#"{"items":[{"id":1,"uris":["http://zotero.org/users/42/items/AND1"],"itemData":{"id":"AND1","type":"book","title":"Tablet Guide","author":[{"family":"Lovelace","given":"Ada"}],"issued":{"date-parts":[[1843]]}}}]}"#;
+    let ins = doc
+        .execute_command("zotero.insertCitation".to_owned(), ins_json.to_owned())
+        .expect("insert citation");
+    assert!(ins.contains("Lovelace"));
+
+    let bib = doc
+        .execute_command("zotero.insertBibliography".to_owned(), "{}".to_owned())
+        .expect("insert bib");
+    assert!(bib.contains("\"entryCount\":1"));
+
+    let prefs = doc
+        .execute_command(
+            "zotero.setDocumentPrefs".to_owned(),
+            r#"{"styleId":"http://www.zotero.org/styles/ieee","reformat":true}"#.to_owned(),
+        )
+        .expect("set prefs");
+    assert!(prefs.contains("\"reformatted\":2"));
+
+    let refreshed = doc
+        .execute_command("zotero.refresh".to_owned(), r#"{"offlineOnly":true}"#.to_owned())
+        .expect("refresh offline");
+    assert!(refreshed.contains("\"updatedCount\":2"));
+
+    // Apply MDM block_external_network policy and confirm Web API status is blocked
+    runtime
+        .apply_policy(AndroidPolicyConfig {
+            block_external_network: true,
+            ..AndroidPolicyConfig::default()
+        })
+        .expect("apply policy");
+    let blocked_doc = runtime.new_blank_document().expect("blocked doc");
+    blocked_doc
+        .execute_command(
+            "zotero.configure".to_owned(),
+            r#"{"enabled":true,"mode":"webApi","webUserId":"42"}"#.to_owned(),
+        )
+        .expect("configure blocked");
+    let status = blocked_doc
+        .execute_command("zotero.status".to_owned(), "{}".to_owned())
+        .expect("status");
+    assert!(status.contains("blockedByPolicy") || status.contains("BlockedByPolicy"));
+
+    let _ = doc.execute_command("zotero.unlinkCitations".to_owned(), "{}".to_owned());
+    let _ = std::fs::remove_dir_all(&dir);
+}

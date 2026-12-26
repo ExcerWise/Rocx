@@ -36,10 +36,8 @@ pub(super) fn resolve_cell_paragraph_floating_anchors(
         origin.cell_x1,
         origin.cell_y1,
     );
-    let eff_style = effective_para_style_for_page(
-        &p.para_style,
-        ap.display_page_number.is_multiple_of(2),
-    );
+    let eff_style =
+        effective_para_style_for_page(&p.para_style, ap.display_page_number.is_multiple_of(2));
     for parsed in &p.floating_anchors {
         let ctx = if parsed.layout_in_cell {
             AnchorResolveCtx {
@@ -246,8 +244,11 @@ pub(super) fn layout_cell_blocks(
                     cur_y,
                     flags,
                     compat,
-                    floating_anchors,
-                    settlement,
+                    super::TableEmitSinks {
+                        vmerge_carries: None,
+                        floating_anchors,
+                        settlement,
+                    },
                 );
                 cur_y = nested_box.rect.y1;
                 prev_para = None;

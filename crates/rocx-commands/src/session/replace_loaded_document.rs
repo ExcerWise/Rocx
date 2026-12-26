@@ -401,6 +401,9 @@ impl EditorSession {
             master_expansion_redo: self.master_expansion_redo.clone(),
             last_master_history_group: self.last_master_history_group.clone(),
             mail_merge: self.mail_merge.clone(),
+            zotero_config: self.zotero_config.clone(),
+            zotero_api_key: self.zotero_api_key.clone(),
+            zotero_profile_dir: self.zotero_profile_dir.clone(),
         }
     }
 
@@ -480,6 +483,9 @@ impl EditorSession {
         self.master_expansion_redo = backup.master_expansion_redo;
         self.last_master_history_group = backup.last_master_history_group;
         self.mail_merge = backup.mail_merge;
+        self.zotero_config = backup.zotero_config;
+        self.zotero_api_key = backup.zotero_api_key;
+        self.zotero_profile_dir = backup.zotero_profile_dir;
         self.sync_store_signature_provider();
     }
 

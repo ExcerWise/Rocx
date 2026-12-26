@@ -13,6 +13,7 @@ use super::{
     TableSortSpec, TableWidthUnit, TextTableSeparator, TocEntry, TrackedTableCellPropertiesSpec,
     TrackedTablePropertiesSpec, TrackedTableRowPropertiesSpec,
 };
+use rocx_contracts::{ZoteroStyledParagraph, ZoteroStyledRun};
 
 mod editing_variants;
 
@@ -81,6 +82,46 @@ editing_variants::define_tree_doc_op! {
         /// Variable value (`Some(val)` sets/updates; `None` deletes).
         value: Option<String>,
     },
+    /// Inserts a Word-compatible `ADDIN ZOTERO_ITEM CSL_CITATION` complex field with rich runs.
+    InsertZoteroCitation {
+        /// Target paragraph [`NodeId`].
+        paragraph_id: NodeId,
+        /// UTF-16 insertion offset inside `paragraph_id`.
+        offset: usize,
+        /// Validated `ADDIN ZOTERO_ITEM CSL_CITATION {...}` instruction string.
+        instruction: String,
+        /// Formatted rich-text runs emitted as the cached field result.
+        runs: Vec<ZoteroStyledRun>,
+    },
+    /// Updates an existing `ADDIN ZOTERO_ITEM` citation instruction and/or rich-run result.
+    UpdateZoteroCitation {
+        /// Opening `<w:fldChar w:fldCharType="begin"/>` [`NodeId`].
+        begin_fld_char_id: NodeId,
+        /// Optional replacement instruction string (`None` preserves existing instruction).
+        instruction: Option<String>,
+        /// Replacement rich-text result runs.
+        runs: Vec<ZoteroStyledRun>,
+    },
+    /// Inserts a bare multi-paragraph `ADDIN ZOTERO_BIBL ... CSL_BIBLIOGRAPHY` field.
+    InsertZoteroBibliography {
+        /// Optional block [`NodeId`] after which to insert (`None` appends at body end).
+        insert_after_paragraph_id: Option<NodeId>,
+        /// Validated `ADDIN ZOTERO_BIBL {...} CSL_BIBLIOGRAPHY` instruction string.
+        instruction: String,
+        /// Formatted bibliography entry paragraphs.
+        paragraphs: Vec<ZoteroStyledParagraph>,
+    },
+    /// Replaces an existing `ADDIN ZOTERO_BIBL` field span (bare or SDT-wrapped).
+    ReplaceZoteroBibliography {
+        /// Opening `<w:fldChar w:fldCharType="begin"/>` [`NodeId`].
+        begin_fld_char_id: NodeId,
+        /// Optional replacement instruction string (`None` preserves existing options).
+        instruction: Option<String>,
+        /// Replacement bibliography entry paragraphs.
+        paragraphs: Vec<ZoteroStyledParagraph>,
+    },
+    /// Converts all `ADDIN ZOTERO_ITEM` and `ADDIN ZOTERO_BIBL` fields in the target part to plain rich text.
+    UnlinkZoteroFields,
     /// Inserts an inline or block content control (`w:sdt`).
     InsertContentControl {
         /// Target paragraph (inline mode when `range.is_some()`) or block anchor (`range.is_none()`).

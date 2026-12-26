@@ -17,6 +17,7 @@ pub mod query;
 pub mod review;
 pub mod script;
 pub mod types;
+pub mod zotero;
 
 pub use backend::{default_profile_dir, resolve_connect_key};
 pub use client::DocxClient;
@@ -36,6 +37,10 @@ pub use rocx_contracts::{
     MarkupViewMode, MergeConflictPolicy, NodeId, PageSize, PartId, PrivacyAuditReport,
     PrivacyScrubOptions, PrivacyScrubReport, RedactionMark, RedactionPdfOptions, RedactionStyle,
     RedactionTarget, ResourceLimits, RevisionChangeId, RevisionId, RevisionKind,
+    SecretCredential, ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem,
+    ZoteroCollectionSummary, ZoteroConfig, ZoteroConnectionMode, ZoteroConnectionState,
+    ZoteroConnectionStatus, ZoteroDocumentCitationInfo, ZoteroDocumentPrefs, ZoteroGroupSummary,
+    ZoteroItemSummary, ZoteroLocatorLabel, ZoteroNoteType, ZoteroStyledParagraph, ZoteroStyledRun,
 };
 pub use rocx_control_key::ControlKeyError;
 pub use rocx_fonts::FontRegistry;
@@ -73,3 +78,4 @@ pub use types::{
     TableQueryOptions, TextQueryOptions, ThesaurusEntry, ThesaurusSense, VersionEntryInfo,
     VersionListResult, VersionRestoreResult, WordCountMethod, WordCountStats, WordSpacingControl,
 };
+pub use zotero::ZoteroDocumentSummary;

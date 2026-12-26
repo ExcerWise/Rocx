@@ -2,8 +2,10 @@ use std::borrow::Cow;
 
 use crate::errors::StoreError;
 
+/// Returns `true` when `c` matches the XML 1.0 `Char` production.
 #[inline]
-const fn is_valid_xml_char(c: char) -> bool {
+#[must_use]
+pub const fn is_valid_xml_char(c: char) -> bool {
     matches!(
         c as u32,
         0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
@@ -13,6 +15,12 @@ const fn is_valid_xml_char(c: char) -> bool {
 /// Returns `true` when every character in `s` matches the XML 1.0 `Char` production.
 #[must_use]
 pub fn is_valid_xml_text(s: &str) -> bool {
+    if s.is_ascii() {
+        return s
+            .as_bytes()
+            .iter()
+            .all(|&b| b >= 0x20 || matches!(b, b'\t' | b'\n' | b'\r'));
+    }
     s.chars().all(is_valid_xml_char)
 }
 

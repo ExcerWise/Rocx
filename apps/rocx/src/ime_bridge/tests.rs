@@ -4,7 +4,7 @@ use rocx_contracts::CommandId;
 use rocx_layout::CaretPosition;
 use serde_json::json;
 
-use super::caret_to_window_bounds;
+use super::{DocumentImeController, caret_to_window_bounds};
 use crate::ui::canvas::DocumentViewportGeometry;
 
 #[test]
@@ -73,4 +73,66 @@ fn caret_rect_maps_to_window_bounds_across_zoom_scroll_and_centering() {
     assert!((f64::from(f32::from(b_15x.origin.x)) - expected_x).abs() < 0.02);
     assert!((f64::from(f32::from(b_15x.origin.y)) - expected_y).abs() < 0.02);
     assert!((f64::from(f32::from(b_15x.size.height)) - caret.height_pt * 1.5).abs() < 0.02);
+}
+
+#[test]
+fn ime_controller_wrappers_roundtrip_composition_bounds_and_hit_testing() {
+    let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+    assert!(DocumentImeController::replace_text_in_range(&mut session, None, "Hello IME").unwrap());
+    assert_eq!(
+        DocumentImeController::active_paragraph_text(&session).as_deref(),
+        Some("Hello IME")
+    );
+    assert_eq!(DocumentImeController::text_length_utf16(&session), Some(9));
+
+    let mut adjusted = None;
+    let slice = DocumentImeController::text_for_range(&session, 0..5, &mut adjusted);
+    assert_eq!(slice.as_deref(), Some("Hello"));
+    assert_eq!(adjusted, Some(0..5));
+
+    assert!(DocumentImeController::set_selected_text_range(
+        &mut session,
+        0..5
+    ));
+    let sel = DocumentImeController::selected_text_range(&session).expect("selected range");
+    assert_eq!(sel.range, 0..5);
+
+    assert!(
+        DocumentImeController::replace_and_mark_text_in_range(
+            &mut session,
+            Some(5..5),
+            " pre",
+            None
+        )
+        .unwrap()
+    );
+    assert!(DocumentImeController::marked_text_range(&session).is_some());
+    assert!(DocumentImeController::unmark_text(&mut session).unwrap());
+    assert_eq!(DocumentImeController::marked_text_range(&session), None);
+
+    let _ = session.ensure_layout().unwrap();
+    let layout = session.cached_layout().unwrap().clone();
+    let geom = DocumentViewportGeometry::from_layout(&layout, 1280.0, 1.0, 1.0);
+    let element_bounds = Bounds {
+        origin: point(px(10.0), px(20.0)),
+        size: size(px(1280.0), px(720.0)),
+    };
+    let bounds = DocumentImeController::bounds_for_range(
+        &mut session,
+        &geom,
+        0..5,
+        element_bounds,
+        (0.0, 0.0),
+    )
+    .expect("ime bounds");
+    assert!(bounds.size.height > px(0.0));
+
+    let hit_idx = DocumentImeController::character_index_for_point(
+        &mut session,
+        &geom,
+        bounds.origin,
+        element_bounds,
+        (0.0, 0.0),
+    );
+    assert!(hit_idx.is_some());
 }

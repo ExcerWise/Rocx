@@ -53,6 +53,7 @@ impl PrivacyInspectorDialogState {
                 || report.people_count > 0,
             strip_image_metadata: report.images_with_metadata > 0,
             preserve_accessibility_properties: false,
+            preserve_zotero_prefs: false,
         };
         Self {
             report,
@@ -89,6 +90,7 @@ impl PrivacyInspectorDialogState {
                 "stripRsids": self.scrub.strip_rsids,
                 "stripPrinterAndAuthorSettings": self.scrub.strip_printer_and_author_settings,
                 "stripImageMetadata": self.scrub.strip_image_metadata,
+                "preserveZoteroPrefs": self.scrub.preserve_zotero_prefs,
             }),
         ))
     }

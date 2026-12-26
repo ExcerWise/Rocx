@@ -59,17 +59,19 @@ pub fn sanitize_shortcut_name(raw: &str) -> Result<String, InstallError> {
             "shortcut name `{trimmed}` contains invalid filename characters"
         )));
     }
-    let stem = trimmed
-        .trim_end_matches([' ', '.'])
-        .split('.')
-        .next()
-        .unwrap_or("");
+    let sanitized = trimmed.trim_end_matches([' ', '.']);
+    if sanitized.is_empty() {
+        return Err(InstallError::InvalidInput(
+            "shortcut name cannot be empty".to_owned(),
+        ));
+    }
+    let stem = sanitized.split('.').next().unwrap_or("");
     if is_reserved_dos_name(stem) {
         return Err(InstallError::InvalidInput(format!(
             "shortcut name `{trimmed}` uses a reserved system filename"
         )));
     }
-    Ok(trimmed.trim_end_matches([' ', '.']).to_owned())
+    Ok(sanitized.to_owned())
 }
 
 fn is_reserved_dos_name(stem: &str) -> bool {
@@ -147,6 +149,7 @@ fn escape_desktop_token(raw: &str) -> String {
                 escaped.push(ch);
             }
             '%' => escaped.push_str("%%"),
+            '\r' | '\n' | '\0' => escaped.push(' '),
             _ => escaped.push(ch),
         }
     }
@@ -173,20 +176,37 @@ fn create_platform_shortcuts(
     clean_name: &str,
     subfolder: Option<&str>,
 ) -> Result<Vec<PathBuf>, InstallError> {
+    use crate::platform::windows::windows_lnk::resolve_user_known_folder;
     use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs};
-    use crate::platform::windows::windows_lnk::{create_windows_lnk, resolve_user_known_folder};
+    let start_menu_base = resolve_user_known_folder(&FOLDERID_Programs).or_else(|| {
+        std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs"))
+    });
+    let desktop_base = resolve_user_known_folder(&FOLDERID_Desktop).or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(|p| PathBuf::from(p).join("Desktop"))
+    });
+    create_windows_shortcuts_in_dirs(spec, clean_name, subfolder, start_menu_base, desktop_base)
+}
+
+#[cfg(target_os = "windows")]
+fn create_windows_shortcuts_in_dirs(
+    spec: &ShortcutSpec,
+    clean_name: &str,
+    subfolder: Option<&str>,
+    start_menu_base: Option<PathBuf>,
+    desktop_base: Option<PathBuf>,
+) -> Result<Vec<PathBuf>, InstallError> {
+    use crate::platform::windows::windows_lnk::create_windows_lnk;
     let args_str = format_windows_command_line_args(&spec.arguments);
     let args_opt = (!args_str.is_empty()).then_some(args_str.as_str());
     let mut created = Vec::new();
     let file_name = format!("{clean_name}.lnk");
 
     if spec.create_start_menu {
-        let base = resolve_user_known_folder(&FOLDERID_Programs)
-            .or_else(|| {
-                std::env::var_os("APPDATA")
-                    .filter(|v| !v.is_empty())
-                    .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs"))
-            })
+        let base = start_menu_base
             .ok_or_else(|| InstallError::Platform("Start Menu folder unavailable".to_owned()))?;
         let dir = subfolder.map_or(base.clone(), |sub| base.join(sub));
         let lnk = dir.join(&file_name);
@@ -201,12 +221,7 @@ fn create_platform_shortcuts(
         created.push(lnk);
     }
     if spec.create_desktop {
-        let desktop = resolve_user_known_folder(&FOLDERID_Desktop)
-            .or_else(|| {
-                std::env::var_os("USERPROFILE")
-                    .filter(|v| !v.is_empty())
-                    .map(|p| PathBuf::from(p).join("Desktop"))
-            })
+        let desktop = desktop_base
             .ok_or_else(|| InstallError::Platform("Desktop folder unavailable".to_owned()))?;
         let lnk = desktop.join(&file_name);
         create_windows_lnk(
@@ -333,7 +348,10 @@ mod tests {
 
     #[test]
     fn sanitizes_shortcut_names_and_rejects_unsafe_names() {
-        assert_eq!(sanitize_shortcut_name("  Client Work  ").unwrap(), "Client Work");
+        assert_eq!(
+            sanitize_shortcut_name("  Client Work  ").unwrap(),
+            "Client Work"
+        );
         assert!(sanitize_shortcut_name("").is_err());
         assert!(sanitize_shortcut_name("..").is_err());
         assert!(sanitize_shortcut_name("a/b").is_err());
@@ -342,6 +360,10 @@ mod tests {
         assert!(sanitize_shortcut_name("nul.txt").is_err());
         assert!(sanitize_shortcut_name("LPT1").is_err());
         assert!(sanitize_shortcut_name("bad:name").is_err());
+        assert!(sanitize_shortcut_name(". .").is_err());
+        assert!(sanitize_shortcut_name(".").is_err());
+        assert!(sanitize_shortcut_name(&"a".repeat(MAX_SHORTCUT_NAME_CHARS + 1)).is_err());
+        assert_eq!(sanitize_shortcut_name("Work. ").unwrap(), "Work");
     }
 
     #[test]
@@ -349,15 +371,19 @@ mod tests {
         let args = vec![
             "--workspace".to_owned(),
             r"C:\My Docs\client one.workspace".to_owned(),
+            String::new(),
+            r#"quote\"and\trail\"#.to_owned(),
         ];
-        assert_eq!(
-            format_windows_command_line_args(&args),
-            r#"--workspace "C:\My Docs\client one.workspace""#
+        let win_quoted = format_windows_command_line_args(&args);
+        assert!(win_quoted.starts_with(r#"--workspace "C:\My Docs\client one.workspace" """#));
+        assert!(win_quoted.contains(r#"\\\"and\trail\\""#));
+        let exec = format_desktop_exec(
+            Path::new("/opt/Rocx Pro/rocx-pro"),
+            &["100%$safe`x\nEvil=1\r\0".to_owned()],
         );
-        let exec = format_desktop_exec(Path::new("/opt/Rocx Pro/rocx-pro"), &args);
         assert!(exec.contains(r#""/opt/Rocx Pro/rocx-pro""#));
-        assert!(exec.contains(r#""--workspace""#));
-        assert!(exec.contains(r#"C:\\My Docs\\client one.workspace"#));
+        assert!(exec.contains(r#"100%%\$safe\`x Evil=1  "#));
+        assert!(!exec.contains('\n') && !exec.contains('\r') && !exec.contains('\0'));
     }
 
     #[test]
@@ -374,5 +400,73 @@ mod tests {
             start_menu_subfolder: None,
         };
         assert!(create_app_shortcuts(&spec).unwrap().is_empty());
+
+        let mut bad_name = spec.clone();
+        bad_name.create_desktop = true;
+        bad_name.name = "CON".to_owned();
+        assert!(create_app_shortcuts(&bad_name).is_err());
+
+        let mut bad_sub = spec.clone();
+        bad_sub.create_start_menu = true;
+        bad_sub.start_menu_subfolder = Some("..".to_owned());
+        assert!(create_app_shortcuts(&bad_sub).is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_shortcuts_in_dirs_creates_lnk_files_and_errors_when_missing_dirs() {
+        let root = std::env::temp_dir().join(format!("rocx-shortcut-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let start_dir = root.join("start");
+        let desk_dir = root.join("desktop");
+        let target = root.join("rocx.exe");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&target, b"MZ").unwrap();
+
+        let spec = ShortcutSpec {
+            name: "Client Work".to_owned(),
+            target_exe: target,
+            arguments: vec!["--workspace".to_owned(), "a b.ws".to_owned()],
+            working_dir: root.clone(),
+            description: "Test shortcut".to_owned(),
+            app_user_model_id: "dev.hefaistos68.rocx".to_owned(),
+            create_desktop: true,
+            create_start_menu: true,
+            start_menu_subfolder: Some("Rocx".to_owned()),
+        };
+
+        assert!(
+            create_windows_shortcuts_in_dirs(
+                &spec,
+                "Client Work",
+                Some("Rocx"),
+                None,
+                Some(desk_dir.clone())
+            )
+            .is_err()
+        );
+        assert!(
+            create_windows_shortcuts_in_dirs(
+                &spec,
+                "Client Work",
+                Some("Rocx"),
+                Some(start_dir.clone()),
+                None
+            )
+            .is_err()
+        );
+
+        let created = create_windows_shortcuts_in_dirs(
+            &spec,
+            "Client Work",
+            Some("Rocx"),
+            Some(start_dir.clone()),
+            Some(desk_dir.clone()),
+        )
+        .expect("create windows shortcuts in temp dirs");
+        assert_eq!(created.len(), 2);
+        assert!(start_dir.join("Rocx").join("Client Work.lnk").is_file());
+        assert!(desk_dir.join("Client Work.lnk").is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

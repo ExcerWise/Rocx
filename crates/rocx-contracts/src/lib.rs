@@ -207,3 +207,17 @@ pub const MAX_DISABLED_COMPLIANCE_RULES: usize = 512;
 mod tests;
 
 mod shape_preset_names;
+
+mod zotero;
+pub use self::zotero::{
+    MAX_ZOTERO_CITATIONS_PER_DOC, MAX_ZOTERO_CSL_BYTES, MAX_ZOTERO_ENDPOINT_BYTES,
+    MAX_ZOTERO_FIELD_JSON_BYTES, MAX_ZOTERO_ITEMS_PER_CLUSTER, MAX_ZOTERO_PREF_CHUNK_CHARS,
+    MAX_ZOTERO_PREF_XML_BYTES, MAX_ZOTERO_RESPONSE_BYTES, ZOTERO_CSL_CITATION_SCHEMA,
+    ZOTERO_DEFAULT_LOCALE, ZOTERO_DEFAULT_LOCAL_ENDPOINT, ZOTERO_DEFAULT_STYLE_ID,
+    ZOTERO_DEFAULT_TIMEOUT_MS, ZOTERO_MAX_TIMEOUT_MS, ZOTERO_MIN_TIMEOUT_MS,
+    ZOTERO_WEB_API_BASE_URL, ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem,
+    ZoteroCollectionSummary, ZoteroConfig, ZoteroConnectionMode, ZoteroConnectionState,
+    ZoteroConnectionStatus, ZoteroDocumentCitationInfo, ZoteroDocumentPrefs, ZoteroGroupSummary,
+    ZoteroItemSummary, ZoteroLocatorLabel, ZoteroNoteType, ZoteroStyledParagraph, ZoteroStyledRun,
+    validate_zotero_local_endpoint,
+};

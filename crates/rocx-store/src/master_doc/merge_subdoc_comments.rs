@@ -348,19 +348,7 @@ pub(super) fn resolve_main_related_part_id(
     rel_type: &str,
     fallback_path: &str,
 ) -> Option<PartId> {
-    let main_id = pkg.main_part_id();
-    for rel in pkg.relationships().for_owner(Some(main_id)) {
-        if rel.rel_type == rel_type
-            && rel.target_mode == TargetMode::Internal
-            && let Some(target) = &rel.resolved_target
-            && pkg.part(target).is_some()
-        {
-            return Some(target.clone());
-        }
-    }
-    PartId::new(fallback_path)
-        .ok()
-        .filter(|id| pkg.part(id).is_some())
+    crate::package_edit::find_main_rel_part_id(pkg, rel_type, fallback_path)
 }
 
 pub(super) fn ensure_owner_rel_to_part(

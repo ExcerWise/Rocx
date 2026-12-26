@@ -36,10 +36,6 @@ const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
 const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
 const EPUB_OPS_NS: &str = "http://www.idpf.org/2007/ops";
 
-const ZIP_LOCAL_HEADER_FIXED_LEN: usize = 30;
-const MAX_SNIFF_EXTRA_LEN: usize = 1_024;
-const MIMETYPE_NAME: &[u8] = b"mimetype";
-
 /// Lossy EPUB 2/3 (`.epub`) OCF codec.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EpubCodec;

@@ -290,6 +290,9 @@ impl EditorSession {
             master_expansion_redo: VecDeque::new(),
             last_master_history_group: None,
             mail_merge: SessionMailMergeState::default(),
+            zotero_config: args.config.zotero_config,
+            zotero_api_key: args.config.zotero_api_key,
+            zotero_profile_dir: args.config.zotero_profile_dir,
         })
     }
 

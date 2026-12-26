@@ -179,13 +179,17 @@ mod kinsoku_start_forbidden;
 use self::kinsoku_start_forbidden::{
     apply_split_outcome, atom_fits_with_overflow_punct, line_atoms_trimmed_and_spaces_w,
     measure_text_spaces_w, next_immediate_text_atom, peek_cross_atom_kinsoku_split,
-    resolve_line_top_punct_bonus, scan_linebreaks_for_split, should_prefer_whole_word_break,
+    resolve_line_top_punct_bonus, should_prefer_whole_word_break,
 };
 pub(crate) use self::kinsoku_start_forbidden::{
     collect_text_break_candidates, is_overflow_punct_enabled,
 };
 
 mod split_text_atom;
+#[cfg(test)]
+use self::consume_next_line::fast_prefix_definitely_overflows;
+#[cfg(test)]
+use self::split_text_atom::scan_linebreaks_for_split;
 use self::split_text_atom::{
     char_grid_slot_advance, collect_cjk_grid_utf16_offsets, collect_hangul_utf16_offsets,
     desired_word_spacing_scale, desired_ws_text_delta, hangul_fixed_width_pt, is_east_asian_script,

@@ -136,6 +136,30 @@ pub(super) const REFERENCES_SLOT_KEYTIPS: &[KeyTipEntry] = &[
         target: "bibliography.insertBibliography",
     },
     KeyTipEntry {
+        code: "ZC",
+        target: "zotero.addEditCitation",
+    },
+    KeyTipEntry {
+        code: "ZB",
+        target: "zotero.insertBibliography",
+    },
+    KeyTipEntry {
+        code: "ZR",
+        target: "zotero.refresh",
+    },
+    KeyTipEntry {
+        code: "ZP",
+        target: "zotero.documentPrefs",
+    },
+    KeyTipEntry {
+        code: "ZU",
+        target: "zotero.unlinkCitations",
+    },
+    KeyTipEntry {
+        code: "ZL",
+        target: "zotero.togglePane",
+    },
+    KeyTipEntry {
         code: "D",
         target: "master.manage",
     },

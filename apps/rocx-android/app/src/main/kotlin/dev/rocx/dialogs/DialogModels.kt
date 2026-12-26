@@ -111,6 +111,10 @@ sealed interface ActiveTabletDialog {
     data object About : ActiveTabletDialog
     data object RecoveryPrompt : ActiveTabletDialog
     data object UnsavedChangesPrompt : ActiveTabletDialog
+    data object ZoteroCitation : ActiveTabletDialog
+    data object ZoteroPrefs : ActiveTabletDialog
+    data object ZoteroUnlinkConfirm : ActiveTabletDialog
+    data object ZoteroSettings : ActiveTabletDialog
 }
 
 /**
@@ -179,6 +183,10 @@ object DialogSlotRouter {
         "file.properties" to ActiveTabletDialog.DocumentProperties,
         "app.settings" to ActiveTabletDialog.Settings,
         "help.about" to ActiveTabletDialog.About,
+        "zotero.addEditCitation" to ActiveTabletDialog.ZoteroCitation,
+        "zotero.documentPrefs" to ActiveTabletDialog.ZoteroPrefs,
+        "zotero.unlinkCitations" to ActiveTabletDialog.ZoteroUnlinkConfirm,
+        "zotero.togglePane" to ActiveTabletDialog.ZoteroSettings,
     )
 
     fun dialogForSlotId(slotId: String): ActiveTabletDialog? = slotToDialog[slotId.trim()]

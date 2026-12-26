@@ -407,10 +407,19 @@ pub(super) fn parse_emfplus_image(
     if stride < row_bytes {
         return None;
     }
+    let height_usize = height as usize;
+    let needed_payload = height_usize
+        .checked_sub(1)?
+        .checked_mul(stride)?
+        .checked_add(row_bytes)?;
+    if payload.len() < needed_payload {
+        return None;
+    }
     let mut rgba = vec![0_u8; total * 4];
-    for y in 0..height as usize {
+    for y in 0..height_usize {
         let row_start = y.checked_mul(stride)?;
-        let row = payload.get(row_start..row_start + row_bytes)?;
+        let row_end = row_start.checked_add(row_bytes)?;
+        let row = payload.get(row_start..row_end)?;
         for x in 0..width as usize {
             let dst = (y * width as usize + x) * 4;
             let src = x * bpp_bytes;
@@ -477,13 +486,11 @@ pub(super) fn read_xform_24(p: &[u8]) -> Option<[f64; 6]> {
 }
 
 pub(super) fn read_rects(p: &[u8], count: usize, compressed: bool) -> Vec<[f64; 4]> {
-    let mut out = Vec::with_capacity(count);
     let stride = if compressed { 8 } else { 16 };
-    for i in 0..count {
+    let actual_count = count.min(p.len() / stride);
+    let mut out = Vec::with_capacity(actual_count);
+    for i in 0..actual_count {
         let off = i * stride;
-        if off + stride > p.len() {
-            break;
-        }
         if compressed {
             let x = f64::from(read_le_i16(p, off).unwrap_or(0));
             let y = f64::from(read_le_i16(p, off + 2).unwrap_or(0));
@@ -504,13 +511,11 @@ pub(super) fn read_rects(p: &[u8], count: usize, compressed: bool) -> Vec<[f64; 
 }
 
 pub(super) fn read_points(p: &[u8], count: usize, compressed: bool) -> Vec<(f64, f64)> {
-    let mut out = Vec::with_capacity(count);
     let stride = if compressed { 4 } else { 8 };
-    for i in 0..count {
+    let actual_count = count.min(p.len() / stride);
+    let mut out = Vec::with_capacity(actual_count);
+    for i in 0..actual_count {
         let off = i * stride;
-        if off + stride > p.len() {
-            break;
-        }
         if compressed {
             let x = f64::from(read_le_i16(p, off).unwrap_or(0));
             let y = f64::from(read_le_i16(p, off + 2).unwrap_or(0));

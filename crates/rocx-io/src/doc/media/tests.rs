@@ -362,3 +362,33 @@ fn compacts_large_metafile_to_lossless_png_and_preserves_small_or_raster_inputs(
     assert_eq!(mime_jpg, "image/jpeg");
     assert_eq!(bytes_jpg.len(), big_emf.len());
 }
+
+#[test]
+fn wmf_placeable_header_handles_extreme_i32_bounds_without_overflow() {
+    let raw_wmf = minimal_std_wmf();
+    let blip = build_odraw_metafile_blip(
+        0xF01B,
+        0x0216,
+        u32::try_from(raw_wmf.len()).unwrap(),
+        (i32::MIN, i32::MIN, i32::MAX, i32::MAX),
+        914_400,
+        0xFE,
+        &raw_wmf,
+    );
+    let picf = wrap_picf(100, 1440, 720, (0, 0, 0, 0), &blip);
+    let mut warnings = WarningCollector::new(16);
+    let img = extract_inline_image(
+        &picf,
+        0,
+        &ResourceLimits::default(),
+        0,
+        &CancellationToken::new(),
+        &mut warnings,
+    )
+    .expect("extreme bounds must not error")
+    .expect("WMF extracted");
+    assert_eq!(img.ext, "wmf");
+    assert!(img.bytes.starts_with(&0x9AC6_CDD7u32.to_le_bytes()));
+    let inch = u16::from_le_bytes([img.bytes[14], img.bytes[15]]);
+    assert_eq!(inch, u16::MAX);
+}

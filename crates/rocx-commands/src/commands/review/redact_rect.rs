@@ -163,6 +163,7 @@ pub(super) fn parse_privacy_scrub_options(
         "stripPrinterAndAuthorSettings",
         "stripImageMetadata",
         "preserveAccessibilityProperties",
+        "preserveZoteroPrefs",
     ];
     reject_unknown_keys(map, &allowed)?;
     let explicit_toggle = allowed[1..9].iter().any(|k| map.contains_key(*k));
@@ -198,6 +199,9 @@ pub(super) fn parse_privacy_scrub_options(
     }
     if let Some(v) = opt_bool(map, "preserveAccessibilityProperties")? {
         opts.preserve_accessibility_properties = v;
+    }
+    if let Some(v) = opt_bool(map, "preserveZoteroPrefs")? {
+        opts.preserve_zotero_prefs = v;
     }
     Ok(opts)
 }

@@ -203,7 +203,12 @@ pub(super) fn reg_query_string(root: HKEY, subkey: &str, name: Option<&str>) -> 
             &mut byte_len,
         )
     };
-    if probe != ERROR_SUCCESS || byte_len == 0 || (ty != REG_SZ && ty != REG_EXPAND_SZ) {
+    const MAX_REG_STRING_BYTES: u32 = 64 * 1024;
+    if probe != ERROR_SUCCESS
+        || byte_len == 0
+        || byte_len > MAX_REG_STRING_BYTES
+        || (ty != REG_SZ && ty != REG_EXPAND_SZ)
+    {
         unsafe {
             RegCloseKey(key);
         }
@@ -225,7 +230,8 @@ pub(super) fn reg_query_string(root: HKEY, subkey: &str, name: Option<&str>) -> 
         RegCloseKey(key);
     }
     if status == ERROR_SUCCESS {
-        Some(from_wide_slice(&buf))
+        let actual_words = (byte_len as usize / 2).min(buf.len());
+        Some(from_wide_slice(&buf[..actual_words]))
     } else {
         None
     }
@@ -289,12 +295,13 @@ pub(super) fn broadcast_environment_change() {
 
 pub(super) fn register_prog_id(
     root: HKEY,
+    classes_prefix: &str,
     identity: &InstallIdentity,
     spec: &DocumentAssociationSpec,
     desktop_exe: &Path,
 ) -> Result<(), InstallError> {
     let prog_id = identity.windows_prog_id(spec);
-    let base = format!("Software\\Classes\\{prog_id}");
+    let base = format!("{classes_prefix}\\{prog_id}");
     let exe_str = desktop_exe.to_string_lossy();
     let icon_val = format!("{exe_str},0");
 
@@ -331,20 +338,21 @@ pub(super) fn register_prog_id(
 
 pub(super) fn unregister_prog_id_and_exts(
     root: HKEY,
+    classes_prefix: &str,
     identity: &InstallIdentity,
     spec: &DocumentAssociationSpec,
     cap_assoc_key: &str,
     supported_types_key: &str,
 ) -> Result<(), InstallError> {
     let prog_id = identity.windows_prog_id(spec);
-    reg_delete_tree(root, &format!("Software\\Classes\\{prog_id}"))?;
+    reg_delete_tree(root, &format!("{classes_prefix}\\{prog_id}"))?;
     for ext in spec.extensions {
         let dotted = format!(".{ext}");
         reg_delete_value(root, cap_assoc_key, &dotted);
         reg_delete_value(root, supported_types_key, &dotted);
         reg_delete_value(
             root,
-            &format!("Software\\Classes\\{dotted}\\OpenWithProgids"),
+            &format!("{classes_prefix}\\{dotted}\\OpenWithProgids"),
             &prog_id,
         );
     }
@@ -415,12 +423,13 @@ pub(super) unsafe fn property_store_commit(obj: *mut ComObject) -> HRESULT {
 
 pub(super) fn register_extra_association(
     root: HKEY,
+    classes_prefix: &str,
     identity: &InstallIdentity,
     extra: &crate::catalog::ExtraFileAssociation,
     desktop_exe: &Path,
 ) -> Result<(), InstallError> {
     let prog_id = format!("{}.{}", identity.prog_id_prefix, extra.prog_id_suffix);
-    let base = format!("Software\\Classes\\{prog_id}");
+    let base = format!("{classes_prefix}\\{prog_id}");
     let exe_str = desktop_exe.to_string_lossy();
     let icon_val = format!("{exe_str},0");
     let cmd = if extra.open_arg_prefix.is_empty() {
@@ -434,10 +443,10 @@ pub(super) fn register_extra_association(
     reg_set_sz(root, &format!("{base}\\shell\\open\\command"), None, &cmd)?;
 
     let dotted = format!(".{}", extra.extension);
-    reg_set_sz(root, &format!("Software\\Classes\\{dotted}"), None, &prog_id)?;
+    reg_set_sz(root, &format!("{classes_prefix}\\{dotted}"), None, &prog_id)?;
     reg_set_empty_none(
         root,
-        &format!("Software\\Classes\\{dotted}\\OpenWithProgids"),
+        &format!("{classes_prefix}\\{dotted}\\OpenWithProgids"),
         &prog_id,
     )?;
     Ok(())
@@ -445,6 +454,7 @@ pub(super) fn register_extra_association(
 
 pub(super) fn unregister_extra_association(
     root: HKEY,
+    classes_prefix: &str,
     identity: &InstallIdentity,
     extra: &crate::catalog::ExtraFileAssociation,
 ) -> Result<(), InstallError> {
@@ -452,10 +462,10 @@ pub(super) fn unregister_extra_association(
     let dotted = format!(".{}", extra.extension);
     reg_delete_value(
         root,
-        &format!("Software\\Classes\\{dotted}\\OpenWithProgids"),
+        &format!("{classes_prefix}\\{dotted}\\OpenWithProgids"),
         &prog_id,
     );
-    reg_delete_tree(root, &format!("Software\\Classes\\{prog_id}"))?;
+    reg_delete_tree(root, &format!("{classes_prefix}\\{prog_id}"))?;
     Ok(())
 }
 
@@ -467,7 +477,9 @@ pub(crate) fn create_windows_lnk(
     description: &str,
     app_user_model_id: &str,
 ) -> Result<(), InstallError> {
-    if let Some(parent) = lnk_path.parent() {
+    if let Some(parent) = lnk_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent)?;
     }
 

@@ -180,9 +180,7 @@ pub(crate) fn extract_inline_image(
 
     // OfficeArt FBSE + Blip (mm == 0x0066 or inline blip at payload).
     if let Some(blip) = find_embedded_raster_blip(payload) {
-        return validate_extracted_image(
-            blip, width_emu, height_emu, cap, "raster", warnings,
-        );
+        return validate_extracted_image(blip, width_emu, height_emu, cap, "raster", warnings);
     }
 
     if let Some(meta_blip) = find_embedded_metafile_blip(payload, mm, cap)? {
@@ -438,7 +436,7 @@ fn wrap_aldus_placeable_wmf(raw_wmf: &[u8], bounds: (i32, i32, i32, i32), pt_w: 
     let r16 = bounds.2.clamp(min_i16, max_i16) as i16;
     let b16 = bounds.3.clamp(min_i16, max_i16) as i16;
     let inch: u16 = if pt_w > 0 {
-        ((f64::from(bounds.2 - bounds.0) * 914_400.0) / f64::from(pt_w))
+        (((f64::from(bounds.2) - f64::from(bounds.0)) * 914_400.0) / f64::from(pt_w))
             .round()
             .clamp(1.0, 65_535.0) as u16
     } else {

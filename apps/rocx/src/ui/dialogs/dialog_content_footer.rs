@@ -217,6 +217,9 @@ pub fn dialog_title_for_kind(dialog: &ActiveDialog, cat: &Catalog) -> String {
         ActiveDialog::ImportNotices => cat.translate("dialogs.importNotices.title"),
         ActiveDialog::FontViewer => cat.translate("fontViewer.title"),
         ActiveDialog::MailMerge => cat.translate("dialogs.mailMerge.title"),
+        ActiveDialog::ZoteroCitation => cat.translate("dialogs.zotero.citationTitle"),
+        ActiveDialog::ZoteroPrefs => cat.translate("dialogs.zotero.prefsTitle"),
+        ActiveDialog::ZoteroUnlinkConfirm => cat.translate("dialogs.zotero.unlinkTitle"),
         ActiveDialog::InsertTable => cat.translate("dialogs.insertTable.dialogTitle"),
         ActiveDialog::ColorPicker => cat.translate("colorPicker.dialogTitle"),
         ActiveDialog::UpdateCheck => cat.translate("update.title"),
@@ -283,6 +286,9 @@ pub(super) const fn dialog_width_for_kind(dialog: &ActiveDialog) -> f32 {
         ActiveDialog::ColorPicker => color_picker::COLOR_PICKER_DIALOG_WIDTH_PX,
         ActiveDialog::FontViewer => font_viewer::FONT_VIEWER_DIALOG_WIDTH_PX,
         ActiveDialog::MailMerge => mail_merge_dialog::MAIL_MERGE_DIALOG_WIDTH_PX,
+        ActiveDialog::ZoteroCitation => zotero_dialogs::ZOTERO_CITATION_DIALOG_WIDTH_PX,
+        ActiveDialog::ZoteroPrefs => zotero_dialogs::ZOTERO_PREFS_DIALOG_WIDTH_PX,
+        ActiveDialog::ZoteroUnlinkConfirm => zotero_dialogs::ZOTERO_UNLINK_DIALOG_WIDTH_PX,
         ActiveDialog::Compliance => compliance_dialog::COMPLIANCE_DIALOG_WIDTH_PX,
         ActiveDialog::ComplianceCorrect => compliance_dialog::COMPLIANCE_CORRECT_DIALOG_WIDTH_PX,
         ActiveDialog::LanguagesOverview => {
@@ -529,6 +535,13 @@ pub(super) fn build_dialog_content_and_footer(
         }
         ActiveDialog::FontViewer => font_viewer::build_font_viewer_dialog(ws, weak, cat, cx),
         ActiveDialog::MailMerge => mail_merge_dialog::build_mail_merge_dialog(ws, weak, cat, cx),
+        ActiveDialog::ZoteroCitation => {
+            zotero_dialogs::build_zotero_citation_dialog(ws, weak, cat, cx)
+        }
+        ActiveDialog::ZoteroPrefs => zotero_dialogs::build_zotero_prefs_dialog(ws, weak, cat, cx),
+        ActiveDialog::ZoteroUnlinkConfirm => {
+            zotero_dialogs::build_zotero_unlink_dialog(ws, weak, cat, cx)
+        }
         ActiveDialog::InsertTable => {
             formatting_dialogs::build_insert_table_dialog(ws, weak, cat, cx)
         }

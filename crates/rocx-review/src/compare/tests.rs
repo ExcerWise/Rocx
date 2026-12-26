@@ -448,3 +448,27 @@ fn resolve_para_list_num_fmt(pkg: &OoxmlPackage, para: &OoxmlElement) -> Option<
 
 mod compare_identical_packages;
 mod compare_syncs_refs;
+
+#[test]
+fn row_logical_col_count_saturates_extreme_grid_spans_without_overflow() {
+    use rocx_contracts::{PartId, ResourceLimits};
+    use rocx_store::{WML_NS, WarningCollector, build_ooxml_part, read_xml_bounded};
+
+    let max = usize::MAX;
+    let xml = format!(
+        r#"<w:tr xmlns:w="{WML_NS}"><w:tc><w:tcPr><w:gridSpan w:val="{max}"/></w:tcPr><w:p/></w:tc><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc></w:tr>"#
+    );
+    let raw = read_xml_bounded(xml.as_bytes(), &ResourceLimits::DEFAULT).expect("parse tr");
+    let mut warnings = WarningCollector::new(8);
+    let part = build_ooxml_part(
+        PartId::new("word/document.xml").expect("part id"),
+        "application/xml",
+        &raw,
+        &mut warnings,
+    )
+    .expect("build part");
+    assert_eq!(
+        super::diff_table::row_logical_col_count(&part.root),
+        usize::MAX
+    );
+}

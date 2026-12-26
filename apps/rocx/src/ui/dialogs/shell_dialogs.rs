@@ -109,6 +109,9 @@ use self::import_notices_dialog::{
 mod settings;
 pub(super) use self::settings::build_settings_dialog;
 
+mod settings_references;
+use self::settings_references::build_settings_references_tab;
+
 mod pack;
 #[cfg(test)]
 use self::pack::format_catalog_size;
@@ -165,18 +168,20 @@ pub enum SettingsTab {
     Appearance,
     Editing,
     Proofing,
+    References,
     Keyboard,
     FileAssociations,
     Features,
 }
 
 impl SettingsTab {
-    /// All 7 tabs in vertical rail order.
-    pub const ALL: [Self; 7] = [
+    /// All 8 tabs in vertical rail order.
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Appearance,
         Self::Editing,
         Self::Proofing,
+        Self::References,
         Self::Keyboard,
         Self::FileAssociations,
         Self::Features,
@@ -190,6 +195,7 @@ impl SettingsTab {
             Self::Appearance => "dialogs.settings.appearanceTab",
             Self::Editing => "dialogs.settings.editingTab",
             Self::Proofing => "dialogs.settings.proofingTab",
+            Self::References => "dialogs.settings.referencesTab",
             Self::Keyboard => "dialogs.settings.keyboardTab",
             Self::FileAssociations => "dialogs.settings.fileAssociationsTab",
             Self::Features => "dialogs.settings.featuresTab",
@@ -202,6 +208,7 @@ impl SettingsTab {
             Self::Appearance => IconName::Palette,
             Self::Editing => IconName::FilePenLine,
             Self::Proofing => IconName::SpellCheck,
+            Self::References => IconName::BookOpen,
             Self::Keyboard => IconName::Settings,
             Self::FileAssociations => IconName::FileText,
             Self::Features => IconName::Sparkles,

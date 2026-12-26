@@ -1,15 +1,13 @@
 use super::{
-    Arc, ArticleAnRule, BTreeMap, BTreeSet, CachedProofEntry, ComplianceConfig, CompliancePackInfo,
-    ComplianceRegistry, ComplianceRuleSummary, ConfusedWordsRule, CustomDictionary,
-    DictionaryPackInfo, DictionaryProvider, DictionaryRegistry, DoubleSpaceRule, HashMap,
+    Arc, BTreeMap, BTreeSet, BuiltinProofRule, CachedProofEntry, ComplianceConfig,
+    CompliancePackInfo, ComplianceRegistry, ComplianceRuleSummary, CustomDictionary,
+    DictionaryPackInfo, DictionaryProvider, DictionaryRegistry, FlattenedParagraph, HashMap,
     HyphenatorRegistry, LanguageTag, LanguageToolConfig, LiangHyphenator,
     MAX_IGNORED_COMPLIANCE_OCCURRENCES, MAX_PROOF_CACHE_ENTRIES, MAX_SPANS_PER_PARAGRAPH,
-    MAX_SUGGESTION_CACHE_ENTRIES, MAX_SUGGESTIONS_PER_WORD, MixedCaseWordRule,
-    MultilingualPunctuationRule, NodeId, PassiveVoiceRule, Path, ProofCategory, ProofEngine,
-    ProofError, ProofRule, ProofRuleConfig, ProofRunInput, ProofSpan, PunctuationSpacingRule,
-    RepeatedPunctuationRule, RepeatedWordRule, SentenceCapitalizationRule, SubjectVerbCommonRule,
-    ThesaurusEntry, ThesaurusIndex, ThesaurusRegistry, TypographyQuotesDashesRule,
-    UnpairedBracketsRule, WordinessRule, validate_languagetool_endpoint,
+    MAX_SUGGESTION_CACHE_ENTRIES, MAX_SUGGESTIONS_PER_WORD, NodeId, ParagraphRuleContext, Path,
+    ProofCategory, ProofEngine, ProofError, ProofRule, ProofRuleConfig, ProofRunInput, ProofSpan,
+    RegisteredRule, ThesaurusEntry, ThesaurusIndex, ThesaurusRegistry,
+    validate_languagetool_endpoint,
 };
 
 impl ProofEngine {
@@ -230,32 +228,16 @@ impl ProofEngine {
 
     /// Registers an extensible [`ProofRule`] to run alongside spellchecking, invalidating cached spans.
     pub fn register_rule(&mut self, rule: Box<dyn ProofRule>) {
-        self.rules.push(rule);
+        self.rules.push(RegisteredRule::Custom(rule));
         self.clear_cache();
     }
 
     /// Registers all 14 built-in grammar and style rules without duplicating rule IDs, invalidating cached spans.
     pub fn register_builtin_grammar_rules(&mut self) {
-        let builtins: Vec<Box<dyn ProofRule>> = vec![
-            Box::new(RepeatedWordRule),
-            Box::new(ArticleAnRule),
-            Box::new(SentenceCapitalizationRule),
-            Box::new(UnpairedBracketsRule),
-            Box::new(MixedCaseWordRule),
-            Box::new(SubjectVerbCommonRule),
-            Box::new(ConfusedWordsRule),
-            Box::new(MultilingualPunctuationRule),
-            Box::new(DoubleSpaceRule),
-            Box::new(PunctuationSpacingRule),
-            Box::new(RepeatedPunctuationRule),
-            Box::new(PassiveVoiceRule),
-            Box::new(WordinessRule),
-            Box::new(TypographyQuotesDashesRule),
-        ];
         let mut changed = false;
-        for rule in builtins {
+        for rule in BuiltinProofRule::ALL {
             if !self.rules.iter().any(|existing| existing.id() == rule.id()) {
-                self.rules.push(rule);
+                self.rules.push(RegisteredRule::Builtin(rule));
                 changed = true;
             }
         }
@@ -575,7 +557,7 @@ impl ProofEngine {
     /// Computes up to `MAX_SUGGESTIONS_PER_WORD` spelling suggestions for `word` under `lang`,
     /// backed by a bounded per-dictionary cache.
     pub fn suggest_word(&mut self, word: &str, lang: &LanguageTag) -> Vec<String> {
-        let Some((dict_key, _)) = self.resolve_dictionary_with_key(lang) else {
+        let Some((dict_key, dict)) = self.resolve_dictionary_with_key(lang) else {
             return Vec::new();
         };
         let cache_key = (dict_key.to_owned(), word.to_owned());
@@ -583,9 +565,7 @@ impl ProofEngine {
             return cached.to_vec();
         }
         let mut suggestions = Vec::new();
-        if let Some((_, dict)) = self.resolve_dictionary_with_key(lang) {
-            dict.suggest(word, &mut suggestions);
-        }
+        dict.suggest(word, &mut suggestions);
         suggestions.truncate(MAX_SUGGESTIONS_PER_WORD);
         if self.suggestion_cache.len() >= MAX_SUGGESTION_CACHE_ENTRIES {
             self.suggestion_cache.clear();
@@ -694,14 +674,16 @@ impl ProofEngine {
         {
             return Some((k.as_str(), en_us.as_ref()));
         }
-        let prefix = format!("{primary}-");
         self.dictionaries
             .iter()
-            .find(|(key, _)| key.starts_with(&prefix))
+            .find(|(key, _)| {
+                key.strip_prefix(primary)
+                    .is_some_and(|rest| rest.starts_with('-'))
+            })
             .map(|(k, provider)| (k.as_str(), provider.as_ref()))
     }
 
-    pub(super) fn is_rule_active(&self, rule: &dyn ProofRule) -> bool {
+    pub(super) fn is_rule_active(&self, rule: &RegisteredRule) -> bool {
         let category_enabled = match rule.category() {
             ProofCategory::Spelling => self.rule_config.check_spelling,
             ProofCategory::Grammar => self.rule_config.check_grammar,
@@ -753,16 +735,21 @@ impl ProofEngine {
         &self,
         paragraph_id: NodeId,
         runs: &[ProofRunInput<'_>],
+        flattened: &FlattenedParagraph,
         spans: &mut Vec<ProofSpan>,
     ) {
+        let mut ctx = ParagraphRuleContext::new(flattened);
         for rule in &self.rules {
             if spans.len() >= MAX_SPANS_PER_PARAGRAPH {
                 break;
             }
-            if !self.is_rule_active(rule.as_ref()) {
+            if !self.is_rule_active(rule) {
                 continue;
             }
-            rule.check_paragraph(paragraph_id, runs, spans);
+            match rule {
+                RegisteredRule::Builtin(builtin) => builtin.check(paragraph_id, &mut ctx, spans),
+                RegisteredRule::Custom(custom) => custom.check_paragraph(paragraph_id, runs, spans),
+            }
             if spans.len() > MAX_SPANS_PER_PARAGRAPH {
                 spans.truncate(MAX_SPANS_PER_PARAGRAPH);
                 break;

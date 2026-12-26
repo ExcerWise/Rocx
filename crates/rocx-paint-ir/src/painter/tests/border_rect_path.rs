@@ -680,3 +680,135 @@ fn picture_bullet_resolves_numbering_rels_and_emits_draw_image() {
     assert!((draw_images[1].width() - 12.0).abs() < 0.01);
     assert!((draw_images[1].height() - 12.0).abs() < 0.01);
 }
+
+#[test]
+fn styled_border_geometry_covers_all_compound_wave_inset_and_orientation_variants() {
+    use super::super::styled_border_geometry::{
+        build_wave_segment_path, emit_styled_border_geometry, tint_border_color,
+    };
+    use crate::{PageDisplayList, Rgba8};
+
+    let base = Rgba8::rgb(0x40, 0x80, 0xC0);
+    assert!(tint_border_color(base, true).r > base.r);
+    assert!(tint_border_color(base, false).r < base.r);
+
+    // Degenerate zero-length wave falls back to 2-point segment without NaN.
+    let zero_wave = build_wave_segment_path(
+        kurbo::Point::new(10.0, 10.0),
+        kurbo::Point::new(10.0, 10.0),
+        0.0,
+        1.0,
+        1.0,
+        2.0,
+        0.0,
+    );
+    assert_eq!(zero_wave.elements().len(), 2);
+
+    let mut horiz = kurbo::BezPath::new();
+    horiz.move_to((10.0, 20.0));
+    horiz.line_to((110.0, 20.0));
+    let mut vert = kurbo::BezPath::new();
+    vert.move_to((20.0, 10.0));
+    vert.line_to((20.0, 90.0));
+    let mut diag = kurbo::BezPath::new();
+    diag.move_to((10.0, 10.0));
+    diag.line_to((60.0, 60.0));
+
+    let styles = [
+        "triple",
+        "thinThickSmallGap",
+        "thinThickMediumGap",
+        "thinThickLargeGap",
+        "thickThinSmallGap",
+        "thickThinMediumGap",
+        "thickThinLargeGap",
+        "thinThickThinSmallGap",
+        "thinThickThinMediumGap",
+        "thinThickThinLargeGap",
+        "inset",
+        "outset",
+        "wave",
+        "doubleWave",
+        "dashed",
+        "dotted",
+        "dotDash",
+        "dotDotDash",
+        "double",
+        "single",
+    ];
+
+    for path in [&horiz, &vert, &diag] {
+        for style in styles {
+            let mut list = PageDisplayList::new(0, 200.0, 200.0).unwrap();
+            emit_styled_border_geometry(style, path, base, 2.0, &mut list);
+            assert!(
+                !list.commands.is_empty(),
+                "border style `{style}` must emit at least one stroke command"
+            );
+        }
+    }
+}
+
+#[test]
+fn procedural_shape_fill_covers_gradient_radial_pattern_and_degenerate_rect() {
+    use rocx_layout::{GradientStop, RgbColor, ShapeFill};
+
+    use super::super::paint_shape_fill::paint_procedural_shape_fill;
+    use crate::PageDisplayList;
+
+    let stops = Arc::from([
+        GradientStop {
+            pos: 0.0,
+            color: RgbColor { r: 255, g: 0, b: 0 },
+            alpha: 1.0,
+        },
+        GradientStop {
+            pos: 1.0,
+            color: RgbColor { r: 0, g: 0, b: 255 },
+            alpha: 1.0,
+        },
+    ]);
+    let linear = ShapeFill::LinearGradient {
+        angle_deg: 45.0,
+        stops: Arc::clone(&stops),
+    };
+    let radial = ShapeFill::RadialGradient {
+        center_x: 0.5,
+        center_y: 0.5,
+        stops,
+    };
+    let pattern = ShapeFill::Pattern {
+        preset: Arc::from("pct25"),
+        fg_color: RgbColor { r: 0, g: 0, b: 0 },
+        fg_alpha: 1.0,
+        bg_color: RgbColor {
+            r: 255,
+            g: 255,
+            b: 255,
+        },
+        bg_alpha: 0.5,
+    };
+
+    let mut empty_list = PageDisplayList::new(0, 100.0, 100.0).unwrap();
+    paint_procedural_shape_fill(
+        kurbo::Rect::new(0.0, 0.0, 0.0, 10.0),
+        None,
+        &linear,
+        &mut empty_list,
+    );
+    assert!(empty_list.commands.is_empty());
+
+    let rect = kurbo::Rect::new(10.0, 10.0, 60.0, 50.0);
+    let mut vp = kurbo::BezPath::new();
+    vp.move_to((0.0, 0.0));
+    vp.line_to((1.0, 0.0));
+    vp.line_to((0.5, 1.0));
+    vp.close_path();
+
+    for fill in [&linear, &radial, &pattern] {
+        let mut list = PageDisplayList::new(0, 100.0, 100.0).unwrap();
+        paint_procedural_shape_fill(rect, None, fill, &mut list);
+        paint_procedural_shape_fill(rect, Some(&vp), fill, &mut list);
+        assert_eq!(list.commands.len(), 2);
+    }
+}

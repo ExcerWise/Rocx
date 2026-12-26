@@ -99,7 +99,10 @@ impl std::fmt::Debug for SandboxedDocumentLoader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SandboxedDocumentLoader")
             .field("explicit_worker_exe", &self.explicit_worker_exe)
-            .field("has_capability_provider", &self.capability_provider.is_some())
+            .field(
+                "has_capability_provider",
+                &self.capability_provider.is_some(),
+            )
             .field("has_transport", &self.transport.is_some())
             .finish()
     }
@@ -534,10 +537,7 @@ fn run_transport_request(
     })
 }
 
-fn validate_extra_args(
-    extra_args: &[String],
-    policy: &SandboxPolicy,
-) -> Result<(), SandboxError> {
+fn validate_extra_args(extra_args: &[String], policy: &SandboxPolicy) -> Result<(), SandboxError> {
     if extra_args.len() > MAX_EXTRA_ARGS {
         return Err(SandboxError {
             kind: SandboxFailureKind::ProtocolViolation,
@@ -699,7 +699,7 @@ fn interpret_worker_outcome(
                 return Err(frame_err);
             }
             Err(SandboxError {
-                kind: classify_abnormal_exit_code(code),
+                kind: classify_termination_code(code),
                 detail: format!("sandbox worker terminated abnormally ({exit_status})"),
                 exit_status: Some(exit_status.to_string()),
                 tier: policy.tier,
@@ -707,7 +707,7 @@ fn interpret_worker_outcome(
             })
         }
         WorkerExitStatus::TerminatedBySignal(sig) => Err(SandboxError {
-            kind: classify_signal_code(sig),
+            kind: classify_termination_code(sig),
             detail: format!("sandbox worker crashed or was terminated by OS ({exit_status})"),
             exit_status: Some(exit_status.to_string()),
             tier: policy.tier,
@@ -723,18 +723,9 @@ fn interpret_worker_outcome(
     }
 }
 
-const fn classify_abnormal_exit_code(code: i32) -> SandboxFailureKind {
+const fn classify_termination_code(code: i32) -> SandboxFailureKind {
     // Windows NTSTATUS OOM / commit exhaustion vs stack overflow / access violation.
     let u = code as u32;
-    if u == 0xC000_0017 || u == 0xC000_012D {
-        SandboxFailureKind::MemoryLimitExceeded
-    } else {
-        SandboxFailureKind::WorkerCrashed
-    }
-}
-
-const fn classify_signal_code(sig: i32) -> SandboxFailureKind {
-    let u = sig as u32;
     if u == 0xC000_0017 || u == 0xC000_012D {
         SandboxFailureKind::MemoryLimitExceeded
     } else {

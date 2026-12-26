@@ -22,7 +22,13 @@ pub const UD_NHI_COMMIT: &str = "4d846845d2bc1e86c221471a63f54426f9695c7c";
 pub const UNIMORPH_NAV_COMMIT: &str = "7ca00e86d03bbd3aaedd5291c53b3813ef521832";
 
 /// Upstream `.lexc` source descriptor: `(id, repo, commit, path, license)`.
-pub type LexcSource = (&'static str, &'static str, &'static str, &'static str, &'static str);
+pub type LexcSource = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
 
 /// Specification of a North American Indigenous language target compiled into the pack.
 #[derive(Debug, Clone, Copy)]
@@ -94,33 +100,131 @@ const NA_COLON_AFFIX: AffixProfile = AffixProfile::NorthAmericanLatin {
 };
 
 const KAL_LEXC: &[LexcSource] = &[
-    ("giellalt-kal-nouns", "giellalt/lang-kal", KAL_COMMIT, "src/fst/morphology/stems/nouns.lexc", "GPL-3.0"),
-    ("giellalt-kal-numerals", "giellalt/lang-kal", KAL_COMMIT, "src/fst/morphology/stems/numerals.lexc", "GPL-3.0"),
-    ("giellalt-kal-particles", "giellalt/lang-kal", KAL_COMMIT, "src/fst/morphology/stems/particles.lexc", "GPL-3.0"),
-    ("giellalt-kal-pronouns", "giellalt/lang-kal", KAL_COMMIT, "src/fst/morphology/stems/pronouns.lexc", "GPL-3.0"),
-    ("giellalt-kal-proper", "giellalt/lang-kal", KAL_COMMIT, "src/fst/morphology/stems/propernouns.lexc", "GPL-3.0"),
+    (
+        "giellalt-kal-nouns",
+        "giellalt/lang-kal",
+        KAL_COMMIT,
+        "src/fst/morphology/stems/nouns.lexc",
+        "GPL-3.0",
+    ),
+    (
+        "giellalt-kal-numerals",
+        "giellalt/lang-kal",
+        KAL_COMMIT,
+        "src/fst/morphology/stems/numerals.lexc",
+        "GPL-3.0",
+    ),
+    (
+        "giellalt-kal-particles",
+        "giellalt/lang-kal",
+        KAL_COMMIT,
+        "src/fst/morphology/stems/particles.lexc",
+        "GPL-3.0",
+    ),
+    (
+        "giellalt-kal-pronouns",
+        "giellalt/lang-kal",
+        KAL_COMMIT,
+        "src/fst/morphology/stems/pronouns.lexc",
+        "GPL-3.0",
+    ),
+    (
+        "giellalt-kal-proper",
+        "giellalt/lang-kal",
+        KAL_COMMIT,
+        "src/fst/morphology/stems/propernouns.lexc",
+        "GPL-3.0",
+    ),
 ];
 
 const LUT_LEXC: &[LexcSource] = &[
-    ("giellalt-lut-adj", "giellalt/lang-lut", LUT_COMMIT, "src/fst/morphology/stems/adjectives.lexc", "LGPL-3.0"),
-    ("giellalt-lut-adp", "giellalt/lang-lut", LUT_COMMIT, "src/fst/morphology/stems/adpositions.lexc", "LGPL-3.0"),
-    ("giellalt-lut-adv", "giellalt/lang-lut", LUT_COMMIT, "src/fst/morphology/stems/adverbs.lexc", "LGPL-3.0"),
-    ("giellalt-lut-conj", "giellalt/lang-lut", LUT_COMMIT, "src/fst/morphology/stems/conjunctors.lexc", "LGPL-3.0"),
-    ("giellalt-lut-ij", "giellalt/lang-lut", LUT_COMMIT, "src/fst/morphology/stems/interjections.lexc", "LGPL-3.0"),
-    ("giellalt-lut-nouns", "giellalt/lang-lut", LUT_COMMIT, "src/fst/morphology/stems/nouns.lexc", "LGPL-3.0"),
-    ("giellalt-lut-newwords", "giellalt/lang-lut", LUT_COMMIT, "src/fst/morphology/stems/nouns_newwords.lexc", "LGPL-3.0"),
-    ("giellalt-lut-num", "giellalt/lang-lut", LUT_COMMIT, "src/fst/morphology/stems/numerals.lexc", "LGPL-3.0"),
-    ("giellalt-lut-pron", "giellalt/lang-lut", LUT_COMMIT, "src/fst/morphology/stems/pronouns.lexc", "LGPL-3.0"),
-    ("giellalt-lut-proper", "giellalt/lang-lut", LUT_COMMIT, "src/fst/morphology/stems/propernouns.lexc", "LGPL-3.0"),
+    (
+        "giellalt-lut-adj",
+        "giellalt/lang-lut",
+        LUT_COMMIT,
+        "src/fst/morphology/stems/adjectives.lexc",
+        "LGPL-3.0",
+    ),
+    (
+        "giellalt-lut-adp",
+        "giellalt/lang-lut",
+        LUT_COMMIT,
+        "src/fst/morphology/stems/adpositions.lexc",
+        "LGPL-3.0",
+    ),
+    (
+        "giellalt-lut-adv",
+        "giellalt/lang-lut",
+        LUT_COMMIT,
+        "src/fst/morphology/stems/adverbs.lexc",
+        "LGPL-3.0",
+    ),
+    (
+        "giellalt-lut-conj",
+        "giellalt/lang-lut",
+        LUT_COMMIT,
+        "src/fst/morphology/stems/conjunctors.lexc",
+        "LGPL-3.0",
+    ),
+    (
+        "giellalt-lut-ij",
+        "giellalt/lang-lut",
+        LUT_COMMIT,
+        "src/fst/morphology/stems/interjections.lexc",
+        "LGPL-3.0",
+    ),
+    (
+        "giellalt-lut-nouns",
+        "giellalt/lang-lut",
+        LUT_COMMIT,
+        "src/fst/morphology/stems/nouns.lexc",
+        "LGPL-3.0",
+    ),
+    (
+        "giellalt-lut-newwords",
+        "giellalt/lang-lut",
+        LUT_COMMIT,
+        "src/fst/morphology/stems/nouns_newwords.lexc",
+        "LGPL-3.0",
+    ),
+    (
+        "giellalt-lut-num",
+        "giellalt/lang-lut",
+        LUT_COMMIT,
+        "src/fst/morphology/stems/numerals.lexc",
+        "LGPL-3.0",
+    ),
+    (
+        "giellalt-lut-pron",
+        "giellalt/lang-lut",
+        LUT_COMMIT,
+        "src/fst/morphology/stems/pronouns.lexc",
+        "LGPL-3.0",
+    ),
+    (
+        "giellalt-lut-proper",
+        "giellalt/lang-lut",
+        LUT_COMMIT,
+        "src/fst/morphology/stems/propernouns.lexc",
+        "LGPL-3.0",
+    ),
 ];
 
-const YUA_LEXC: &[LexcSource] = &[
-    ("apertium-yua-lexc", "apertium/apertium-yua", YUA_COMMIT, "apertium-yua.yua.lexc", "GPL-3.0"),
-];
+const YUA_LEXC: &[LexcSource] = &[(
+    "apertium-yua-lexc",
+    "apertium/apertium-yua",
+    YUA_COMMIT,
+    "apertium-yua.yua.lexc",
+    "GPL-3.0",
+)];
 
-const QUC_LEXC: &[LexcSource] = &[
-    ("apertium-quc-lexc", "apertium/apertium-quc", QUC_COMMIT, "apertium-quc.quc.lexc", "GPL-3.0"),
-];
+const QUC_LEXC: &[LexcSource] = &[(
+    "apertium-quc-lexc",
+    "apertium/apertium-quc",
+    QUC_COMMIT,
+    "apertium-quc.quc.lexc",
+    "GPL-3.0",
+)];
 
 /// Target North American Indigenous languages evaluated for inclusion (`>= 300` words gate).
 pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
@@ -149,7 +253,10 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         lexc_sources: &[],
         ud_conllu: None,
         unimorph: None,
-        en_wikt_cats: &["Category:Cherokee lemmas", "Category:Cherokee non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Cherokee lemmas",
+            "Category:Cherokee non-lemma forms",
+        ],
         ids_lang_id: None,
     },
     NaLanguageSpec {
@@ -163,7 +270,10 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         lexc_sources: KAL_LEXC,
         ud_conllu: None,
         unimorph: None,
-        en_wikt_cats: &["Category:Greenlandic lemmas", "Category:Greenlandic non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Greenlandic lemmas",
+            "Category:Greenlandic non-lemma forms",
+        ],
         ids_lang_id: None,
     },
     NaLanguageSpec {
@@ -177,7 +287,10 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         lexc_sources: &[],
         ud_conllu: None,
         unimorph: None,
-        en_wikt_cats: &["Category:Inuktitut lemmas", "Category:Inuktitut non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Inuktitut lemmas",
+            "Category:Inuktitut non-lemma forms",
+        ],
         ids_lang_id: None,
     },
     NaLanguageSpec {
@@ -191,7 +304,10 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         lexc_sources: &[],
         ud_conllu: None,
         unimorph: None,
-        en_wikt_cats: &["Category:Plains Cree lemmas", "Category:Plains Cree non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Plains Cree lemmas",
+            "Category:Plains Cree non-lemma forms",
+        ],
         ids_lang_id: None,
     },
     NaLanguageSpec {
@@ -217,7 +333,11 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         affix_profile: NA_LATIN_AFFIX,
         sample_checks: &[],
         lexc_sources: &[],
-        ud_conllu: Some(("UniversalDependencies/UD_Yupik-SLI", UD_ESS_COMMIT, "ess_sli-ud-test.conllu")),
+        ud_conllu: Some((
+            "UniversalDependencies/UD_Yupik-SLI",
+            UD_ESS_COMMIT,
+            "ess_sli-ud-test.conllu",
+        )),
         unimorph: None,
         en_wikt_cats: &[],
         ids_lang_id: None,
@@ -289,7 +409,10 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         lexc_sources: &[],
         ud_conllu: None,
         unimorph: None,
-        en_wikt_cats: &["Category:Chickasaw lemmas", "Category:Chickasaw non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Chickasaw lemmas",
+            "Category:Chickasaw non-lemma forms",
+        ],
         ids_lang_id: None,
     },
     NaLanguageSpec {
@@ -303,7 +426,10 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         lexc_sources: &[],
         ud_conllu: None,
         unimorph: None,
-        en_wikt_cats: &["Category:Choctaw lemmas", "Category:Choctaw non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Choctaw lemmas",
+            "Category:Choctaw non-lemma forms",
+        ],
         ids_lang_id: None,
     },
     NaLanguageSpec {
@@ -331,7 +457,10 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         lexc_sources: &[],
         ud_conllu: None,
         unimorph: None,
-        en_wikt_cats: &["Category:Tlingit lemmas", "Category:Tlingit non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Tlingit lemmas",
+            "Category:Tlingit non-lemma forms",
+        ],
         ids_lang_id: Some("228"),
     },
     NaLanguageSpec {
@@ -443,7 +572,10 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         lexc_sources: &[],
         ud_conllu: None,
         unimorph: None,
-        en_wikt_cats: &["Category:Classical Nahuatl lemmas", "Category:Classical Nahuatl non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Classical Nahuatl lemmas",
+            "Category:Classical Nahuatl non-lemma forms",
+        ],
         ids_lang_id: None,
     },
     NaLanguageSpec {
@@ -457,7 +589,10 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         lexc_sources: &[],
         ud_conllu: None,
         unimorph: None,
-        en_wikt_cats: &["Category:Central Nahuatl lemmas", "Category:Central Nahuatl non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Central Nahuatl lemmas",
+            "Category:Central Nahuatl non-lemma forms",
+        ],
         ids_lang_id: None,
     },
     NaLanguageSpec {
@@ -503,7 +638,10 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         lexc_sources: YUA_LEXC,
         ud_conllu: None,
         unimorph: None,
-        en_wikt_cats: &["Category:Yucatec Maya lemmas", "Category:Yucatec Maya non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Yucatec Maya lemmas",
+            "Category:Yucatec Maya non-lemma forms",
+        ],
         ids_lang_id: None,
     },
     NaLanguageSpec {
@@ -515,7 +653,11 @@ pub const NA_TARGET_LANGUAGES: &[NaLanguageSpec] = &[
         affix_profile: NA_LATIN_AFFIX,
         sample_checks: &["jacha'"],
         lexc_sources: QUC_LEXC,
-        ud_conllu: Some(("UniversalDependencies/UD_Kiche-IU", UD_QUC_COMMIT, "quc_iu-ud-test.conllu")),
+        ud_conllu: Some((
+            "UniversalDependencies/UD_Kiche-IU",
+            UD_QUC_COMMIT,
+            "quc_iu-ud-test.conllu",
+        )),
         unimorph: None,
         en_wikt_cats: &["Category:K'iche' lemmas"],
         ids_lang_id: None,
@@ -574,8 +716,7 @@ pub fn build_na_indigenous_pack(
         display_name: "North American Indigenous Languages".to_owned(),
         license_summary: "CC-BY-4.0 / CC-BY-SA-3.0 / CC-BY-SA-4.0 / GPL-3.0 / LGPL-3.0".to_owned(),
     };
-    let (zip_sha, zip_bytes) =
-        write_pack_to_repo(out_dir, &meta, &compiled, &excluded, &records)?;
+    let (zip_sha, zip_bytes) = write_pack_to_repo(out_dir, &meta, &compiled, &excluded, &records)?;
     Ok(NaBuildResult {
         compiled,
         excluded,
@@ -584,7 +725,7 @@ pub fn build_na_indigenous_pack(
     })
 }
 
-fn compile_na_language(
+pub(crate) fn compile_na_language(
     spec: &NaLanguageSpec,
     fetcher: &CachedFetcher,
     ids_map: &BTreeMap<String, Vec<String>>,
@@ -595,20 +736,38 @@ fn compile_na_language(
     let mut src_labels = Vec::new();
     let mut licenses = BTreeSet::new();
 
-    collect_lexc_sources(spec, fetcher, records, &mut words, &mut src_labels, &mut licenses)?;
-    collect_na_ud_and_unimorph(spec, fetcher, records, &mut words, &mut src_labels, &mut licenses)?;
-    collect_na_wiktionary(spec, fetcher, records, &mut words, &mut src_labels, &mut licenses)?;
+    collect_lexc_sources(
+        spec,
+        fetcher,
+        records,
+        &mut words,
+        &mut src_labels,
+        &mut licenses,
+    )?;
+    collect_na_ud_and_unimorph(
+        spec,
+        fetcher,
+        records,
+        &mut words,
+        &mut src_labels,
+        &mut licenses,
+    )?;
+    collect_na_wiktionary(
+        spec,
+        fetcher,
+        records,
+        &mut words,
+        &mut src_labels,
+        &mut licenses,
+    )?;
     collect_na_ids(spec, ids_map, &mut words, &mut src_labels, &mut licenses);
 
     let Some(tier) = classify_tier(words.len()) else {
         return Ok(Err(words.len()));
     };
 
-    let generated = build_and_validate_hunspell_profile(
-        &words,
-        spec.affix_profile,
-        spec.sample_checks,
-    )?;
+    let generated =
+        build_and_validate_hunspell_profile(&words, spec.affix_profile, spec.sample_checks)?;
     let license = licenses.into_iter().collect::<Vec<_>>().join(" / ");
     Ok(Ok(CompiledLanguageDict {
         bcp47: spec.bcp47.to_owned(),
@@ -695,7 +854,8 @@ fn collect_na_wiktionary(
 ) -> Result<(), String> {
     let before = words.len();
     for cat in spec.en_wikt_cats {
-        let _ = fetch_wiktionary_category_words(fetcher, "en.wiktionary.org", cat, spec.policy, words)?;
+        let _ =
+            fetch_wiktionary_category_words(fetcher, "en.wiktionary.org", cat, spec.policy, words)?;
     }
     if words.len() > before {
         src_labels.push("English Wiktionary".to_owned());

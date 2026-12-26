@@ -634,7 +634,7 @@ struct TrailerMeta {
 }
 
 fn parse_last_trailer_meta(pdf: &[u8]) -> Result<TrailerMeta, IoError> {
-    let startxref_kw = find_last_subslice(pdf, b"startxref")
+    let startxref_kw = crate::shared::rfind_subslice(pdf, b"startxref")
         .ok_or_else(|| IoError::PdfExport("missing startxref in base PDF".to_owned()))?;
     let after_kw = skip_ws(&pdf[startxref_kw + b"startxref".len()..]);
     let digits_end = after_kw
@@ -648,7 +648,7 @@ fn parse_last_trailer_meta(pdf: &[u8]) -> Result<TrailerMeta, IoError> {
         .map_err(|_| IoError::PdfExport("invalid startxref offset".to_owned()))?;
 
     let prefix = &pdf[..startxref_kw];
-    let trailer_kw = find_last_subslice(prefix, b"trailer")
+    let trailer_kw = crate::shared::rfind_subslice(prefix, b"trailer")
         .ok_or_else(|| IoError::PdfExport("missing trailer dictionary in base PDF".to_owned()))?;
     let trailer_dict = Dict::from_bytes(skip_ws(&prefix[trailer_kw + b"trailer".len()..]))
         .ok_or_else(|| IoError::PdfExport("invalid trailer dictionary in base PDF".to_owned()))?;
@@ -664,13 +664,6 @@ fn parse_last_trailer_meta(pdf: &[u8]) -> Result<TrailerMeta, IoError> {
         size,
         info_ref,
     })
-}
-
-fn find_last_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack.windows(needle.len()).rposition(|w| w == needle)
 }
 
 fn skip_ws(mut bytes: &[u8]) -> &[u8] {

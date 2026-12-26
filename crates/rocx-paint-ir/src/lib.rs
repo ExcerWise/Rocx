@@ -41,6 +41,7 @@ pub use painter::{
 };
 pub use semantics::{
     GlyphRunSemantics, PagePdfSemantics, PdfBlockRole, PdfLinkTarget, PdfSemanticNode,
+    heading_level_from_style_label,
 };
 
 /// Errors returned while decoding images, translating SVG, or building display lists.

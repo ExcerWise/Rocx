@@ -465,4 +465,205 @@ fn custom_transport_passes_through_errors_timeouts_and_capability_auth() {
         )
         .expect("authenticated transport import should succeed");
     assert_eq!(auth_ok.import.format, FormatId::PlainText);
+
+    // Explicit missing worker executable returns SandboxUnavailable cleanly.
+    let missing_loader = SandboxedDocumentLoader::with_worker_exe(std::path::PathBuf::from(
+        "nonexistent_worker_xyz.exe",
+    ));
+    let missing_err = missing_loader
+        .resolve_worker_exe(&SandboxPolicy::standard())
+        .expect_err("missing worker must fail");
+    assert_eq!(missing_err.kind, SandboxFailureKind::SandboxUnavailable);
+
+    // Cancelled import short-circuits before transport invocation.
+    let cancel_opts = ImportOptions::default();
+    cancel_opts.cancel.cancel();
+    let cancel_err = auth_loader
+        .import_bytes(
+            FormatId::PlainText,
+            b"hello",
+            &cancel_opts,
+            &SandboxPolicy::standard(),
+        )
+        .expect_err("cancelled import must fail");
+    assert_eq!(cancel_err.kind, SandboxFailureKind::Cancelled);
+
+    // Oversized input exceeding max_ipc_request_bytes fails with ProtocolViolation before spawn.
+    let tiny_policy = SandboxPolicy {
+        max_ipc_request_bytes: 8,
+        ..SandboxPolicy::standard()
+    };
+    let huge_err = auth_loader
+        .import_bytes(
+            FormatId::PlainText,
+            &vec![b'a'; 1024],
+            &ImportOptions::default(),
+            &tiny_policy,
+        )
+        .expect_err("oversized request must fail");
+    assert_eq!(huge_err.kind, SandboxFailureKind::ProtocolViolation);
+}
+
+#[test]
+fn interpret_worker_outcome_and_loader_parent_validators_cover_all_error_paths() {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use rocx_contracts::{PartId, ResourceLimits};
+    use rocx_io::{FormatId, ImportOptions};
+    use rocx_os_sandbox::WorkerExitStatus;
+    use rocx_paint_ir::{PredecodedMediaEntry, RasterImageData};
+    use rocx_store::OoxmlPackage;
+
+    use super::{
+        EXIT_STATUS_CONFINEMENT_FAILED, SandboxError, SandboxFailureKind, SandboxPolicy,
+        SandboxWorkerTransport, SandboxedDocumentLoader, interpret_worker_outcome,
+    };
+    use crate::protocol::{WorkerImportPayload, WorkerResponse};
+
+    let policy = SandboxPolicy::standard();
+
+    // 1. Exited(0) with trailing bytes -> ProtocolViolation.
+    let err = interpret_worker_outcome(WorkerExitStatus::Exited(0), (Ok(vec![]), true), &policy)
+        .expect_err("trailing bytes must fail");
+    assert_eq!(err.kind, SandboxFailureKind::ProtocolViolation);
+
+    // 2. Exited(0) with corrupt postcard payload -> ProtocolViolation.
+    let err = interpret_worker_outcome(
+        WorkerExitStatus::Exited(0),
+        (Ok(vec![0xFF, 0xFE, 0xFD]), false),
+        &policy,
+    )
+    .expect_err("corrupt postcard must fail");
+    assert_eq!(err.kind, SandboxFailureKind::ProtocolViolation);
+
+    // 3. Exited(78) confinement failed -> SandboxUnavailable.
+    let err = interpret_worker_outcome(
+        WorkerExitStatus::Exited(EXIT_STATUS_CONFINEMENT_FAILED),
+        (Ok(vec![]), false),
+        &policy,
+    )
+    .expect_err("exit 78 must map to SandboxUnavailable");
+    assert_eq!(err.kind, SandboxFailureKind::SandboxUnavailable);
+
+    // 4. KilledByLimit -> MemoryLimitExceeded.
+    let err = interpret_worker_outcome(
+        WorkerExitStatus::KilledByLimit,
+        (Ok(vec![]), false),
+        &policy,
+    )
+    .expect_err("KilledByLimit must map to MemoryLimitExceeded");
+    assert_eq!(err.kind, SandboxFailureKind::MemoryLimitExceeded);
+
+    // 5. Exited(non-zero): preserves ProtocolViolation, maps NTSTATUS OOM, maps generic crash.
+    let proto_err = SandboxError {
+        kind: SandboxFailureKind::ProtocolViolation,
+        detail: "bad frame".to_owned(),
+        exit_status: None,
+        tier: policy.tier,
+        skip_embedded_media: false,
+    };
+    let err = interpret_worker_outcome(
+        WorkerExitStatus::Exited(1),
+        (Err(proto_err), false),
+        &policy,
+    )
+    .expect_err("protocol error must win");
+    assert_eq!(err.kind, SandboxFailureKind::ProtocolViolation);
+
+    let oom_code = 0xC000_0017_u32 as i32;
+    let err = interpret_worker_outcome(
+        WorkerExitStatus::Exited(oom_code),
+        (Ok(vec![]), false),
+        &policy,
+    )
+    .expect_err("NTSTATUS OOM");
+    assert_eq!(err.kind, SandboxFailureKind::MemoryLimitExceeded);
+
+    let err = interpret_worker_outcome(WorkerExitStatus::Exited(42), (Ok(vec![]), false), &policy)
+        .expect_err("generic crash");
+    assert_eq!(err.kind, SandboxFailureKind::WorkerCrashed);
+
+    // 6. TerminatedBySignal (OOM NTSTATUS vs normal signal) and KilledBySupervisor.
+    let err = interpret_worker_outcome(
+        WorkerExitStatus::TerminatedBySignal(0xC000_012D_u32 as i32),
+        (Ok(vec![]), false),
+        &policy,
+    )
+    .expect_err("signal OOM");
+    assert_eq!(err.kind, SandboxFailureKind::MemoryLimitExceeded);
+
+    let err = interpret_worker_outcome(
+        WorkerExitStatus::TerminatedBySignal(11),
+        (Ok(vec![]), false),
+        &policy,
+    )
+    .expect_err("SIGSEGV");
+    assert_eq!(err.kind, SandboxFailureKind::WorkerCrashed);
+
+    let err = interpret_worker_outcome(
+        WorkerExitStatus::KilledBySupervisor,
+        (Ok(vec![]), false),
+        &policy,
+    )
+    .expect_err("killed by supervisor");
+    assert_eq!(err.kind, SandboxFailureKind::WorkerCrashed);
+
+    // 7. Parent-side validation rejects corrupt predecoded media returned by a malicious worker.
+    struct MaliciousMediaTransport;
+    impl SandboxWorkerTransport for MaliciousMediaTransport {
+        fn execute_request(
+            &self,
+            _encoded_request: &[u8],
+            _extra_args: &[String],
+            _opts: &ImportOptions,
+            _policy: &SandboxPolicy,
+        ) -> Result<Vec<u8>, SandboxError> {
+            let mut predecoded = BTreeMap::new();
+            predecoded.insert(
+                PartId::new("word/media/bad.png").unwrap(),
+                PredecodedMediaEntry::Raster {
+                    raster: Arc::new(RasterImageData {
+                        id: 1,
+                        width_px: 2,
+                        height_px: 2,
+                        rgba8: Arc::from(vec![0u8; 3]), // mismatched byte len
+                    }),
+                    dpi: None,
+                },
+            );
+            let resp = WorkerResponse::Ok(Box::new(WorkerImportPayload {
+                package: OoxmlPackage::new_blank(),
+                format: FormatId::Docx,
+                warnings: Vec::new(),
+                lossy_source: false,
+                predecoded_media: predecoded,
+                preprobed_media: BTreeMap::new(),
+                validated_embedded_fonts: BTreeMap::new(),
+            }));
+            Ok(postcard::to_allocvec(&resp).expect("serialize"))
+        }
+    }
+
+    let loader =
+        SandboxedDocumentLoader::new().with_custom_transport(Arc::new(MaliciousMediaTransport));
+    assert!(format!("{loader:?}").contains("has_transport: true"));
+
+    let bad_media_err = loader
+        .import_bytes(FormatId::Docx, b"zip", &ImportOptions::default(), &policy)
+        .expect_err("malicious predecoded media must fail parent validation");
+    assert_eq!(bad_media_err.kind, SandboxFailureKind::ProtocolViolation);
+
+    // Input exceeding ResourceLimits.max_package_bytes fails before calling transport.
+    let small_opts = ImportOptions {
+        limits: ResourceLimits {
+            max_package_bytes: 2,
+            ..ResourceLimits::DEFAULT
+        },
+        ..ImportOptions::default()
+    };
+    let size_err = loader
+        .import_bytes(FormatId::PlainText, b"12345", &small_opts, &policy)
+        .expect_err("oversized raw input must fail before spawn");
+    assert_eq!(size_err.kind, SandboxFailureKind::WorkerIoError);
 }

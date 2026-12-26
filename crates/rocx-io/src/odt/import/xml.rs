@@ -331,6 +331,18 @@ pub(super) fn assemble_opc_zip(
             false,
         );
     }
+    if let Some(custom) = static_parts.custom_xml {
+        parts.insert("docProps/custom.xml".to_owned(), custom.as_bytes().to_vec());
+        overrides.push((
+            "/docProps/custom.xml",
+            rocx_store::CONTENT_TYPE_CUSTOM_PROPERTIES,
+        ));
+        root_rels.alloc_rel(
+            rocx_store::REL_TYPE_CUSTOM_PROPERTIES,
+            "docProps/custom.xml".to_owned(),
+            false,
+        );
+    }
 
     append_auxiliary_opc_parts(
         ctx,

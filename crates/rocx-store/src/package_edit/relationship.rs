@@ -570,7 +570,7 @@ pub(crate) fn strip_digital_signatures_impl(pkg: &mut OoxmlPackage) -> bool {
     changed
 }
 
-pub(super) fn find_main_rel_part_id(
+pub(crate) fn find_main_rel_part_id(
     pkg: &OoxmlPackage,
     rel_type: &str,
     fallback_path: &str,
@@ -602,11 +602,14 @@ pub fn styles_part_id(pkg: &OoxmlPackage) -> Option<PartId> {
     find_main_rel_part_id(pkg, REL_TYPE_STYLES, "word/styles.xml")
 }
 
-pub(super) fn relative_target_from(owner: &PartId, target: &PartId) -> String {
+pub(crate) fn relative_target_from(owner: &PartId, target: &PartId) -> String {
     match owner.as_str().rsplit_once('/') {
         Some((owner_dir, _)) => {
-            let prefix = format!("{owner_dir}/");
-            if let Some(rest) = target.as_str().strip_prefix(&prefix) {
+            if let Some(rest) = target
+                .as_str()
+                .strip_prefix(owner_dir)
+                .and_then(|s| s.strip_prefix('/'))
+            {
                 rest.to_owned()
             } else {
                 format!("/{}", target.as_str())

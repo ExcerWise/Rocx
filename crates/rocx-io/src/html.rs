@@ -17,15 +17,11 @@ use rocx_contracts::{
 use rocx_layout::{MAX_IMAGE_BYTES, PackageMetadata, ThemeCatalog};
 use rocx_paint_ir::images::decode_raster_image;
 use rocx_store::{
-    CONTENT_TYPE_CORE_PROPERTIES, CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_FOOTNOTES,
-    CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, CP_NS,
-    DC_NS, DCTERMS_NS, DRAWINGML_NS, MAX_STYLE_CHAIN_DEPTH, NodeKind, OPC_CONTENT_TYPES_NS,
-    OPC_RELS_NS, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlProperty, PIC_NS,
-    REL_TYPE_CORE_PROPERTIES, REL_TYPE_FOOTNOTES, REL_TYPE_HYPERLINK, REL_TYPE_IMAGE,
-    REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, RELS_NS,
-    StoreError, StyleDefinition, StyleKind, TargetMode, WML_NS, WP_NS, WarningCollector, XSI_NS,
-    XmlNamespace, escape_xml, escape_xml_attr, is_valid_xml_text, list_styles, part_name_key,
-    resolve_internal_target, write_zip_deterministic,
+    CP_NS, DC_NS, DCTERMS_NS, DRAWINGML_NS, MAX_STYLE_CHAIN_DEPTH, NodeKind, OoxmlElement,
+    OoxmlNode, OoxmlPackage, OoxmlProperty, PIC_NS, REL_TYPE_HYPERLINK, REL_TYPE_IMAGE,
+    REL_TYPE_NUMBERING, RELS_NS, StoreError, StyleDefinition, StyleKind, TargetMode, WML_NS, WP_NS,
+    WarningCollector, XSI_NS, XmlNamespace, escape_xml, escape_xml_attr, is_valid_xml_text,
+    list_styles, resolve_internal_target, write_zip_deterministic,
 };
 use sha2::{Digest, Sha256};
 

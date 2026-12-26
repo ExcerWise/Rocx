@@ -83,6 +83,7 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
     register_barcode_commands(entries);
     register_media_ole_commands(entries);
     register_bibliography_commands(entries);
+    register_zotero_commands(entries);
     register_master_commands(entries);
 }
 
@@ -234,6 +235,8 @@ use self::decode_base64_bounded::{
 };
 
 mod bibliography;
+mod zotero;
+use self::zotero::register_zotero_commands;
 use self::bibliography::{
     exec_bibliography_delete_source, exec_bibliography_insert_bibliography,
     exec_bibliography_insert_citation, exec_bibliography_list_sources, exec_bibliography_set_style,
@@ -799,6 +802,10 @@ struct TableLocation {
     cell_id: NodeId,
     row_index: usize,
     col_index: usize,
+}
+
+pub(super) fn story_scope_list_for_update_all_export(pkg: &OoxmlPackage) -> Vec<StoryScope> {
+    refresh_all_fields::story_scope_list_for_update_all(pkg)
 }
 
 #[cfg(test)]
