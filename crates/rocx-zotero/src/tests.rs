@@ -1013,3 +1013,42 @@ fn html_runs_entities_tags_and_registry_hayagriva_coverage() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn csl_xml_prevalidator_rejects_excessive_attrs_and_xmlns() {
+    let dir = std::env::temp_dir().join(format!("rocx-zotero-csl-sec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let registry = CslStyleRegistry::new(None, Some(&dir));
+
+    let many_attrs: String = (0..65).map(|i| format!(" a{i}=\"v\"")).collect();
+    let bad_attrs_xml = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"{many_attrs}>
+  <info><title>Bad Attrs</title><id>http://www.zotero.org/styles/bad-attrs</id></info>
+</style>"#
+    );
+    assert!(crate::csl::validate_csl_xml_bounds(&bad_attrs_xml).is_err());
+    assert!(registry.import_csl_xml(&bad_attrs_xml).is_err());
+
+    let many_xmlns: String = (0..17)
+        .map(|i| format!(" xmlns:p{i}=\"http://example.org/p{i}\""))
+        .collect();
+    let bad_xmlns_xml = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0"{many_xmlns}>
+  <info><title>Bad Xmlns</title><id>http://www.zotero.org/styles/bad-xmlns</id></info>
+</style>"#
+    );
+    assert!(crate::csl::validate_csl_xml_bounds(&bad_xmlns_xml).is_err());
+    assert!(registry.import_csl_xml(&bad_xmlns_xml).is_err());
+
+    let valid_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0">
+  <info><title>Valid Style</title><id>http://www.zotero.org/styles/valid-sec</id></info>
+  <citation><layout><text variable="title"/></layout></citation>
+</style>"#;
+    assert!(crate::csl::validate_csl_xml_bounds(valid_xml).is_ok());
+    assert!(registry.import_csl_xml(valid_xml).is_ok());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

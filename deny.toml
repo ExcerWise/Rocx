@@ -12,7 +12,13 @@ targets = [
 ]
 
 [advisories]
-ignore = []
+ignore = [
+    # Transitive quick-xml 0.38.4 via hayagriva 0.10.1 -> citationberg 0.7.0 (latest on crates.io).
+    # Rocx itself uses quick-xml 0.42.0; rocx-zotero pre-validates every CSL XML input with
+    # quick-xml 0.42.0 (<= 1 MiB, <= 64 attrs/tag, <= 16 xmlns decls, <= 64 depth) before citationberg parses it.
+    { id = "RUSTSEC-2026-0194", reason = "Transitive quick-xml 0.38.4 via citationberg 0.7.0; rocx-zotero pre-bounds CSL XML to <= 1 MiB and <= 64 attributes per tag via quick-xml 0.42.0" },
+    { id = "RUSTSEC-2026-0195", reason = "Transitive quick-xml 0.38.4 via citationberg 0.7.0 (uses Deserializer, not NsReader); rocx-zotero pre-bounds CSL XML to <= 16 xmlns declarations via quick-xml 0.42.0" },
+]
 
 [licenses]
 allow = [

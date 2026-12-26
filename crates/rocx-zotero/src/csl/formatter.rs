@@ -17,7 +17,7 @@ use rocx_contracts::{
 use crate::csl::fallback::format_with_builtin_style;
 use crate::csl::hayagriva_entry::csl_json_to_hayagriva_entry;
 use crate::csl::html_runs::runs_to_plain_text;
-use crate::csl::registry::ResolvedCslStyle;
+use crate::csl::registry::{ResolvedCslStyle, validate_csl_xml_bounds};
 use crate::error::ZoteroError;
 
 /// Output of formatting all citation clusters and the bibliography for a document.
@@ -147,11 +147,13 @@ fn format_with_hayagriva(
     locale_xml: Option<&str>,
     locale: &str,
 ) -> Result<CslDocumentFormatOutput, ZoteroError> {
+    validate_csl_xml_bounds(style_xml)?;
     let style = IndependentStyle::from_xml(style_xml)
         .map_err(|err| ZoteroError::CslStyle(format!("invalid CSL style XML: {err}")))?;
     let mut locales = Vec::new();
 
     if let Some(lxml) = locale_xml
+        && validate_csl_xml_bounds(lxml).is_ok()
         && let Ok(lf) = LocaleFile::from_xml(lxml)
     {
         locales.push(lf.into());

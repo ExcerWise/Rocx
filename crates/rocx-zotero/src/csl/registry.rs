@@ -4,8 +4,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use hayagriva::citationberg::{IndependentStyle, StyleClass};
+use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
 use rocx_contracts::{CitationStyle, MAX_ZOTERO_CSL_BYTES, ZoteroConfig};
 use serde::{Deserialize, Serialize};
+
+const MAX_CSL_ATTRS_PER_TAG: usize = 64;
+const MAX_CSL_XMLNS_DECLS: usize = 16;
+const MAX_CSL_XML_DEPTH: usize = 64;
 
 use crate::error::ZoteroError;
 use crate::transport::{ZoteroHttpRequest, ZoteroTransport};
@@ -219,7 +225,86 @@ fn read_bounded_csl_file(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
+fn check_csl_tag_bounds(tag: &BytesStart<'_>, xmlns_total: &mut usize) -> Result<(), ZoteroError> {
+    let mut attr_count = 0usize;
+
+    for attr_res in tag.attributes() {
+        let attr = attr_res
+            .map_err(|err| ZoteroError::CslStyle(format!("malformed CSL attribute: {err}")))?;
+        attr_count += 1;
+
+        if attr_count > MAX_CSL_ATTRS_PER_TAG {
+            return Err(ZoteroError::CslStyle(format!(
+                "CSL tag exceeds {MAX_CSL_ATTRS_PER_TAG} attributes"
+            )));
+        }
+
+        let key = attr.key.as_ref();
+
+        if key == "xmlns" || key.starts_with("xmlns:") {
+            *xmlns_total += 1;
+
+            if *xmlns_total > MAX_CSL_XMLNS_DECLS {
+                return Err(ZoteroError::CslStyle(format!(
+                    "CSL XML exceeds {MAX_CSL_XMLNS_DECLS} namespace declarations"
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Pre-validates CSL XML bounds using workspace `quick-xml 0.42.0` before invoking `citationberg`.
+pub(crate) fn validate_csl_xml_bounds(xml: &str) -> Result<(), ZoteroError> {
+    if xml.len() > MAX_ZOTERO_CSL_BYTES {
+        return Err(ZoteroError::SizeLimit(format!(
+            "CSL style exceeds {MAX_ZOTERO_CSL_BYTES} bytes"
+        )));
+    }
+
+    let mut reader = Reader::from_str(xml);
+    let mut depth = 0usize;
+    let mut xmlns_total = 0usize;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                depth += 1;
+
+                if depth > MAX_CSL_XML_DEPTH {
+                    return Err(ZoteroError::CslStyle(format!(
+                        "CSL XML exceeds nesting depth {MAX_CSL_XML_DEPTH}"
+                    )));
+                }
+
+                check_csl_tag_bounds(&e, &mut xmlns_total)?;
+            }
+            Ok(Event::Empty(e)) => {
+                if depth + 1 > MAX_CSL_XML_DEPTH {
+                    return Err(ZoteroError::CslStyle(format!(
+                        "CSL XML exceeds nesting depth {MAX_CSL_XML_DEPTH}"
+                    )));
+                }
+
+                check_csl_tag_bounds(&e, &mut xmlns_total)?;
+            }
+            Ok(Event::End(_)) => {
+                depth = depth.saturating_sub(1);
+            }
+            Ok(Event::Eof) => break,
+            Ok(_) => {}
+            Err(err) => {
+                return Err(ZoteroError::CslStyle(format!("malformed CSL XML: {err}")));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn descriptor_from_csl_xml(xml: &str, source: CslStyleSource) -> Option<CslStyleDescriptor> {
+    validate_csl_xml_bounds(xml).ok()?;
     let parsed = IndependentStyle::from_xml(xml).ok()?;
     let id = parsed.info.id.clone();
     let title = parsed.info.title.value.clone();
