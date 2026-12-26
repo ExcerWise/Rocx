@@ -1411,7 +1411,7 @@
   "documentLibrary.rename.formatTitle": "Estilo Título",
   "documentLibrary.rename.formatUpper": "MAIÚSCULAS",
   "documentLibrary.rename.matchAll": "Substituir todas as ocorrências",
-  "documentLibrary.rename.refsBadge": "{count} refs",
+  "documentLibrary.rename.refsBadge": "{count} ref.",
   "documentLibrary.rename.replaceWith": "Substituir por",
   "documentLibrary.rename.searchFor": "Procurar por",
   "documentLibrary.rename.summary": "{changed} de {total} ficheiros serão renomeados",

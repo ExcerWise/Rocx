@@ -957,7 +957,10 @@ fn save_word_count_method_default_handles_global_and_workspace_scopes() {
         )
         .expect("save global from workspace");
     let after_global = crate::profile::DesktopSettings::load(&profile.settings_path()).unwrap();
-    assert_eq!(after_global.word_count_method, WordCountMethod::AlphabeticOnly);
+    assert_eq!(
+        after_global.word_count_method,
+        WordCountMethod::AlphabeticOnly
+    );
     assert!(after_global.dark_canvas);
     assert_eq!(
         state.word_count_default_origin(),
@@ -999,7 +1002,10 @@ fn save_word_count_method_default_handles_global_and_workspace_scopes() {
             WordCountDefaultScope::Workspace,
         )
         .expect("override workspace method");
-    assert_eq!(state.session.word_count_method(), WordCountMethod::Whitespace);
+    assert_eq!(
+        state.session.word_count_method(),
+        WordCountMethod::Whitespace
+    );
 
     state.reset_active_workspace_overrides().expect("reset ws");
     assert_eq!(

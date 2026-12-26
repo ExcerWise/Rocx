@@ -849,9 +849,9 @@ fn compute_cursor_split(
                 after: ctx.after,
             }
         }
-        StoryScope::NotesPart { note_kind } if include_notes => {
-            split_in_notes_story(session, *note_kind, &focus, method, body, footnotes, endnotes)
-        }
+        StoryScope::NotesPart { note_kind } if include_notes => split_in_notes_story(
+            session, *note_kind, &focus, method, body, footnotes, endnotes,
+        ),
         _ => {
             let mut after = body;
             if include_notes {
