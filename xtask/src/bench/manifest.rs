@@ -52,14 +52,17 @@ pub fn build_manifest(args: &ManifestArgs) -> Result<ManifestMeta, String> {
 
     println!(
         "manifest: wrote {} entries ({}) -> {}",
-        meta.total_files, meta.manifest_sha256, manifest_path.display()
+        meta.total_files,
+        meta.manifest_sha256,
+        manifest_path.display()
     );
     Ok(meta)
 }
 
 /// Reads a frozen `manifest.jsonl` into memory.
 pub fn load_manifest(path: &Path) -> Result<Vec<ManifestEntry>, String> {
-    let file = File::open(path).map_err(|err| format!("open manifest {}: {err}", path.display()))?;
+    let file =
+        File::open(path).map_err(|err| format!("open manifest {}: {err}", path.display()))?;
     let reader = BufReader::new(file);
     let mut entries = Vec::new();
     for (idx, line_res) in reader.lines().enumerate() {
@@ -416,7 +419,11 @@ fn write_manifest_jsonl(path: &Path, entries: &[ManifestEntry]) -> Result<String
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn build_meta(entries: &[ManifestEntry], args: &ManifestArgs, manifest_sha256: String) -> ManifestMeta {
+fn build_meta(
+    entries: &[ManifestEntry],
+    args: &ManifestArgs,
+    manifest_sha256: String,
+) -> ManifestMeta {
     let mut by_format: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_collection: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_format_and_bucket: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();

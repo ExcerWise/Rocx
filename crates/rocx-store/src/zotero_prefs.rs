@@ -10,7 +10,9 @@ use rocx_contracts::{
 };
 
 use crate::errors::StoreRejection;
-use crate::ops::lifecycle::{LifecycleSummary, apply_set_custom_properties, read_custom_properties};
+use crate::ops::lifecycle::{
+    LifecycleSummary, apply_set_custom_properties, read_custom_properties,
+};
 use crate::package::OoxmlPackage;
 
 const ZOTERO_PREF_PREFIX: &str = "ZOTERO_PREF_";
@@ -265,7 +267,9 @@ pub fn serialize_zotero_document_prefs_xml(
 
 /// Splits `xml` on UTF-8 char boundaries into `ZOTERO_PREF_1..N` entries of at most
 /// [`MAX_ZOTERO_PREF_CHUNK_CHARS`] UTF-16 code units each.
-pub fn chunk_zotero_pref_properties(xml: &str) -> Result<Vec<DocumentCustomProperty>, StoreRejection> {
+pub fn chunk_zotero_pref_properties(
+    xml: &str,
+) -> Result<Vec<DocumentCustomProperty>, StoreRejection> {
     if xml.len() > MAX_ZOTERO_PREF_XML_BYTES {
         return Err(StoreRejection::InvalidArgs(format!(
             "Zotero prefs XML exceeds {MAX_ZOTERO_PREF_XML_BYTES} bytes"

@@ -361,7 +361,9 @@ pub fn format_zotero_bibl_instruction(opts: &ZoteroBibOptions) -> Result<String,
         "custom": opts.custom,
     });
     let json_str = serde_json::to_string(&payload).map_err(|err| {
-        StoreRejection::InvalidArgs(format!("failed to serialize Zotero bibliography JSON: {err}"))
+        StoreRejection::InvalidArgs(format!(
+            "failed to serialize Zotero bibliography JSON: {err}"
+        ))
     })?;
 
     if json_str.len() > MAX_ZOTERO_FIELD_JSON_BYTES {
@@ -370,5 +372,7 @@ pub fn format_zotero_bibl_instruction(opts: &ZoteroBibOptions) -> Result<String,
         )));
     }
 
-    Ok(format!("{ZOTERO_BIBL_PREFIX}{json_str} {ZOTERO_BIBL_SUFFIX}"))
+    Ok(format!(
+        "{ZOTERO_BIBL_PREFIX}{json_str} {ZOTERO_BIBL_SUFFIX}"
+    ))
 }

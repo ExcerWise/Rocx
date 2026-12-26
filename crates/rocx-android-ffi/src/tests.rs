@@ -507,7 +507,10 @@ fn zotero_commands_slots_and_policy_work_over_android_ffi() {
     assert!(prefs.contains("\"reformatted\":2"));
 
     let refreshed = doc
-        .execute_command("zotero.refresh".to_owned(), r#"{"offlineOnly":true}"#.to_owned())
+        .execute_command(
+            "zotero.refresh".to_owned(),
+            r#"{"offlineOnly":true}"#.to_owned(),
+        )
         .expect("refresh offline");
     assert!(refreshed.contains("\"updatedCount\":2"));
 

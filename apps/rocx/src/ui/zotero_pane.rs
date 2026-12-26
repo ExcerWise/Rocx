@@ -46,13 +46,10 @@ pub(crate) fn render_zotero_pane_body(
     let w_tab_lib = weak.clone();
     let w_tab_doc = weak.clone();
 
-    let status_text = z
-        .connection_status
-        .as_ref()
-        .map_or_else(
-            || cat.translate("zotero.status.notRunning"),
-            |s| cat.translate(connection_state_label_key(s.state)),
-        );
+    let status_text = z.connection_status.as_ref().map_or_else(
+        || cat.translate("zotero.status.notRunning"),
+        |s| cat.translate(connection_state_label_key(s.state)),
+    );
 
     let header = h_flex()
         .flex_row_dir(cx)
@@ -197,11 +194,7 @@ fn render_library_list(
                             view.dialog_host.zotero.selected_group_id = Some(gid.clone());
                             view.dialog_host.zotero.selected_collection_key = None;
                             let q = view.dialog_host.zotero.search_query.clone();
-                            trigger_zotero_collections_and_groups_load(
-                                view,
-                                Some(gid.clone()),
-                                cx,
-                            );
+                            trigger_zotero_collections_and_groups_load(view, Some(gid.clone()), cx);
                             trigger_zotero_search(view, q, None, Some(gid.clone()), cx);
                         });
                     }),

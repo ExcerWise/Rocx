@@ -1,14 +1,10 @@
-use rocx_contracts::{
-    ImportWarningKind, ResourceLimits, ZoteroDocumentPrefs, ZoteroStyledRun,
-};
+use rocx_contracts::{ImportWarningKind, ResourceLimits, ZoteroDocumentPrefs, ZoteroStyledRun};
 use rocx_store::{
     LifecycleOp, OoxmlPackage, StoryScope, TransactionOptions, TreeDocOp, TreePackageStore,
     read_zotero_document_prefs, scan_zotero_citations,
 };
 
-use crate::odt::package::{
-    ODF_META_NS, ODF_OFFICE_NS, ODF_TEXT_NS, OdtWriteEntry, write_odt_zip,
-};
+use crate::odt::package::{ODF_META_NS, ODF_OFFICE_NS, ODF_TEXT_NS, OdtWriteEntry, write_odt_zip};
 use crate::odt::{export_document_to_odt, import_odt_to_package};
 use crate::{CancellationToken, ExportContext, ExportOptions, ImportOptions};
 
@@ -19,8 +15,7 @@ use super::{
 
 #[test]
 fn pref_field_type_and_ref_mark_name_round_trip() {
-    let word_pref =
-        r#"<data data-version="3"><session id="abc"/><pref name="fieldType" value="Field"/></data>"#;
+    let word_pref = r#"<data data-version="3"><session id="abc"/><pref name="fieldType" value="Field"/></data>"#;
     let odt_pref = normalize_zotero_pref_for_odt(word_pref);
     assert!(odt_pref.contains(r#"value="ReferenceMark""#));
     assert_eq!(normalize_zotero_pref_for_ooxml(&odt_pref), word_pref);
@@ -79,8 +74,8 @@ fn docx_to_odt_to_docx_preserves_zotero_prefs_and_citation_fields() {
     )
     .expect("export odt");
 
-    let reimported = import_odt_to_package(&exported.bytes, &ImportOptions::default())
-        .expect("reimport odt");
+    let reimported =
+        import_odt_to_package(&exported.bytes, &ImportOptions::default()).expect("reimport odt");
     let re_prefs = read_zotero_document_prefs(&reimported.package).expect("zotero prefs kept");
     assert_eq!(re_prefs.style_id, "http://www.zotero.org/styles/apa");
     assert_eq!(re_prefs.session_id, "sess123");

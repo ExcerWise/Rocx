@@ -6,8 +6,8 @@ use hayagriva::citationberg::{
     VerticalAlign,
 };
 use hayagriva::{
-    BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, CitePurpose,
-    ElemChild, Entry, Formatted, LocatorPayload, SpecificLocator,
+    BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, CitePurpose, ElemChild,
+    Entry, Formatted, LocatorPayload, SpecificLocator,
 };
 use rocx_contracts::{
     ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem, ZoteroLocatorLabel,

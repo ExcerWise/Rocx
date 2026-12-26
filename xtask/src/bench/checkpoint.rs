@@ -23,7 +23,8 @@ pub fn load_checkpoint(path: &Path) -> Result<LoadedCheckpoint, String> {
     if !path.is_file() {
         return Ok((Vec::new(), HashSet::new()));
     }
-    let file = File::open(path).map_err(|err| format!("open checkpoint {}: {err}", path.display()))?;
+    let file =
+        File::open(path).map_err(|err| format!("open checkpoint {}: {err}", path.display()))?;
     let reader = BufReader::new(file);
     let mut records = Vec::new();
     let mut keys = HashSet::new();

@@ -3,13 +3,15 @@
 use std::collections::BTreeMap;
 
 use rocx_contracts::{
-    MAX_ZOTERO_RESPONSE_BYTES, SecretCredential, ZOTERO_WEB_API_BASE_URL,
-    ZoteroCollectionSummary, ZoteroConfig, ZoteroConnectionMode, ZoteroConnectionState,
-    ZoteroConnectionStatus, ZoteroGroupSummary, ZoteroItemSummary,
+    MAX_ZOTERO_RESPONSE_BYTES, SecretCredential, ZOTERO_WEB_API_BASE_URL, ZoteroCollectionSummary,
+    ZoteroConfig, ZoteroConnectionMode, ZoteroConnectionState, ZoteroConnectionStatus,
+    ZoteroGroupSummary, ZoteroItemSummary,
 };
 use serde_json::Value;
 
-use crate::csl_json::{parse_csljson_map, parse_zotero_collections, parse_zotero_groups, parse_zotero_items_response};
+use crate::csl_json::{
+    parse_csljson_map, parse_zotero_collections, parse_zotero_groups, parse_zotero_items_response,
+};
 use crate::error::ZoteroError;
 use crate::transport::{ZoteroHttpRequest, ZoteroTransport, normalize_local_base};
 
@@ -114,11 +116,18 @@ impl<T: ZoteroTransport> ZoteroClient<T> {
         }
     }
 
-    fn library_prefix(&self, scope: &ZoteroLibraryScope, is_local: bool) -> Result<String, ZoteroError> {
+    fn library_prefix(
+        &self,
+        scope: &ZoteroLibraryScope,
+        is_local: bool,
+    ) -> Result<String, ZoteroError> {
         match scope {
             ZoteroLibraryScope::MyLibrary => {
                 if is_local {
-                    Ok(format!("{}/api/users/0", normalize_local_base(&self.config)))
+                    Ok(format!(
+                        "{}/api/users/0",
+                        normalize_local_base(&self.config)
+                    ))
                 } else {
                     let uid = self.config.web_user_id.trim();
 
@@ -261,7 +270,10 @@ impl<T: ZoteroTransport> ZoteroClient<T> {
                 state: ZoteroConnectionState::WebApiAuthFailed,
                 endpoint: base,
                 server_version: resp.server_version,
-                message: Some(format!("Zotero Web API rejected credentials (HTTP {})", resp.status)),
+                message: Some(format!(
+                    "Zotero Web API rejected credentials (HTTP {})",
+                    resp.status
+                )),
             },
             Ok(resp) => ZoteroConnectionStatus {
                 state: ZoteroConnectionState::OfflineError,
@@ -316,7 +328,10 @@ impl<T: ZoteroTransport> ZoteroClient<T> {
         self.use_local_backend()
     }
 
-    fn map_http_status(resp: &crate::transport::ZoteroHttpResponse, is_local: bool) -> Result<(), ZoteroError> {
+    fn map_http_status(
+        resp: &crate::transport::ZoteroHttpResponse,
+        is_local: bool,
+    ) -> Result<(), ZoteroError> {
         if (200..300).contains(&resp.status) {
             return Ok(());
         }
@@ -337,13 +352,19 @@ impl<T: ZoteroTransport> ZoteroClient<T> {
     }
 
     /// Searches top-level items in the configured Zotero library/collection/group.
-    pub fn search_items(&self, query: &ZoteroSearchQuery) -> Result<Vec<ZoteroItemSummary>, ZoteroError> {
+    pub fn search_items(
+        &self,
+        query: &ZoteroSearchQuery,
+    ) -> Result<Vec<ZoteroItemSummary>, ZoteroError> {
         let is_local = self.resolve_active_backend();
         let prefix = self.library_prefix(&query.library, is_local)?;
         let path = if let Some(ref coll) = query.collection_key
             && !coll.trim().is_empty()
         {
-            format!("{prefix}/collections/{}/items/top", encode_query_segment(coll.trim()))
+            format!(
+                "{prefix}/collections/{}/items/top",
+                encode_query_segment(coll.trim())
+            )
         } else {
             format!("{prefix}/items/top")
         };
@@ -353,7 +374,10 @@ impl<T: ZoteroTransport> ZoteroClient<T> {
         } else {
             "titleCreatorYear"
         };
-        let mut url = format!("{path}?format=json&include=data,csljson&limit={limit}&start={}&qmode={qmode}", query.start);
+        let mut url = format!(
+            "{path}?format=json&include=data,csljson&limit={limit}&start={}&qmode={qmode}",
+            query.start
+        );
 
         if !query.query.trim().is_empty() {
             url.push_str("&q=");
@@ -373,7 +397,9 @@ impl<T: ZoteroTransport> ZoteroClient<T> {
         let is_local = self.resolve_active_backend();
         let scope = group_id
             .filter(|s| !s.trim().is_empty())
-            .map_or(ZoteroLibraryScope::MyLibrary, |g| ZoteroLibraryScope::Group(g.to_owned()));
+            .map_or(ZoteroLibraryScope::MyLibrary, |g| {
+                ZoteroLibraryScope::Group(g.to_owned())
+            });
         let prefix = self.library_prefix(&scope, is_local)?;
         let url = format!("{prefix}/collections?limit=100");
         let resp = self.transport.get(&self.build_req(url, is_local))?;

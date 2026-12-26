@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use rocx_contracts::{
-    CitationStyle, ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem,
-    ZoteroLocatorLabel, ZoteroStyledParagraph, ZoteroStyledRun, sanitize_hyperlink_url,
+    CitationStyle, ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem, ZoteroLocatorLabel,
+    ZoteroStyledParagraph, ZoteroStyledRun, sanitize_hyperlink_url,
 };
 use serde_json::Value;
 
@@ -68,7 +68,11 @@ fn author_full_list(csl: &Value) -> String {
             let giv = str_val(p, "given");
 
             if !fam.is_empty() && !giv.is_empty() {
-                let init = giv.chars().next().map(|c| format!("{c}.")).unwrap_or_default();
+                let init = giv
+                    .chars()
+                    .next()
+                    .map(|c| format!("{c}."))
+                    .unwrap_or_default();
                 Some(format!("{fam}, {init}"))
             } else if !fam.is_empty() {
                 Some(fam)
@@ -126,7 +130,12 @@ fn format_item_inline(
         .uris
         .first()
         .cloned()
-        .or_else(|| item.item_data.get("id").and_then(Value::as_str).map(ToOwned::to_owned))
+        .or_else(|| {
+            item.item_data
+                .get("id")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
         .unwrap_or_else(|| str_val(&item.item_data, "title"));
 
     if style == CitationStyle::Ieee {
@@ -314,9 +323,7 @@ pub(super) fn format_with_builtin_style(
                 })
                 .unwrap_or_else(|| str_val(&item.item_data, "title"));
 
-            if !cited_order.iter().any(|(k, _)| k == &key)
-                && !omitted.contains(&key.as_str())
-            {
+            if !cited_order.iter().any(|(k, _)| k == &key) && !omitted.contains(&key.as_str()) {
                 cited_order.push((key, item.item_data.clone()));
             }
 

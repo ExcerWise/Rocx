@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use rocx_contracts::{
-    ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem, ZoteroConfig,
-    ZoteroDocumentPrefs,
+    ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem, ZoteroConfig, ZoteroDocumentPrefs,
 };
 use serde_json::json;
 

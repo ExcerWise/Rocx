@@ -6,7 +6,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, WeakEntity, div};
+use gpui_kit::{
+    AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, WeakEntity, div,
+};
 use rocx_contracts::{ZoteroConfig, ZoteroConnectionMode};
 use rocx_i18n::Catalog;
 
@@ -107,15 +109,10 @@ pub(super) fn build_settings_references_tab(
             .flex_row_dir(cx)
             .gap_2()
             .w_full()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(input_control_full_width(
-                        &ws.dialog_host,
-                        "settings.zotero.dataDir",
-                    )),
-            )
+            .child(div().flex_1().min_w_0().child(input_control_full_width(
+                &ws.dialog_host,
+                "settings.zotero.dataDir",
+            )))
             .child(
                 Button::new("settings-zotero-browse-dir")
                     .xsmall()
@@ -163,15 +160,10 @@ pub(super) fn build_settings_references_tab(
                     .flex_row_dir(cx)
                     .gap_2()
                     .w_full()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(input_control_full_width(
-                                &ws.dialog_host,
-                                "settings.zotero.webApiKey",
-                            )),
-                    )
+                    .child(div().flex_1().min_w_0().child(input_control_full_width(
+                        &ws.dialog_host,
+                        "settings.zotero.webApiKey",
+                    )))
                     .child(
                         Button::new("settings-zotero-save-key")
                             .xsmall()

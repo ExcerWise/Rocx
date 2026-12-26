@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use rocx_contracts::ResourceLimits;
 use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
-use rocx_io::{ExportContext, ExportOptions, FormatId, FormatRegistry, ImportOptions, PdfExportOptions};
+use rocx_io::{
+    ExportContext, ExportOptions, FormatId, FormatRegistry, ImportOptions, PdfExportOptions,
+};
 use rocx_layout::{IncrementalLayoutCache, LayoutOptions, layout_document_incremental};
 use rocx_sandbox::{SandboxError, SandboxFailureKind, SandboxPolicy, SandboxedDocumentLoader};
 
@@ -101,7 +103,10 @@ impl RocxBenchRunner {
         };
 
         let open_start = Instant::now();
-        let sandboxed = match self.loader.import_bytes(format, &bytes, &import_opts, &policy) {
+        let sandboxed = match self
+            .loader
+            .import_bytes(format, &bytes, &import_opts, &policy)
+        {
             Ok(res) => res,
             Err(err) => {
                 let (outcome, detail) = classify_sandbox_error(&err);
@@ -235,8 +240,7 @@ impl RocxBenchRunner {
             .formats
             .export_bytes(&FormatId::Pdf, &ctx, &opts)
             .map_err(|err| classify_io_error(&err.to_string()))?;
-        write_scratch(out_pdf, &artifact.bytes)
-            .map_err(|msg| (OutcomeCode::CrashOrError, msg))?;
+        write_scratch(out_pdf, &artifact.bytes).map_err(|msg| (OutcomeCode::CrashOrError, msg))?;
         rec.export_pdf_ms = Some(round_ms(start.elapsed()));
         Ok(())
     }
@@ -271,19 +275,34 @@ fn base_record(entry: &ManifestEntry, block_index: usize, version: &str) -> Benc
 }
 
 fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, (OutcomeCode, String)> {
-    let meta = fs::metadata(path)
-        .map_err(|err| (OutcomeCode::UnsupportedOrCorrupt, format!("stat input: {err}")))?;
+    let meta = fs::metadata(path).map_err(|err| {
+        (
+            OutcomeCode::UnsupportedOrCorrupt,
+            format!("stat input: {err}"),
+        )
+    })?;
     if meta.len() > max_bytes as u64 {
         return Err((
             OutcomeCode::LimitExceeded,
-            format!("input size {} exceeds max_package_bytes {max_bytes}", meta.len()),
+            format!(
+                "input size {} exceeds max_package_bytes {max_bytes}",
+                meta.len()
+            ),
         ));
     }
-    let mut file = File::open(path)
-        .map_err(|err| (OutcomeCode::UnsupportedOrCorrupt, format!("open input: {err}")))?;
+    let mut file = File::open(path).map_err(|err| {
+        (
+            OutcomeCode::UnsupportedOrCorrupt,
+            format!("open input: {err}"),
+        )
+    })?;
     let mut buf = Vec::with_capacity(meta.len() as usize);
-    file.read_to_end(&mut buf)
-        .map_err(|err| (OutcomeCode::UnsupportedOrCorrupt, format!("read input: {err}")))?;
+    file.read_to_end(&mut buf).map_err(|err| {
+        (
+            OutcomeCode::UnsupportedOrCorrupt,
+            format!("read input: {err}"),
+        )
+    })?;
     Ok(buf)
 }
 

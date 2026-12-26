@@ -98,7 +98,12 @@ fn zotero_insert_edit_bib_refresh_unlink_and_ooxml_bridge() {
     assert_eq!(bridge.data["importedTags"][0], "KNUTH97");
 
     // Offline refresh
-    let refreshed = exec(&mut session, "zotero.refresh", json!({ "offlineOnly": true })).unwrap();
+    let refreshed = exec(
+        &mut session,
+        "zotero.refresh",
+        json!({ "offlineOnly": true }),
+    )
+    .unwrap();
     assert_eq!(refreshed.data["updatedCount"], 2);
 
     // Unlink strips Zotero fields and prefs

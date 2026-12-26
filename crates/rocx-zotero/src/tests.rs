@@ -116,7 +116,12 @@ fn probe_status_distinguishes_disabled_local_api_and_connected() {
     let status = client.probe_status();
 
     assert_eq!(status.state, ZoteroConnectionState::LocalApiDisabled);
-    assert!(status.message.unwrap_or_default().contains("Settings -> Advanced"));
+    assert!(
+        status
+            .message
+            .unwrap_or_default()
+            .contains("Settings -> Advanced")
+    );
 
     mock.stub(
         "/api/users/0/items/top",
@@ -226,10 +231,12 @@ fn search_collections_groups_and_batch_refresh() {
     assert_eq!(fetched["ABC12345"]["title"], "Updated Title");
 
     let seen = mock.seen_requests();
-    assert!(seen[0]
-        .headers
-        .iter()
-        .any(|(k, v)| k == "Zotero-Allowed-Request" && v == "1"));
+    assert!(
+        seen[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Zotero-Allowed-Request" && v == "1")
+    );
 }
 
 #[test]
@@ -271,10 +278,12 @@ fn web_api_sends_key_header_and_respects_policy_block() {
         allowed.probe_status().state,
         ZoteroConnectionState::ConnectedWebApi
     );
-    assert!(mock.seen_requests()[0]
-        .headers
-        .iter()
-        .any(|(k, v)| k == "Zotero-API-Key" && v == "secret-key"));
+    assert!(
+        mock.seen_requests()[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Zotero-API-Key" && v == "secret-key")
+    );
 }
 
 #[test]
@@ -320,7 +329,8 @@ fn builtin_fallback_formats_clusters_ieee_and_bibliography() {
     };
 
     let apa = registry.resolve_style("http://www.zotero.org/styles/apa", "en-US");
-    let apa_out = format_document_citations(&[c1.clone(), c2.clone()], None, &apa, "en-US").unwrap();
+    let apa_out =
+        format_document_citations(&[c1.clone(), c2.clone()], None, &apa, "en-US").unwrap();
     assert!(apa_out.cluster_plain[0].contains("see Alpha, 2020, p. 12"));
     assert_eq!(apa_out.bibliography.len(), 2);
     assert!(apa_out.bibliography[0].runs.iter().any(|r| r.italic));
@@ -341,12 +351,14 @@ fn html_runs_parser_sanitizes_scripts_and_links() {
     assert!(!plain.contains("alert"));
     assert!(runs.iter().any(|r| r.italic && r.text == "Journal"));
     assert!(runs.iter().any(|r| r.bold && r.text == "2024"));
-    assert!(runs
-        .iter()
-        .all(|r| r.hyperlink_url.as_deref() != Some("javascript:bad()")));
-    assert!(runs
-        .iter()
-        .any(|r| r.hyperlink_url.as_deref() == Some("https://doi.org/10.1/a")));
+    assert!(
+        runs.iter()
+            .all(|r| r.hyperlink_url.as_deref() != Some("javascript:bad()"))
+    );
+    assert!(
+        runs.iter()
+            .any(|r| r.hyperlink_url.as_deref() == Some("https://doi.org/10.1/a"))
+    );
 
     let bib_paras = parse_html_bib_paragraphs(
         r#"<div class="csl-entry">Smith (2024). <i>Title</i>.</div><div class="csl-entry">Jones (2023).</div>"#,
@@ -417,8 +429,14 @@ fn hayagriva_formats_inline_csl_in_text_and_note_styles() {
     let imported_in_text = registry.import_csl_xml(in_text_csl).unwrap();
     let imported_note = registry.import_csl_xml(note_csl).unwrap();
 
-    assert_eq!(imported_in_text.id, "http://www.zotero.org/styles/minimal-author-year");
-    assert_eq!(imported_note.id, "http://www.zotero.org/styles/minimal-note");
+    assert_eq!(
+        imported_in_text.id,
+        "http://www.zotero.org/styles/minimal-author-year"
+    );
+    assert_eq!(
+        imported_note.id,
+        "http://www.zotero.org/styles/minimal-note"
+    );
     assert!(!imported_in_text.is_note_style);
     assert!(imported_note.is_note_style);
 
@@ -451,16 +469,22 @@ fn hayagriva_formats_inline_csl_in_text_and_note_styles() {
 
     let in_text_style = registry.resolve_style(&imported_in_text.id, "en-US");
     assert!(!in_text_style.is_note_style());
-    let in_text_out =
-        format_document_citations(std::slice::from_ref(&cluster), None, &in_text_style, "en-US")
-            .unwrap();
+    let in_text_out = format_document_citations(
+        std::slice::from_ref(&cluster),
+        None,
+        &in_text_style,
+        "en-US",
+    )
+    .unwrap();
     assert!(in_text_out.cluster_plain[0].contains("Lovelace"));
     assert!(in_text_out.cluster_plain[0].contains("2025"));
     assert_eq!(in_text_out.bibliography.len(), 1);
-    assert!(in_text_out.bibliography[0]
-        .runs
-        .iter()
-        .any(|r| r.italic && r.text.contains("Structured Citations")));
+    assert!(
+        in_text_out.bibliography[0]
+            .runs
+            .iter()
+            .any(|r| r.italic && r.text.contains("Structured Citations"))
+    );
 
     let note_style = registry.resolve_style(&imported_note.id, "en-US");
     assert!(note_style.is_note_style());
@@ -471,7 +495,10 @@ fn hayagriva_formats_inline_csl_in_text_and_note_styles() {
 
     assert!(
         registry
-            .resolve_style("http://www.zotero.org/styles/chicago-note-bibliography", "en-US")
+            .resolve_style(
+                "http://www.zotero.org/styles/chicago-note-bibliography",
+                "en-US"
+            )
             .is_note_style()
     );
     assert!(
@@ -499,8 +526,16 @@ fn transport_validation_and_loopback_ureq_paths() {
     };
 
     assert!(validate_request_target(&base_req("http://[::1]:23119/connector/ping", true)).is_ok());
-    assert!(validate_request_target(&base_req("http://localhost:23119/connector/ping", true)).is_ok());
-    assert!(validate_request_target(&base_req("http://user@127.0.0.1:23119/connector/ping", true)).is_err());
+    assert!(
+        validate_request_target(&base_req("http://localhost:23119/connector/ping", true)).is_ok()
+    );
+    assert!(
+        validate_request_target(&base_req(
+            "http://user@127.0.0.1:23119/connector/ping",
+            true
+        ))
+        .is_err()
+    );
 
     let mut allowed_remote = base_req("http://192.0.2.10:23119/connector/ping", true);
     assert!(validate_request_target(&allowed_remote).is_err());
@@ -513,7 +548,9 @@ fn transport_validation_and_loopback_ureq_paths() {
     ));
 
     assert!(validate_request_target(&base_req("https://www.zotero.org/styles/apa", false)).is_ok());
-    assert!(validate_request_target(&base_req("https://api.zotero.org/users/1/items", false)).is_ok());
+    assert!(
+        validate_request_target(&base_req("https://api.zotero.org/users/1/items", false)).is_ok()
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
@@ -550,8 +587,14 @@ fn transport_validation_and_loopback_ureq_paths() {
     let closed_listener = TcpListener::bind("127.0.0.1:0").expect("bind closed");
     let closed_addr = closed_listener.local_addr().expect("closed addr");
     drop(closed_listener);
-    let refused = transport.get(&base_req(&format!("http://{closed_addr}/connector/ping"), true));
-    assert!(matches!(refused, Err(ZoteroError::NotRunning(_)) | Err(ZoteroError::Http(_))));
+    let refused = transport.get(&base_req(
+        &format!("http://{closed_addr}/connector/ping"),
+        true,
+    ));
+    assert!(matches!(
+        refused,
+        Err(ZoteroError::NotRunning(_)) | Err(ZoteroError::Http(_))
+    ));
 }
 
 #[test]
@@ -561,9 +604,18 @@ fn csl_json_year_creators_and_items_parsing() {
         zotero_data_to_csl_json,
     };
 
-    assert_eq!(extract_csl_year(&json!({ "issued": { "date-parts": [[2021]] } })), "2021");
-    assert_eq!(extract_csl_year(&json!({ "issued": { "date-parts": [["1999"]] } })), "1999");
-    assert_eq!(extract_csl_year(&json!({ "issued": { "literal": "Spring 2017 ed." } })), "2017");
+    assert_eq!(
+        extract_csl_year(&json!({ "issued": { "date-parts": [[2021]] } })),
+        "2021"
+    );
+    assert_eq!(
+        extract_csl_year(&json!({ "issued": { "date-parts": [["1999"]] } })),
+        "1999"
+    );
+    assert_eq!(
+        extract_csl_year(&json!({ "issued": { "literal": "Spring 2017 ed." } })),
+        "2017"
+    );
     assert_eq!(extract_csl_year(&json!({})), "");
 
     assert_eq!(format_csl_creators_display(&json!({})), "");
@@ -645,9 +697,22 @@ fn csl_json_year_creators_and_items_parsing() {
     assert!(parse_zotero_items_response(b"42").is_err());
 
     for ztype in [
-        "journalArticle", "magazineArticle", "newspaperArticle", "book", "bookSection",
-        "conferencePaper", "thesis", "report", "webpage", "patent", "case", "film",
-        "interview", "computerProgram", "dataset", "unknownType",
+        "journalArticle",
+        "magazineArticle",
+        "newspaperArticle",
+        "book",
+        "bookSection",
+        "conferencePaper",
+        "thesis",
+        "report",
+        "webpage",
+        "patent",
+        "case",
+        "film",
+        "interview",
+        "computerProgram",
+        "dataset",
+        "unknownType",
     ] {
         let converted = zotero_data_to_csl_json(&json!({
             "key": "K1",
@@ -685,9 +750,21 @@ fn csl_json_collections_groups_and_bib_source_mapping() {
     assert!(parse_zotero_groups(b"bad").is_err());
 
     for ctype in [
-        "article-journal", "article-magazine", "book", "chapter", "paper-conference",
-        "report", "webpage", "patent", "legal_case", "motion_picture", "interview",
-        "software", "song", "graphic", "other",
+        "article-journal",
+        "article-magazine",
+        "book",
+        "chapter",
+        "paper-conference",
+        "report",
+        "webpage",
+        "patent",
+        "legal_case",
+        "motion_picture",
+        "interview",
+        "software",
+        "song",
+        "graphic",
+        "other",
     ] {
         let src = csl_json_to_bib_source(
             &json!({
@@ -720,18 +797,27 @@ fn client_probe_auto_fallback_group_search_and_http_error_mapping() {
     let mock_ping_500 = MockTransport::default();
     mock_ping_500.stub("/connector/ping", ok(500, ""));
     let client_500 = ZoteroClient::new(ZoteroConfig::default(), None, false, mock_ping_500);
-    assert_eq!(client_500.probe_status().state, ZoteroConnectionState::OfflineError);
+    assert_eq!(
+        client_500.probe_status().state,
+        ZoteroConnectionState::OfflineError
+    );
 
     let mock_api_500 = MockTransport::default();
     mock_api_500.stub("/connector/ping", ok(200, "ok"));
     mock_api_500.stub("/api/users/0/items/top", ok(500, ""));
     let client_api_500 = ZoteroClient::new(ZoteroConfig::default(), None, false, mock_api_500);
-    assert_eq!(client_api_500.probe_status().state, ZoteroConnectionState::OfflineError);
+    assert_eq!(
+        client_api_500.probe_status().state,
+        ZoteroConnectionState::OfflineError
+    );
 
     let mock_down = MockTransport::default();
     mock_down.stub("/connector/ping", Err("Connection refused".to_owned()));
     let client_down = ZoteroClient::new(ZoteroConfig::default(), None, false, mock_down.clone());
-    assert_eq!(client_down.probe_status().state, ZoteroConnectionState::ZoteroNotRunning);
+    assert_eq!(
+        client_down.probe_status().state,
+        ZoteroConnectionState::ZoteroNotRunning
+    );
 
     // Auto fallback to Web API when local is down and web_user_id is set
     mock_down.stub("api.zotero.org/users/77/items/top", ok(200, "[]"));
@@ -746,10 +832,16 @@ fn client_probe_auto_fallback_group_search_and_http_error_mapping() {
         false,
         mock_down.clone(),
     );
-    assert_eq!(auto_client.probe_status().state, ZoteroConnectionState::ConnectedWebApi);
+    assert_eq!(
+        auto_client.probe_status().state,
+        ZoteroConnectionState::ConnectedWebApi
+    );
 
     let auto_blocked = ZoteroClient::new(auto_cfg, None, true, mock_down);
-    assert_eq!(auto_blocked.probe_status().state, ZoteroConnectionState::ZoteroNotRunning);
+    assert_eq!(
+        auto_blocked.probe_status().state,
+        ZoteroConnectionState::ZoteroNotRunning
+    );
 
     // Web API auth failure & bad user id
     let web_cfg = ZoteroConfig {
@@ -758,7 +850,10 @@ fn client_probe_auto_fallback_group_search_and_http_error_mapping() {
         ..ZoteroConfig::default()
     };
     let bad_uid = ZoteroClient::new(web_cfg, None, false, MockTransport::default());
-    assert_eq!(bad_uid.probe_status().state, ZoteroConnectionState::WebApiAuthFailed);
+    assert_eq!(
+        bad_uid.probe_status().state,
+        ZoteroConnectionState::WebApiAuthFailed
+    );
 
     let mock_401 = MockTransport::default();
     mock_401.stub("api.zotero.org/users/9/items/top", ok(401, ""));
@@ -768,7 +863,10 @@ fn client_probe_auto_fallback_group_search_and_http_error_mapping() {
         ..ZoteroConfig::default()
     };
     let c401 = ZoteroClient::new(web_401_cfg.clone(), None, false, mock_401);
-    assert_eq!(c401.probe_status().state, ZoteroConnectionState::WebApiAuthFailed);
+    assert_eq!(
+        c401.probe_status().state,
+        ZoteroConnectionState::WebApiAuthFailed
+    );
     assert!(matches!(
         c401.search_items(&ZoteroSearchQuery::default()),
         Err(ZoteroError::Unauthorized(_))
@@ -777,8 +875,14 @@ fn client_probe_auto_fallback_group_search_and_http_error_mapping() {
     // Group search, collection path, everything mode, invalid group id, 429, multi-batch fetch
     let mock_grp = MockTransport::default();
     mock_grp.stub("/groups/42/collections/C1/items/top", ok(429, ""));
-    mock_grp.stub("/groups/42/collections?limit=", ok(200, r#"[{"key":"C1","data":{"name":"Shared"}}]"#));
-    mock_grp.stub("/groups/42/items", ok(200, r#"[{"id":"K1","type":"book","title":"T"}]"#));
+    mock_grp.stub(
+        "/groups/42/collections?limit=",
+        ok(200, r#"[{"key":"C1","data":{"name":"Shared"}}]"#),
+    );
+    mock_grp.stub(
+        "/groups/42/items",
+        ok(200, r#"[{"id":"K1","type":"book","title":"T"}]"#),
+    );
     let grp_client = ZoteroClient::new(ZoteroConfig::default(), None, false, mock_grp.clone());
     assert!(matches!(
         grp_client.search_items(&ZoteroSearchQuery {
@@ -793,14 +897,22 @@ fn client_probe_auto_fallback_group_search_and_http_error_mapping() {
     ));
     assert!(grp_client.list_collections(Some("bad")).is_err());
     assert_eq!(grp_client.list_collections(Some("42")).unwrap().len(), 1);
-    assert!(grp_client.fetch_items_by_keys(&ZoteroLibraryScope::MyLibrary, &[]).unwrap().is_empty());
+    assert!(
+        grp_client
+            .fetch_items_by_keys(&ZoteroLibraryScope::MyLibrary, &[])
+            .unwrap()
+            .is_empty()
+    );
     let many_keys: Vec<String> = (0..55).map(|i| format!("K{i}")).collect();
     let fetched = grp_client
         .fetch_items_by_keys(&ZoteroLibraryScope::Group("42".to_owned()), &many_keys)
         .unwrap();
     assert_eq!(fetched.get("K1").unwrap()["title"], "T");
     assert_eq!(
-        ZoteroClient::<MockTransport>::extract_item_key_from_uri("http://zotero.org/users/0/items/AB12?v=1").as_deref(),
+        ZoteroClient::<MockTransport>::extract_item_key_from_uri(
+            "http://zotero.org/users/0/items/AB12?v=1"
+        )
+        .as_deref(),
         Some("AB12")
     );
 }

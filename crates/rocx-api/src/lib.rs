@@ -36,11 +36,11 @@ pub use rocx_contracts::{
     AuthorIdentity, CommandId, ControlErrorCode, ImportWarning, ImportWarningKind, MarkupFilter,
     MarkupViewMode, MergeConflictPolicy, NodeId, PageSize, PartId, PrivacyAuditReport,
     PrivacyScrubOptions, PrivacyScrubReport, RedactionMark, RedactionPdfOptions, RedactionStyle,
-    RedactionTarget, ResourceLimits, RevisionChangeId, RevisionId, RevisionKind,
-    SecretCredential, ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem,
-    ZoteroCollectionSummary, ZoteroConfig, ZoteroConnectionMode, ZoteroConnectionState,
-    ZoteroConnectionStatus, ZoteroDocumentCitationInfo, ZoteroDocumentPrefs, ZoteroGroupSummary,
-    ZoteroItemSummary, ZoteroLocatorLabel, ZoteroNoteType, ZoteroStyledParagraph, ZoteroStyledRun,
+    RedactionTarget, ResourceLimits, RevisionChangeId, RevisionId, RevisionKind, SecretCredential,
+    ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem, ZoteroCollectionSummary,
+    ZoteroConfig, ZoteroConnectionMode, ZoteroConnectionState, ZoteroConnectionStatus,
+    ZoteroDocumentCitationInfo, ZoteroDocumentPrefs, ZoteroGroupSummary, ZoteroItemSummary,
+    ZoteroLocatorLabel, ZoteroNoteType, ZoteroStyledParagraph, ZoteroStyledRun,
 };
 pub use rocx_control_key::ControlKeyError;
 pub use rocx_fonts::FontRegistry;

@@ -108,7 +108,10 @@ fn apply_open_tag(tag_raw: &str, state: &mut StyleState) {
         "script" | "style" => state.skip += 1,
         "span" => {
             if let Some(style) = extract_attr(attrs, "style")
-                && style.to_ascii_lowercase().replace(' ', "").contains("font-variant:small-caps")
+                && style
+                    .to_ascii_lowercase()
+                    .replace(' ', "")
+                    .contains("font-variant:small-caps")
             {
                 state.small_caps += 1;
             }

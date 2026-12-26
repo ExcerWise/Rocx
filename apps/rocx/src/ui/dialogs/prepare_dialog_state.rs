@@ -164,14 +164,7 @@ pub(super) fn prepare_dialog_state_and_inputs(
                 window,
                 cx,
             );
-            sync_input_pair(
-                ws,
-                "settings.zotero.dataDir",
-                &zdata,
-                "",
-                window,
-                cx,
-            );
+            sync_input_pair(ws, "settings.zotero.dataDir", &zdata, "", window, cx);
             sync_input_pair(
                 ws,
                 "settings.zotero.webUserId",
@@ -524,12 +517,8 @@ pub(super) fn prepare_dialog_state_and_inputs(
             let pdir = ws.state.session.zotero_profile_dir();
             let registry = rocx_zotero::CslStyleRegistry::from_config(&cfg, pdir);
             ws.dialog_host.zotero.styles = registry.list_available_styles();
-            let (style_id, locale, note_type, auto_abbr) = ws
-                .dialog_host
-                .zotero
-                .document_prefs
-                .as_ref()
-                .map_or_else(
+            let (style_id, locale, note_type, auto_abbr) =
+                ws.dialog_host.zotero.document_prefs.as_ref().map_or_else(
                     || {
                         (
                             cfg.default_style_id.clone(),

@@ -41,8 +41,14 @@ fn zotero_enums_round_trip() {
     }
 
     assert_eq!(ZoteroConnectionMode::parse_str("invalid"), None);
-    assert_eq!(ZoteroNoteType::from_pref_value("0"), ZoteroNoteType::Footnotes);
-    assert_eq!(ZoteroNoteType::from_pref_value("1"), ZoteroNoteType::Endnotes);
+    assert_eq!(
+        ZoteroNoteType::from_pref_value("0"),
+        ZoteroNoteType::Footnotes
+    );
+    assert_eq!(
+        ZoteroNoteType::from_pref_value("1"),
+        ZoteroNoteType::Endnotes
+    );
     assert_eq!(
         ZoteroNoteType::from_pref_value("endnotes"),
         ZoteroNoteType::Endnotes

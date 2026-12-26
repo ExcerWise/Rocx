@@ -212,7 +212,10 @@ pub(in crate::ui::dialogs) fn build_zotero_prefs_dialog(
         },
         cx,
     );
-    (vec![scrollable_tab_panel("zotero-prefs-scroll", items)], footer)
+    (
+        vec![scrollable_tab_panel("zotero-prefs-scroll", items)],
+        footer,
+    )
 }
 
 fn import_csl_file(

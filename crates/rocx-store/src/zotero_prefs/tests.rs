@@ -35,7 +35,10 @@ fn minimal_package() -> OoxmlPackage {
 
 #[test]
 fn zotero_prefs_xml_round_trips_and_chunks_at_255_utf16_units() {
-    let long_style = format!("http://www.zotero.org/styles/{}", "a-long-style-name-".repeat(12));
+    let long_style = format!(
+        "http://www.zotero.org/styles/{}",
+        "a-long-style-name-".repeat(12)
+    );
     let prefs = ZoteroDocumentPrefs {
         data_version: 3,
         zotero_version: "7.0.15".to_owned(),

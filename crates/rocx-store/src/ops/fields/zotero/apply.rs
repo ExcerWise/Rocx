@@ -5,15 +5,17 @@ use rocx_contracts::{
 };
 
 use super::scan::scan_zotero_bibliographies;
-use super::{format_zotero_bibl_instruction, is_allowed_zotero_addin_instruction, is_zotero_instr_text};
+use super::{
+    format_zotero_bibl_instruction, is_allowed_zotero_addin_instruction, is_zotero_instr_text,
+};
 use crate::opc::{REL_TYPE_HYPERLINK, TargetMode};
 use crate::ops::ensure_ns_bindings_if_absent;
 use crate::ops::fields::{
     AppliedOpSummary, ImpactClass, InlineInsertOptions, NodeIdAllocator, NodeKind, OoxmlElement,
     OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlText, PartIndex, StoreRejection, WmlBuilder,
     XmlNamespace, ancestor_sdt_lock, clone_subtree_fresh_ids, collect_subtree_ids,
-    commit_part_to_package, find_body_insertion_tail, find_element_indexed,
-    has_revision_ancestor, insert_inline_nodes_at_offset, is_run_like, replace_element_in_part,
+    commit_part_to_package, find_body_insertion_tail, find_element_indexed, has_revision_ancestor,
+    insert_inline_nodes_at_offset, is_run_like, replace_element_in_part,
     require_paragraph_editable, resolve_block_insertion, subtree_has_locked_sdt,
     subtree_has_revision_markup, validate_inline_plain_text,
 };
@@ -57,8 +59,12 @@ fn zotero_instr_text_elem(
         id: alloc.alloc(),
         value: instr.into(),
     });
-    let preserve =
-        OoxmlAttribute::new(XmlNamespace::Xml, "space", Some(Arc::from("xml")), "preserve");
+    let preserve = OoxmlAttribute::new(
+        XmlNamespace::Xml,
+        "space",
+        Some(Arc::from("xml")),
+        "preserve",
+    );
 
     builder.elem(
         alloc.alloc(),
@@ -94,7 +100,10 @@ fn zotero_fld_char_run(
 }
 
 fn is_style_override_local(local: &str) -> bool {
-    matches!(local, "b" | "bCs" | "i" | "iCs" | "u" | "vertAlign" | "smallCaps")
+    matches!(
+        local,
+        "b" | "bCs" | "i" | "iCs" | "u" | "vertAlign" | "smallCaps"
+    )
 }
 
 fn push_overlay_rpr_children(
@@ -308,8 +317,14 @@ pub(in super::super) fn apply_insert_zotero_citation(
         .part(target_part)
         .ok_or(StoreRejection::NodeNotFound)?
         .clone();
-    let para =
-        require_paragraph_editable(&part, index, args.paragraph_id, args.offset, args.offset, true)?;
+    let para = require_paragraph_editable(
+        &part,
+        index,
+        args.paragraph_id,
+        args.offset,
+        args.offset,
+        true,
+    )?;
     let builder = WmlBuilder::for_part(&part);
 
     let (begin_id, begin_run) = zotero_fld_char_run("begin", &builder, alloc);
@@ -718,7 +733,8 @@ pub(in super::super) fn apply_replace_zotero_bibliography(
     let mut next_children = container.children.to_vec();
     next_children.splice(found.start_para_idx..=found.end_para_idx, new_paras);
     let updated_container = container.with_children(next_children);
-    let updated_part = replace_element_in_part(&part, index, found.container_id, updated_container)?;
+    let updated_part =
+        replace_element_in_part(&part, index, found.container_id, updated_container)?;
     commit_part_to_package(pkg, index, updated_part);
 
     let mut touched_parts = vec![target_part.clone()];
@@ -733,7 +749,10 @@ pub(in super::super) fn apply_replace_zotero_bibliography(
     })
 }
 
-fn find_inline_field_end(children: &[OoxmlNode], start: usize) -> Option<(Option<usize>, usize, String)> {
+fn find_inline_field_end(
+    children: &[OoxmlNode],
+    start: usize,
+) -> Option<(Option<usize>, usize, String)> {
     let mut depth = 0usize;
     let mut sep_idx = None;
     let mut instr = String::new();

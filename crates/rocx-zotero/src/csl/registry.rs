@@ -277,7 +277,10 @@ impl CslStyleRegistry {
         for entry in entries.flatten().take(500) {
             let path = entry.path();
 
-            if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csl"))
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("csl"))
                 && let Some(xml) = read_bounded_csl_file(&path)
                 && let Some(desc) = descriptor_from_csl_xml(&xml, source)
                 && !out.iter().any(|d| d.id == desc.id)
@@ -330,10 +333,7 @@ impl CslStyleRegistry {
 
         for (dir_opt, source) in [
             (self.zotero_styles_dir.as_ref(), CslStyleSource::ZoteroDir),
-            (
-                self.profile_csl_dir.as_ref(),
-                CslStyleSource::ProfileCache,
-            ),
+            (self.profile_csl_dir.as_ref(), CslStyleSource::ProfileCache),
         ] {
             if let Some(base) = dir_opt {
                 let candidate = if source == CslStyleSource::ProfileCache {
@@ -367,12 +367,13 @@ impl CslStyleRegistry {
             )));
         }
 
-        let descriptor = descriptor_from_csl_xml(xml, CslStyleSource::ProfileCache)
-            .ok_or_else(|| ZoteroError::CslStyle("invalid CSL 1.0.2 independent style XML".to_owned()))?;
-        let pdir = self
-            .profile_csl_dir
-            .as_ref()
-            .ok_or_else(|| ZoteroError::InvalidConfig("no profile CSL cache directory configured".to_owned()))?;
+        let descriptor =
+            descriptor_from_csl_xml(xml, CslStyleSource::ProfileCache).ok_or_else(|| {
+                ZoteroError::CslStyle("invalid CSL 1.0.2 independent style XML".to_owned())
+            })?;
+        let pdir = self.profile_csl_dir.as_ref().ok_or_else(|| {
+            ZoteroError::InvalidConfig("no profile CSL cache directory configured".to_owned())
+        })?;
         let styles_dir = pdir.join("styles");
         fs::create_dir_all(&styles_dir).map_err(|e| ZoteroError::Io(e.to_string()))?;
         let slug = style_id_to_slug(&descriptor.id);

@@ -236,12 +236,12 @@ use self::decode_base64_bounded::{
 
 mod bibliography;
 mod zotero;
-use self::zotero::register_zotero_commands;
 use self::bibliography::{
     exec_bibliography_delete_source, exec_bibliography_insert_bibliography,
     exec_bibliography_insert_citation, exec_bibliography_list_sources, exec_bibliography_set_style,
     exec_bibliography_update_bibliography, exec_bibliography_upsert_source,
 };
+use self::zotero::register_zotero_commands;
 
 struct LoadedSubdoc {
     pkg: OoxmlPackage,

@@ -347,7 +347,8 @@ pub(super) fn scrub_custom_properties(
             let removed = existing.len().saturating_sub(zotero_only.len());
 
             if removed > 0 {
-                let summary = crate::ops::lifecycle::apply_set_custom_properties(pkg, &zotero_only)?;
+                let summary =
+                    crate::ops::lifecycle::apply_set_custom_properties(pkg, &zotero_only)?;
 
                 for pid in summary.touched_parts {
                     push_unique_part(touched, pid);

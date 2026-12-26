@@ -22,8 +22,8 @@ use rocx_contracts::{
     AuthorIdentity, ComplianceConfig, CompliancePackInfo, DictionaryPackInfo, DictionaryPackSource,
     DocumentViewMode, GridConfig, LanguageToolConfig, MAX_DISABLED_COMPLIANCE_RULES,
     PageSpreadMode, PaneDockSide, ProofRuleConfig, ResourceLimits, UiScale, UiThemePreference,
-    WordCountMethod, ZOTERO_DEFAULT_LOCAL_ENDPOINT, ZOTERO_DEFAULT_LOCALE,
-    ZOTERO_DEFAULT_STYLE_ID, ZOTERO_MAX_TIMEOUT_MS, ZOTERO_MIN_TIMEOUT_MS, ZoteroConfig,
+    WordCountMethod, ZOTERO_DEFAULT_LOCAL_ENDPOINT, ZOTERO_DEFAULT_LOCALE, ZOTERO_DEFAULT_STYLE_ID,
+    ZOTERO_MAX_TIMEOUT_MS, ZOTERO_MIN_TIMEOUT_MS, ZoteroConfig,
 };
 use rocx_fonts::{DiscoveryMode, FontRegistry};
 use rocx_i18n::Locale;

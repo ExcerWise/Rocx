@@ -11,8 +11,8 @@ use gpui_kit::Context;
 use rocx_commands::CommandRequest;
 use rocx_contracts::{
     CommandId, NodeId, SecretCredential, ZoteroBibOptions, ZoteroCitationCluster,
-    ZoteroCitationItem, ZoteroConfig, ZoteroConnectionState, ZoteroConnectionStatus,
-    ZoteroCollectionSummary, ZoteroDocumentCitationInfo, ZoteroDocumentPrefs, ZoteroGroupSummary,
+    ZoteroCitationItem, ZoteroCollectionSummary, ZoteroConfig, ZoteroConnectionState,
+    ZoteroConnectionStatus, ZoteroDocumentCitationInfo, ZoteroDocumentPrefs, ZoteroGroupSummary,
     ZoteroItemSummary, ZoteroNoteType,
 };
 use rocx_store::{
@@ -203,24 +203,22 @@ pub fn build_refresh_payload(
     snap: RefreshSnapshot,
     fresh_items: &BTreeMap<String, Value>,
 ) -> Result<PreparedRefreshCommit, String> {
-    let mut clusters: Vec<ZoteroCitationCluster> = snap
-        .citations
-        .iter()
-        .map(|(_, cl)| {
-            let mut next = cl.clone();
-            for item in &mut next.citation_items {
-                if let Some(key) = item
-                    .uris
-                    .first()
-                    .and_then(|u| ZoteroClient::<UreqZoteroTransport>::extract_item_key_from_uri(u))
-                    && let Some(updated) = fresh_items.get(&key)
-                {
-                    item.item_data = updated.clone();
+    let mut clusters: Vec<ZoteroCitationCluster> =
+        snap.citations
+            .iter()
+            .map(|(_, cl)| {
+                let mut next = cl.clone();
+                for item in &mut next.citation_items {
+                    if let Some(key) = item.uris.first().and_then(|u| {
+                        ZoteroClient::<UreqZoteroTransport>::extract_item_key_from_uri(u)
+                    }) && let Some(updated) = fresh_items.get(&key)
+                    {
+                        item.item_data = updated.clone();
+                    }
                 }
-            }
-            next
-        })
-        .collect();
+                next
+            })
+            .collect();
 
     let registry = CslStyleRegistry::from_config(&snap.config, snap.profile_dir.as_deref());
     let style = registry.resolve_style(&snap.prefs.style_id, &snap.prefs.locale);
@@ -287,7 +285,10 @@ pub fn sync_zotero_document_state(ws: &mut AppWorkspaceView) {
 
 /// Collects deduplicated offline item summaries embedded in the current document's citations.
 #[must_use]
-pub fn collect_document_cached_items(ws: &AppWorkspaceView, filter: &str) -> Vec<ZoteroItemSummary> {
+pub fn collect_document_cached_items(
+    ws: &AppWorkspaceView,
+    filter: &str,
+) -> Vec<ZoteroItemSummary> {
     let needle = filter.trim().to_ascii_lowercase();
     let mut seen: BTreeMap<String, ZoteroItemSummary> = BTreeMap::new();
     for cit in scan_zotero_citations(ws.state.session.package()) {
@@ -452,7 +453,10 @@ pub fn trigger_zotero_search(
             view.dialog_host.zotero.searching = false;
             let mut merged = fetched.unwrap_or_default();
             for item in cached {
-                if !merged.iter().any(|m| m.uri == item.uri || m.key == item.key) {
+                if !merged
+                    .iter()
+                    .any(|m| m.uri == item.uri || m.key == item.key)
+                {
                     merged.push(item);
                 }
             }

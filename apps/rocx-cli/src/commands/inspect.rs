@@ -116,9 +116,10 @@ fn collect_inspect_output(
         .transpose()?;
     let selection = args.selection.then(|| client.get_selection()).transpose()?;
     let zotero = if want_summary {
-        client.zotero_document_summary().ok().filter(|z| {
-            z.has_prefs || z.citation_count > 0 || z.has_bibliography
-        })
+        client
+            .zotero_document_summary()
+            .ok()
+            .filter(|z| z.has_prefs || z.citation_count > 0 || z.has_bibliography)
     } else {
         None
     };

@@ -1,8 +1,6 @@
 //! Ergonomic Zotero Reference Manager helpers on [`crate::DocxClient`].
 
-use rocx_contracts::{
-    ZoteroConnectionStatus, ZoteroDocumentCitationInfo, ZoteroDocumentPrefs,
-};
+use rocx_contracts::{ZoteroConnectionStatus, ZoteroDocumentCitationInfo, ZoteroDocumentPrefs};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -73,7 +71,9 @@ impl DocxClient {
     }
 
     /// Lists all live Zotero citation fields across document stories (`zotero.listDocumentCitations`).
-    pub fn zotero_document_citations(&mut self) -> Result<Vec<ZoteroDocumentCitationInfo>, ApiError> {
+    pub fn zotero_document_citations(
+        &mut self,
+    ) -> Result<Vec<ZoteroDocumentCitationInfo>, ApiError> {
         let env: DocumentCitationsEnvelope =
             self.execute_typed("zotero.listDocumentCitations", json!({}))?;
         Ok(env.citations)

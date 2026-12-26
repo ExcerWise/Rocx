@@ -54,9 +54,15 @@ fn addin_allowlist_permits_only_bounded_zotero_payloads() {
     assert!(is_allowed_zotero_addin_instruction(&bib_instr));
 
     assert!(!is_allowed_field_instruction("ADDIN OTHER_PLUGIN foo"));
-    assert!(!is_allowed_field_instruction("ADDIN ZOTERO_ITEM CSL_CITATION not-json"));
-    assert!(!is_allowed_field_instruction("ADDIN ZOTERO_ITEM CSL_CITATION [1,2,3]"));
-    assert!(!is_allowed_field_instruction("ADDIN ZOTERO_BIBL {} MISSING_SUFFIX"));
+    assert!(!is_allowed_field_instruction(
+        "ADDIN ZOTERO_ITEM CSL_CITATION not-json"
+    ));
+    assert!(!is_allowed_field_instruction(
+        "ADDIN ZOTERO_ITEM CSL_CITATION [1,2,3]"
+    ));
+    assert!(!is_allowed_field_instruction(
+        "ADDIN ZOTERO_BIBL {} MISSING_SUFFIX"
+    ));
 
     let huge = format!(
         r#"ADDIN ZOTERO_ITEM CSL_CITATION {{"pad":"{}"}}"#,
@@ -68,7 +74,10 @@ fn addin_allowlist_permits_only_bounded_zotero_payloads() {
     assert_eq!(parsed.citation_id, "c1");
     assert_eq!(parsed.citation_items.len(), 1);
     assert_eq!(parsed.citation_items[0].locator.as_deref(), Some("42"));
-    assert_eq!(parsed.citation_items[0].label, Some(ZoteroLocatorLabel::Page));
+    assert_eq!(
+        parsed.citation_items[0].label,
+        Some(ZoteroLocatorLabel::Page)
+    );
     assert_eq!(parsed.citation_items[0].prefix.as_deref(), Some("see "));
 
     let parsed_bib = parse_zotero_bibl_instruction(&bib_instr).unwrap();
@@ -107,12 +116,8 @@ fn zotero_citation_and_bibliography_insert_update_unlink_round_trip() {
     assert_eq!(scanned.len(), 1);
     assert_eq!(scanned[0].cluster.citation_id, "citA");
 
-    let at_cursor = find_zotero_citation_at_cursor(
-        store.package().main_part(),
-        store.index(),
-        para_id,
-        8,
-    );
+    let at_cursor =
+        find_zotero_citation_at_cursor(store.package().main_part(), store.index(), para_id, 8);
     assert!(at_cursor.is_some());
 
     // Update citation with bold + hyperlink URL

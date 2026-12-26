@@ -45,12 +45,7 @@ pub enum SizeBucket {
 }
 
 impl SizeBucket {
-    pub const ALL: [Self; 4] = [
-        Self::XsLt100k,
-        Self::Sm100k1m,
-        Self::Md1m10m,
-        Self::LgGe10m,
-    ];
+    pub const ALL: [Self; 4] = [Self::XsLt100k, Self::Sm100k1m, Self::Md1m10m, Self::LgGe10m];
 
     pub const fn as_str(self) -> &'static str {
         match self {

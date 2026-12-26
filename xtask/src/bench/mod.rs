@@ -208,22 +208,24 @@ fn run_rocx_parallel(
             let bytes_ref = &total_bytes;
             let worker_scratch = scratch_dir.join(format!("w-{worker_id}"));
             let corpus_root = &args.corpus_root;
-            scope.spawn(move || loop {
-                let idx = {
-                    let mut guard = idx_ref.lock().unwrap_or_else(|e| e.into_inner());
-                    let cur = *guard;
-                    if cur >= entries.len() {
-                        break;
+            scope.spawn(move || {
+                loop {
+                    let idx = {
+                        let mut guard = idx_ref.lock().unwrap_or_else(|e| e.into_inner());
+                        let cur = *guard;
+                        if cur >= entries.len() {
+                            break;
+                        }
+                        *guard += 1;
+                        cur
+                    };
+                    let entry = &entries[idx];
+                    let input_path = resolve_entry_path(corpus_root, entry);
+                    let rec = runner_ref.run_one(entry, &input_path, &worker_scratch, 0);
+                    if rec.outcome == OutcomeCode::Ok {
+                        *ok_ref.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+                        *bytes_ref.lock().unwrap_or_else(|e| e.into_inner()) += entry.size_bytes;
                     }
-                    *guard += 1;
-                    cur
-                };
-                let entry = &entries[idx];
-                let input_path = resolve_entry_path(corpus_root, entry);
-                let rec = runner_ref.run_one(entry, &input_path, &worker_scratch, 0);
-                if rec.outcome == OutcomeCode::Ok {
-                    *ok_ref.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-                    *bytes_ref.lock().unwrap_or_else(|e| e.into_inner()) += entry.size_bytes;
                 }
             });
         }

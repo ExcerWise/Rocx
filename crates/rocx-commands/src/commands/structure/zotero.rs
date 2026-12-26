@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use rocx_contracts::{
-    NodeId, ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem, ZoteroDocumentCitationInfo,
-    ZoteroDocumentPrefs, ZoteroItemSummary, ZoteroNoteType, ZoteroStyledParagraph, ZoteroStyledRun,
+    NodeId, ZoteroBibOptions, ZoteroCitationCluster, ZoteroCitationItem,
+    ZoteroDocumentCitationInfo, ZoteroDocumentPrefs, ZoteroItemSummary, ZoteroNoteType,
+    ZoteroStyledParagraph, ZoteroStyledRun,
 };
 use rocx_store::{
     LifecycleOp, NodeKind, NoteKind, OoxmlNode, StoryScope, TransactionOptions, TreeDocOp,
@@ -43,7 +44,10 @@ pub(super) fn register_zotero_commands(entries: &mut BTreeMap<&'static str, Regi
             "zotero.listDocumentCitations",
             exec_zotero_list_document_citations as _,
         ),
-        ("zotero.getDocumentPrefs", exec_zotero_get_document_prefs as _),
+        (
+            "zotero.getDocumentPrefs",
+            exec_zotero_get_document_prefs as _,
+        ),
     ] {
         register_cmd(entries, id, false, false, can_always_hf_state, exec);
     }
@@ -476,13 +480,19 @@ fn exec_zotero_search(
         for cached in collect_document_cached_items(session) {
             if !needle.is_empty()
                 && !cached.title.to_ascii_lowercase().contains(&needle)
-                && !cached.creators_display.to_ascii_lowercase().contains(&needle)
+                && !cached
+                    .creators_display
+                    .to_ascii_lowercase()
+                    .contains(&needle)
                 && !cached.year.contains(&needle)
             {
                 continue;
             }
 
-            if !items.iter().any(|i| i.uri == cached.uri || i.key == cached.key) {
+            if !items
+                .iter()
+                .any(|i| i.uri == cached.uri || i.key == cached.key)
+            {
                 items.push(cached);
             }
         }
@@ -516,7 +526,9 @@ fn exec_zotero_list_groups(
     if !session.zotero_config().enabled {
         return Ok((false, json!({ "groups": [] })));
     }
-    let groups = build_client(session).list_groups().map_err(map_zotero_err)?;
+    let groups = build_client(session)
+        .list_groups()
+        .map_err(map_zotero_err)?;
 
     Ok((false, json!({ "groups": groups })))
 }
@@ -608,25 +620,24 @@ fn reformat_all_in_session(
         return Ok(0);
     }
 
-    let mut clusters: Vec<ZoteroCitationCluster> = scanned
-        .iter()
-        .map(|s| {
-            let mut cl = s.cluster.clone();
+    let mut clusters: Vec<ZoteroCitationCluster> =
+        scanned
+            .iter()
+            .map(|s| {
+                let mut cl = s.cluster.clone();
 
-            for item in &mut cl.citation_items {
-                if let Some(key) = item
-                    .uris
-                    .first()
-                    .and_then(|u| ZoteroClient::<UreqZoteroTransport>::extract_item_key_from_uri(u))
-                    && let Some(updated) = fresh_items.get(&key)
-                {
-                    item.item_data = updated.clone();
+                for item in &mut cl.citation_items {
+                    if let Some(key) = item.uris.first().and_then(|u| {
+                        ZoteroClient::<UreqZoteroTransport>::extract_item_key_from_uri(u)
+                    }) && let Some(updated) = fresh_items.get(&key)
+                    {
+                        item.item_data = updated.clone();
+                    }
                 }
-            }
 
-            cl
-        })
-        .collect();
+                cl
+            })
+            .collect();
     let registry = build_style_registry(session);
     let style = registry.resolve_style(&prefs.style_id, &prefs.locale);
     let bib_opts = bibs.first().map(|b| &b.options);
@@ -797,10 +808,14 @@ fn exec_zotero_insert_citation(
         if let Some(note_elem_id) = summary.created_nodes.first().copied()
             && let Some(notes_part) =
                 story_part(session.package(), &StoryScope::NotesPart { note_kind })
-            && let Some(note_el) = notes_part.root.children.iter().find_map(|child| match child {
-                OoxmlNode::Element(el) if el.id == note_elem_id => Some(el),
-                _ => None,
-            })
+            && let Some(note_el) = notes_part
+                .root
+                .children
+                .iter()
+                .find_map(|child| match child {
+                    OoxmlNode::Element(el) if el.id == note_elem_id => Some(el),
+                    _ => None,
+                })
             && let Some(note_para) = note_el.children.iter().find_map(|child| match child {
                 OoxmlNode::Element(p) if p.kind == NodeKind::Paragraph => Some(p),
                 _ => None,
@@ -820,8 +835,9 @@ fn exec_zotero_insert_citation(
         citation_items: items,
         ..ZoteroCitationCluster::default()
     };
-    let output = format_document_citations(std::slice::from_ref(&cluster), None, &style, &prefs.locale)
-        .map_err(map_zotero_err)?;
+    let output =
+        format_document_citations(std::slice::from_ref(&cluster), None, &style, &prefs.locale)
+            .map_err(map_zotero_err)?;
     let runs = output
         .cluster_runs
         .into_iter()
@@ -846,7 +862,8 @@ fn exec_zotero_insert_citation(
 
     if !inserted_in_note && !explicit_pos {
         let part_id = session.selection().part_id().clone();
-        let next_offset = u32::try_from(offset.saturating_add(inserted_utf16_len)).unwrap_or(u32::MAX);
+        let next_offset =
+            u32::try_from(offset.saturating_add(inserted_utf16_len)).unwrap_or(u32::MAX);
         let _ = session.set_selection(DocumentSelection::collapsed(
             story,
             CaretPosition {
@@ -891,8 +908,9 @@ fn exec_zotero_edit_citation(
     let prefs = ensure_effective_prefs(session);
     let registry = build_style_registry(session);
     let style = registry.resolve_style(&prefs.style_id, &prefs.locale);
-    let output = format_document_citations(std::slice::from_ref(&cluster), None, &style, &prefs.locale)
-        .map_err(map_zotero_err)?;
+    let output =
+        format_document_citations(std::slice::from_ref(&cluster), None, &style, &prefs.locale)
+            .map_err(map_zotero_err)?;
     let runs = output.cluster_runs.into_iter().next().unwrap_or_default();
     let plain = output.cluster_plain.into_iter().next().unwrap_or_default();
     cluster.plain_citation = plain.clone();
@@ -913,7 +931,10 @@ fn exec_zotero_edit_citation(
         let _ = reformat_all_in_session(session, &prefs, &BTreeMap::new());
     }
 
-    Ok((true, json!({ "citationId": cluster.citation_id, "formatted": plain })))
+    Ok((
+        true,
+        json!({ "citationId": cluster.citation_id, "formatted": plain }),
+    ))
 }
 
 fn exec_zotero_insert_bibliography(
@@ -1072,7 +1093,9 @@ fn exec_zotero_apply_refresh(
     }
 
     if let Some(bib_val) = map.get("bibliography")
-        && let Some(first_bib) = scan_zotero_bibliographies(session.package()).into_iter().next()
+        && let Some(first_bib) = scan_zotero_bibliographies(session.package())
+            .into_iter()
+            .next()
     {
         let paragraphs: Vec<ZoteroStyledParagraph> = serde_json::from_value(bib_val.clone())
             .map_err(|e| CommandError::BadRequest(format!("invalid bibliography payload: {e}")))?;
@@ -1152,5 +1175,8 @@ fn exec_zotero_import_to_ooxml_sources(
         imported_tags.push(tag);
     }
 
-    Ok((!imported_tags.is_empty(), json!({ "importedTags": imported_tags })))
+    Ok((
+        !imported_tags.is_empty(),
+        json!({ "importedTags": imported_tags }),
+    ))
 }

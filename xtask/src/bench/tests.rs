@@ -99,7 +99,9 @@ fn make_record(
 fn parses_all_bench_subcommands_and_rejects_bad_flags() {
     let manifest_cmd = parse_bench_args(["manifest", "--per-format", "250", "--seed", "s1"])
         .expect("manifest args");
-    assert!(matches!(manifest_cmd, BenchCommand::Manifest(m) if m.per_format == 250 && m.seed == "s1"));
+    assert!(
+        matches!(manifest_cmd, BenchCommand::Manifest(m) if m.per_format == 250 && m.seed == "s1")
+    );
 
     let run_cmd = parse_bench_args([
         "run",
@@ -111,7 +113,9 @@ fn parses_all_bench_subcommands_and_rejects_bad_flags() {
         "--measure-paginate",
     ])
     .expect("run args");
-    assert!(matches!(run_cmd, BenchCommand::Run(r) if r.block_size == 25 && r.resume && r.measure_paginate));
+    assert!(
+        matches!(run_cmd, BenchCommand::Run(r) if r.block_size == 25 && r.resume && r.measure_paginate)
+    );
 
     assert!(parse_bench_args(["manifest", "--per-format", "0"]).is_err());
     assert!(parse_bench_args(["run", "--block-size", "0"]).is_err());
@@ -134,9 +138,15 @@ fn size_buckets_and_formats_classify_boundaries() {
     assert_eq!(SizeBucket::from_bytes(100 * 1024 - 1), SizeBucket::XsLt100k);
     assert_eq!(SizeBucket::from_bytes(100 * 1024), SizeBucket::Sm100k1m);
     assert_eq!(SizeBucket::from_bytes(1024 * 1024), SizeBucket::Md1m10m);
-    assert_eq!(SizeBucket::from_bytes(10 * 1024 * 1024), SizeBucket::LgGe10m);
+    assert_eq!(
+        SizeBucket::from_bytes(10 * 1024 * 1024),
+        SizeBucket::LgGe10m
+    );
 
-    assert_eq!(BenchFormat::from_extension(".DOCX"), Some(BenchFormat::Docx));
+    assert_eq!(
+        BenchFormat::from_extension(".DOCX"),
+        Some(BenchFormat::Docx)
+    );
     assert_eq!(BenchFormat::from_extension("doc"), Some(BenchFormat::Doc));
     assert_eq!(BenchFormat::from_extension("pdf"), Some(BenchFormat::Pdf));
     assert_eq!(BenchFormat::from_extension("rtf"), None);
@@ -162,7 +172,12 @@ fn select_stratified_deduplicates_sha256_and_balances_buckets() {
         make_cand(BenchFormat::Docx, 1_000, &"a".repeat(64), "fidelity"),
         make_cand(BenchFormat::Docx, 500_000, &"b".repeat(64), "test-corpus"),
         make_cand(BenchFormat::Docx, 2_000_000, &"c".repeat(64), "test-corpus"),
-        make_cand(BenchFormat::Doc, 12_000_000, &"d".repeat(64), "universities"),
+        make_cand(
+            BenchFormat::Doc,
+            12_000_000,
+            &"d".repeat(64),
+            "universities",
+        ),
         make_cand(BenchFormat::Pdf, 50_000, &"e".repeat(64), "test-corpus"),
     ];
 
@@ -207,8 +222,24 @@ fn checkpoint_tolerates_truncated_tail_and_alternates_blocks() {
 
     let e1 = make_entry("doc-1", BenchFormat::Doc, 2_000);
     let e2 = make_entry("doc-2", BenchFormat::Doc, 4_000);
-    let r1 = make_record(&e1, BenchEngine::Word, OutcomeCode::Ok, 10.0, 20.0, 30.0, Some(1));
-    let r2 = make_record(&e2, BenchEngine::Rocx, OutcomeCode::Ok, 5.0, 8.0, 12.0, Some(1));
+    let r1 = make_record(
+        &e1,
+        BenchEngine::Word,
+        OutcomeCode::Ok,
+        10.0,
+        20.0,
+        30.0,
+        Some(1),
+    );
+    let r2 = make_record(
+        &e2,
+        BenchEngine::Rocx,
+        OutcomeCode::Ok,
+        5.0,
+        8.0,
+        12.0,
+        Some(1),
+    );
 
     let mut writer = CheckpointWriter::open_append(&path).expect("open writer");
     writer.append(&r1).expect("append r1");
@@ -246,10 +277,34 @@ fn aggregation_computes_paired_stats_outcomes_and_page_agreement() {
     let manifest = vec![e1.clone(), e2.clone(), e3.clone()];
 
     let records = vec![
-        make_record(&e1, BenchEngine::Word, OutcomeCode::Ok, 100.0, 200.0, 400.0, Some(3)),
-        make_record(&e1, BenchEngine::Rocx, OutcomeCode::Ok, 20.0, 40.0, 80.0, Some(3)),
+        make_record(
+            &e1,
+            BenchEngine::Word,
+            OutcomeCode::Ok,
+            100.0,
+            200.0,
+            400.0,
+            Some(3),
+        ),
+        make_record(
+            &e1,
+            BenchEngine::Rocx,
+            OutcomeCode::Ok,
+            20.0,
+            40.0,
+            80.0,
+            Some(3),
+        ),
         // Asymmetric outcome: Word ok, Rocx limit_exceeded (must NOT pollute paired timing).
-        make_record(&e2, BenchEngine::Word, OutcomeCode::Ok, 999.0, 999.0, 999.0, Some(5)),
+        make_record(
+            &e2,
+            BenchEngine::Word,
+            OutcomeCode::Ok,
+            999.0,
+            999.0,
+            999.0,
+            Some(5),
+        ),
         make_record(
             &e2,
             BenchEngine::Rocx,
@@ -259,8 +314,24 @@ fn aggregation_computes_paired_stats_outcomes_and_page_agreement() {
             0.0,
             None,
         ),
-        make_record(&e3, BenchEngine::Word, OutcomeCode::Encrypted, 0.0, 0.0, 0.0, None),
-        make_record(&e3, BenchEngine::Rocx, OutcomeCode::Encrypted, 0.0, 0.0, 0.0, None),
+        make_record(
+            &e3,
+            BenchEngine::Word,
+            OutcomeCode::Encrypted,
+            0.0,
+            0.0,
+            0.0,
+            None,
+        ),
+        make_record(
+            &e3,
+            BenchEngine::Rocx,
+            OutcomeCode::Encrypted,
+            0.0,
+            0.0,
+            0.0,
+            None,
+        ),
     ];
 
     let report = aggregate_records(&manifest, &records, "sha-test", "0.3.1", 50);
@@ -308,7 +379,13 @@ fn pii_scrubber_rejects_paths_and_leaked_terms() {
     assert!(assert_no_pii_leaks("{\"paired\":10000}", &["secret_doc.docx".to_owned()]).is_ok());
     assert!(assert_no_pii_leaks("{\"p\":\"P:\\\\source\\\\Rocx\"}", &[]).is_err());
     assert!(assert_no_pii_leaks("{\"p\":\"/home/alice/file\"}", &[]).is_err());
-    assert!(assert_no_pii_leaks("{\"p\":\"secret_doc.docx\"}", &["secret_doc.docx".to_owned()]).is_err());
+    assert!(
+        assert_no_pii_leaks(
+            "{\"p\":\"secret_doc.docx\"}",
+            &["secret_doc.docx".to_owned()]
+        )
+        .is_err()
+    );
 }
 
 #[test]

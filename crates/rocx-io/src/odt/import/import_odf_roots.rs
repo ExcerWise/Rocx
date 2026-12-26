@@ -70,7 +70,9 @@ pub(crate) fn import_odf_roots(
     let custom_xml = archive
         .entries
         .get("meta.xml")
-        .and_then(|b| crate::odt::zotero::build_zotero_custom_xml_from_odf_meta_bytes(b, &opts.limits))
+        .and_then(|b| {
+            crate::odt::zotero::build_zotero_custom_xml_from_odf_meta_bytes(b, &opts.limits)
+        })
         .or_else(|| crate::odt::zotero::build_zotero_custom_xml_from_root(content_root));
 
     let package_bytes = assemble_opc_zip(

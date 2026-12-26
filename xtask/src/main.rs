@@ -127,6 +127,8 @@ fn run_bench_subcommand(args: &[String]) -> ExitCode {
 
 #[cfg(not(feature = "bench"))]
 fn run_bench_subcommand(_args: &[String]) -> ExitCode {
-    eprintln!("bench requires `--features bench` (e.g. `cargo run --release --locked -p xtask --features bench -- bench ...`)");
+    eprintln!(
+        "bench requires `--features bench` (e.g. `cargo run --release --locked -p xtask --features bench -- bench ...`)"
+    );
     ExitCode::FAILURE
 }

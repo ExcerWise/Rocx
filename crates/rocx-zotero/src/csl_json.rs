@@ -85,7 +85,11 @@ pub fn format_csl_creators_display(csl: &Value) -> String {
             let given = str_field(obj, "given");
 
             if !family.is_empty() && !given.is_empty() {
-                let init = given.chars().next().map(|c| format!("{c}.")).unwrap_or_default();
+                let init = given
+                    .chars()
+                    .next()
+                    .map(|c| format!("{c}."))
+                    .unwrap_or_default();
                 return Some(format!("{family}, {init}"));
             }
 
@@ -123,9 +127,7 @@ fn parse_summary_from_csl(
             str_field(m, "publisher")
         }
     });
-    let doi = obj
-        .map(|m| str_field(m, "DOI"))
-        .filter(|s| !s.is_empty());
+    let doi = obj.map(|m| str_field(m, "DOI")).filter(|s| !s.is_empty());
     let creators_display = format_csl_creators_display(&csl);
     let year = extract_csl_year(&csl);
 

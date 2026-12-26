@@ -99,10 +99,8 @@ fn parse_csl_date(obj: &Map<String, Value>) -> Option<Date> {
         };
 
         if let Some(year) = num(0) {
-            let month = num(1)
-                .and_then(|m| (1..=12).contains(&m).then_some((m - 1) as u8));
-            let day = num(2)
-                .and_then(|d| (1..=31).contains(&d).then_some((d - 1) as u8));
+            let month = num(1).and_then(|m| (1..=12).contains(&m).then_some((m - 1) as u8));
+            let day = num(2).and_then(|d| (1..=31).contains(&d).then_some((d - 1) as u8));
 
             return Some(Date {
                 year,
@@ -130,13 +128,17 @@ fn apply_numeric_fields(entry: &mut Entry, obj: &Map<String, Value>) {
     let vol = str_val(obj, "volume");
 
     if !vol.is_empty() {
-        entry.set_volume(Numeric::from_str(&vol).map_or_else(|_| MaybeTyped::String(vol), MaybeTyped::Typed));
+        entry.set_volume(
+            Numeric::from_str(&vol).map_or_else(|_| MaybeTyped::String(vol), MaybeTyped::Typed),
+        );
     }
 
     let issue = str_val(obj, "issue");
 
     if !issue.is_empty() {
-        entry.set_issue(Numeric::from_str(&issue).map_or_else(|_| MaybeTyped::String(issue), MaybeTyped::Typed));
+        entry.set_issue(
+            Numeric::from_str(&issue).map_or_else(|_| MaybeTyped::String(issue), MaybeTyped::Typed),
+        );
     }
 
     let edition = str_val(obj, "edition");

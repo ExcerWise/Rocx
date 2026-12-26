@@ -78,7 +78,9 @@ fn apa_multi_item_cluster_ieee_reordering_and_save_reopen_docx() {
         Some("see ")
     );
     assert_eq!(
-        reopened_cits[0].cluster.citation_items[0].locator.as_deref(),
+        reopened_cits[0].cluster.citation_items[0]
+            .locator
+            .as_deref(),
         Some("12-15")
     );
     assert_eq!(
@@ -174,13 +176,20 @@ fn chicago_footnote_note_style_and_offline_coauthor_refresh() {
     );
     let cits = scan_zotero_citations(session.package());
     assert_eq!(cits.len(), 1);
-    assert_eq!(cits[0].story, rocx_store::StoryScope::NotesPart {
-        note_kind: rocx_store::NoteKind::Footnote
-    });
+    assert_eq!(
+        cits[0].story,
+        rocx_store::StoryScope::NotesPart {
+            note_kind: rocx_store::NoteKind::Footnote
+        }
+    );
     assert_eq!(cits[0].cluster.note_index, 1);
 
     // Offline co-author refresh succeeds using embedded itemData
-    let ref_out = exec(&mut session, "zotero.refresh", json!({ "offlineOnly": true }));
+    let ref_out = exec(
+        &mut session,
+        "zotero.refresh",
+        json!({ "offlineOnly": true }),
+    );
     assert_eq!(ref_out["updatedCount"], 1);
 }
 

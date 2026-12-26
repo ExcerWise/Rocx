@@ -197,10 +197,7 @@ pub fn normalize_local_base(cfg: &ZoteroConfig) -> String {
     cfg.local_endpoint.trim().trim_end_matches('/').to_owned()
 }
 
-fn read_bounded_body(
-    body: &mut ureq::Body,
-    max_bytes: usize,
-) -> Result<Vec<u8>, ZoteroError> {
+fn read_bounded_body(body: &mut ureq::Body, max_bytes: usize) -> Result<Vec<u8>, ZoteroError> {
     let limit = max_bytes.min(MAX_ZOTERO_RESPONSE_BYTES);
     let cap = u64::try_from(limit.saturating_add(1)).unwrap_or(u64::MAX);
     let mut out = Vec::new();

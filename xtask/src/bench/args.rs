@@ -66,7 +66,9 @@ pub struct ExportSiteArgs {
     pub site_out: PathBuf,
 }
 
-pub fn parse_bench_args<'a>(iter: impl IntoIterator<Item = &'a str>) -> Result<BenchCommand, String> {
+pub fn parse_bench_args<'a>(
+    iter: impl IntoIterator<Item = &'a str>,
+) -> Result<BenchCommand, String> {
     let args: Vec<&str> = iter.into_iter().collect();
     let Some(sub) = args.first().copied() else {
         return Err(usage_text().to_owned());
@@ -77,7 +79,10 @@ pub fn parse_bench_args<'a>(iter: impl IntoIterator<Item = &'a str>) -> Result<B
         "aggregate" => parse_aggregate_args(&args[1..]).map(BenchCommand::Aggregate),
         "export-site" => parse_export_site_args(&args[1..]).map(BenchCommand::ExportSite),
         "--help" | "-h" | "help" => Err(usage_text().to_owned()),
-        other => Err(format!("unknown bench subcommand `{other}`\n{}", usage_text())),
+        other => Err(format!(
+            "unknown bench subcommand `{other}`\n{}",
+            usage_text()
+        )),
     }
 }
 
@@ -131,10 +136,13 @@ fn parse_manifest_args(args: &[&str]) -> Result<ManifestArgs, String> {
     let mut i = 0;
     while i < args.len() {
         match args[i] {
-            "--corpus-root" => out.corpus_root = PathBuf::from(next_val(args, &mut i, "--corpus-root")?),
+            "--corpus-root" => {
+                out.corpus_root = PathBuf::from(next_val(args, &mut i, "--corpus-root")?)
+            }
             "--out-dir" => out.out_dir = PathBuf::from(next_val(args, &mut i, "--out-dir")?),
             "--per-format" => {
-                out.per_format = parse_usize(next_val(args, &mut i, "--per-format")?, "--per-format")?;
+                out.per_format =
+                    parse_usize(next_val(args, &mut i, "--per-format")?, "--per-format")?;
             }
             "--seed" => out.seed = next_val(args, &mut i, "--seed")?.to_owned(),
             "--name" => out.name = next_val(args, &mut i, "--name")?.to_owned(),
@@ -151,7 +159,9 @@ fn parse_manifest_args(args: &[&str]) -> Result<ManifestArgs, String> {
 fn parse_run_args(args: &[&str]) -> Result<RunArgs, String> {
     let mut out = RunArgs {
         corpus_root: PathBuf::from("../rocx-data"),
-        manifest: PathBuf::from("../rocx-data/baselines/benchmarks/word-vs-rocx-12k-manifest.jsonl"),
+        manifest: PathBuf::from(
+            "../rocx-data/baselines/benchmarks/word-vs-rocx-12k-manifest.jsonl",
+        ),
         out_dir: PathBuf::from("target/bench-word"),
         worker_exe: PathBuf::from("target/release/rocx-sandbox-worker.exe"),
         exporter_dll: PathBuf::from("tools/word-exporter/bin/Release/net11.0/WordExporter.dll"),
@@ -171,35 +181,66 @@ fn parse_run_args(args: &[&str]) -> Result<RunArgs, String> {
     let mut i = 0;
     while i < args.len() {
         match args[i] {
-            "--corpus-root" => out.corpus_root = PathBuf::from(next_val(args, &mut i, "--corpus-root")?),
+            "--corpus-root" => {
+                out.corpus_root = PathBuf::from(next_val(args, &mut i, "--corpus-root")?)
+            }
             "--manifest" => out.manifest = PathBuf::from(next_val(args, &mut i, "--manifest")?),
             "--out-dir" => out.out_dir = PathBuf::from(next_val(args, &mut i, "--out-dir")?),
-            "--worker-exe" => out.worker_exe = PathBuf::from(next_val(args, &mut i, "--worker-exe")?),
-            "--exporter-dll" => out.exporter_dll = PathBuf::from(next_val(args, &mut i, "--exporter-dll")?),
+            "--worker-exe" => {
+                out.worker_exe = PathBuf::from(next_val(args, &mut i, "--worker-exe")?)
+            }
+            "--exporter-dll" => {
+                out.exporter_dll = PathBuf::from(next_val(args, &mut i, "--exporter-dll")?)
+            }
             "--engines" => out.engines = parse_engines(next_val(args, &mut i, "--engines")?)?,
-            "--block-size" => out.block_size = parse_usize(next_val(args, &mut i, "--block-size")?, "--block-size")?,
-            "--limit" => out.limit = Some(parse_usize(next_val(args, &mut i, "--limit")?, "--limit")?),
+            "--block-size" => {
+                out.block_size =
+                    parse_usize(next_val(args, &mut i, "--block-size")?, "--block-size")?
+            }
+            "--limit" => {
+                out.limit = Some(parse_usize(next_val(args, &mut i, "--limit")?, "--limit")?)
+            }
             "--resume" => out.resume = true,
             "--measure-paginate" => out.measure_paginate = true,
             "--parallel-workers" => {
-                out.parallel_workers = Some(parse_usize(next_val(args, &mut i, "--parallel-workers")?, "--parallel-workers")?);
+                out.parallel_workers = Some(parse_usize(
+                    next_val(args, &mut i, "--parallel-workers")?,
+                    "--parallel-workers",
+                )?);
             }
             "--max-word-exports" => {
-                out.max_word_exports = parse_usize(next_val(args, &mut i, "--max-word-exports")?, "--max-word-exports")?;
+                out.max_word_exports = parse_usize(
+                    next_val(args, &mut i, "--max-word-exports")?,
+                    "--max-word-exports",
+                )?;
             }
             "--dialog-grace-ms" => {
-                out.dialog_grace_ms = parse_u64(next_val(args, &mut i, "--dialog-grace-ms")?, "--dialog-grace-ms")?;
+                out.dialog_grace_ms = parse_u64(
+                    next_val(args, &mut i, "--dialog-grace-ms")?,
+                    "--dialog-grace-ms",
+                )?;
             }
             "--open-timeout-secs" => {
-                out.open_timeout_secs = parse_u64(next_val(args, &mut i, "--open-timeout-secs")?, "--open-timeout-secs")?;
+                out.open_timeout_secs = parse_u64(
+                    next_val(args, &mut i, "--open-timeout-secs")?,
+                    "--open-timeout-secs",
+                )?;
             }
             "--save-timeout-secs" => {
-                out.save_timeout_secs = parse_u64(next_val(args, &mut i, "--save-timeout-secs")?, "--save-timeout-secs")?;
+                out.save_timeout_secs = parse_u64(
+                    next_val(args, &mut i, "--save-timeout-secs")?,
+                    "--save-timeout-secs",
+                )?;
             }
             "--export-timeout-secs" => {
-                out.export_timeout_secs = parse_u64(next_val(args, &mut i, "--export-timeout-secs")?, "--export-timeout-secs")?;
+                out.export_timeout_secs = parse_u64(
+                    next_val(args, &mut i, "--export-timeout-secs")?,
+                    "--export-timeout-secs",
+                )?;
             }
-            "--scratch-dir" => out.scratch_dir = Some(PathBuf::from(next_val(args, &mut i, "--scratch-dir")?)),
+            "--scratch-dir" => {
+                out.scratch_dir = Some(PathBuf::from(next_val(args, &mut i, "--scratch-dir")?))
+            }
             other => return Err(format!("unknown flag `{other}` for `bench run`")),
         }
         i += 1;
@@ -217,7 +258,9 @@ fn parse_run_args(args: &[&str]) -> Result<RunArgs, String> {
 
 fn parse_aggregate_args(args: &[&str]) -> Result<AggregateArgs, String> {
     let mut out = AggregateArgs {
-        manifest: PathBuf::from("../rocx-data/baselines/benchmarks/word-vs-rocx-12k-manifest.jsonl"),
+        manifest: PathBuf::from(
+            "../rocx-data/baselines/benchmarks/word-vs-rocx-12k-manifest.jsonl",
+        ),
         manifest_meta: None,
         results: PathBuf::from("target/bench-word/results.jsonl"),
         out_dir: PathBuf::from("target/bench-word"),
@@ -230,13 +273,26 @@ fn parse_aggregate_args(args: &[&str]) -> Result<AggregateArgs, String> {
     while i < args.len() {
         match args[i] {
             "--manifest" => out.manifest = PathBuf::from(next_val(args, &mut i, "--manifest")?),
-            "--manifest-meta" => out.manifest_meta = Some(PathBuf::from(next_val(args, &mut i, "--manifest-meta")?)),
+            "--manifest-meta" => {
+                out.manifest_meta = Some(PathBuf::from(next_val(args, &mut i, "--manifest-meta")?))
+            }
             "--results" => out.results = PathBuf::from(next_val(args, &mut i, "--results")?),
             "--out-dir" => out.out_dir = PathBuf::from(next_val(args, &mut i, "--out-dir")?),
-            "--parallel-results" => out.parallel_results = Some(PathBuf::from(next_val(args, &mut i, "--parallel-results")?)),
-            "--calibration-json" => out.calibration_json = Some(PathBuf::from(next_val(args, &mut i, "--calibration-json")?)),
-            "--rocx-version" => out.rocx_version = next_val(args, &mut i, "--rocx-version")?.to_owned(),
-            "--block-size" => out.block_size = parse_usize(next_val(args, &mut i, "--block-size")?, "--block-size")?,
+            "--parallel-results" => {
+                out.parallel_results =
+                    Some(PathBuf::from(next_val(args, &mut i, "--parallel-results")?))
+            }
+            "--calibration-json" => {
+                out.calibration_json =
+                    Some(PathBuf::from(next_val(args, &mut i, "--calibration-json")?))
+            }
+            "--rocx-version" => {
+                out.rocx_version = next_val(args, &mut i, "--rocx-version")?.to_owned()
+            }
+            "--block-size" => {
+                out.block_size =
+                    parse_usize(next_val(args, &mut i, "--block-size")?, "--block-size")?
+            }
             other => return Err(format!("unknown flag `{other}` for `bench aggregate`")),
         }
         i += 1;
@@ -247,13 +303,17 @@ fn parse_aggregate_args(args: &[&str]) -> Result<AggregateArgs, String> {
 fn parse_export_site_args(args: &[&str]) -> Result<ExportSiteArgs, String> {
     let mut out = ExportSiteArgs {
         report_json: PathBuf::from("target/bench-word/report.json"),
-        manifest: PathBuf::from("../rocx-data/baselines/benchmarks/word-vs-rocx-12k-manifest.jsonl"),
+        manifest: PathBuf::from(
+            "../rocx-data/baselines/benchmarks/word-vs-rocx-12k-manifest.jsonl",
+        ),
         site_out: PathBuf::from("../Rocx-sites/free/src/data/word-benchmark.json"),
     };
     let mut i = 0;
     while i < args.len() {
         match args[i] {
-            "--report-json" => out.report_json = PathBuf::from(next_val(args, &mut i, "--report-json")?),
+            "--report-json" => {
+                out.report_json = PathBuf::from(next_val(args, &mut i, "--report-json")?)
+            }
             "--manifest" => out.manifest = PathBuf::from(next_val(args, &mut i, "--manifest")?),
             "--site-out" => out.site_out = PathBuf::from(next_val(args, &mut i, "--site-out")?),
             other => return Err(format!("unknown flag `{other}` for `bench export-site`")),

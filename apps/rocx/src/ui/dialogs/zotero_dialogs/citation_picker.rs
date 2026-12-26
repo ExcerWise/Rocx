@@ -46,15 +46,10 @@ pub(in crate::ui::dialogs) fn build_zotero_citation_dialog(
             .items_center()
             .gap_2()
             .w_full()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(input_control_full_width(
-                        &ws.dialog_host,
-                        "zotero.citation.search",
-                    )),
-            )
+            .child(div().flex_1().min_w_0().child(input_control_full_width(
+                &ws.dialog_host,
+                "zotero.citation.search",
+            )))
             .child(
                 Button::new("zotero-citation-search-btn")
                     .small()
@@ -500,7 +495,8 @@ fn commit_zotero_citation_dialog(
         cx.notify();
         return;
     }
-    let items_val = serde_json::to_value(&view.dialog_host.zotero.cluster_items).unwrap_or_default();
+    let items_val =
+        serde_json::to_value(&view.dialog_host.zotero.cluster_items).unwrap_or_default();
     let req = if let Some(bid) = view.dialog_host.zotero.editing_begin_fld_char_id {
         CommandId::new("zotero.editCitation").ok().map(|id| {
             CommandRequest::new(id, json!({ "beginFldCharId": bid.0, "items": items_val }))

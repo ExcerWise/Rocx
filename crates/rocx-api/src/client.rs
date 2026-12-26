@@ -272,7 +272,9 @@ fn apply_zotero_session_config(session: &mut EditorSession, zotero: ResolvedZote
     }
 }
 
-fn build_session_config(config: ApiConfig) -> Result<(SessionConfig, ResolvedZoteroConfig), ApiError> {
+fn build_session_config(
+    config: ApiConfig,
+) -> Result<(SessionConfig, ResolvedZoteroConfig), ApiError> {
     let version_store = resolve_api_version_store(&config)?;
     let zotero_api_key = config
         .zotero_api_key

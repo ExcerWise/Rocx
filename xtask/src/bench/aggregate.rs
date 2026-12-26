@@ -36,7 +36,13 @@ pub fn run_aggregate(args: &AggregateArgs) -> Result<BenchmarkReport, String> {
     let parallel_batch = load_parallel_summary(args.parallel_results.as_deref())?;
     let calibration = load_calibration_note(args.calibration_json.as_deref())?;
 
-    let mut report = aggregate_records(&manifest, &records, &manifest_sha, &args.rocx_version, args.block_size);
+    let mut report = aggregate_records(
+        &manifest,
+        &records,
+        &manifest_sha,
+        &args.rocx_version,
+        args.block_size,
+    );
     report.parallel_batch = parallel_batch;
     report.calibration = calibration;
     report.footprint = collect_disk_footprint();
@@ -129,12 +135,19 @@ pub fn aggregate_records(
 
     let mut paired_stages = Vec::new();
     let mut size_buckets = Vec::new();
-    for scope in [None, Some(BenchFormat::Doc), Some(BenchFormat::Docx), Some(BenchFormat::Pdf)] {
+    for scope in [
+        None,
+        Some(BenchFormat::Doc),
+        Some(BenchFormat::Docx),
+        Some(BenchFormat::Pdf),
+    ] {
         for stage in BenchStage::ALL {
             paired_stages.push(summarize_paired_stage(manifest, &by_key, scope, stage));
             if let Some(fmt) = scope {
                 for bucket in SizeBucket::ALL {
-                    if let Some(summary) = summarize_size_bucket(manifest, &by_key, fmt, stage, bucket) {
+                    if let Some(summary) =
+                        summarize_size_bucket(manifest, &by_key, fmt, stage, bucket)
+                    {
                         size_buckets.push(summary);
                     }
                 }
@@ -199,10 +212,18 @@ fn summarize_paired_stage(
         {
             continue;
         }
-        let w = by_key.get(&(entry.file_id.as_str(), BenchEngine::Word)).copied();
-        let r = by_key.get(&(entry.file_id.as_str(), BenchEngine::Rocx)).copied();
-        let w_ok = w.filter(|x| x.outcome == OutcomeCode::Ok).and_then(|x| stage_ms(x, stage));
-        let r_ok = r.filter(|x| x.outcome == OutcomeCode::Ok).and_then(|x| stage_ms(x, stage));
+        let w = by_key
+            .get(&(entry.file_id.as_str(), BenchEngine::Word))
+            .copied();
+        let r = by_key
+            .get(&(entry.file_id.as_str(), BenchEngine::Rocx))
+            .copied();
+        let w_ok = w
+            .filter(|x| x.outcome == OutcomeCode::Ok)
+            .and_then(|x| stage_ms(x, stage));
+        let r_ok = r
+            .filter(|x| x.outcome == OutcomeCode::Ok)
+            .and_then(|x| stage_ms(x, stage));
         match (w_ok, r_ok) {
             (Some(wm), Some(rm)) => {
                 word_vals.push(wm);
@@ -275,11 +296,17 @@ fn summarize_size_bucket(
         if entry.format != format || entry.size_bucket != bucket {
             continue;
         }
-        let w = by_key.get(&(entry.file_id.as_str(), BenchEngine::Word)).copied();
-        let r = by_key.get(&(entry.file_id.as_str(), BenchEngine::Rocx)).copied();
+        let w = by_key
+            .get(&(entry.file_id.as_str(), BenchEngine::Word))
+            .copied();
+        let r = by_key
+            .get(&(entry.file_id.as_str(), BenchEngine::Rocx))
+            .copied();
         let (Some(wm), Some(rm)) = (
-            w.filter(|x| x.outcome == OutcomeCode::Ok).and_then(|x| stage_ms(x, stage)),
-            r.filter(|x| x.outcome == OutcomeCode::Ok).and_then(|x| stage_ms(x, stage)),
+            w.filter(|x| x.outcome == OutcomeCode::Ok)
+                .and_then(|x| stage_ms(x, stage)),
+            r.filter(|x| x.outcome == OutcomeCode::Ok)
+                .and_then(|x| stage_ms(x, stage)),
         ) else {
             continue;
         };
@@ -318,7 +345,12 @@ fn build_outcome_matrix(
     let mut matrix = BTreeMap::new();
     for engine in [BenchEngine::Rocx, BenchEngine::Word] {
         let mut per_fmt = BTreeMap::new();
-        for scope in [None, Some(BenchFormat::Doc), Some(BenchFormat::Docx), Some(BenchFormat::Pdf)] {
+        for scope in [
+            None,
+            Some(BenchFormat::Doc),
+            Some(BenchFormat::Docx),
+            Some(BenchFormat::Pdf),
+        ] {
             let mut summary = OutcomeSummary {
                 total: 0,
                 ok: 0,
@@ -506,9 +538,18 @@ fn find_hist_bin(ms: f64) -> usize {
 /// Verifies exported JSON contains zero forbidden path, host, user, domain, or filename markers.
 pub fn assert_no_pii_leaks(json_text: &str, denylist: &[String]) -> Result<(), String> {
     let lower = json_text.to_ascii_lowercase();
-    for marker in ["p:\\", "c:\\", "/users/", "/home/", "universities/", "test-corpus/"] {
+    for marker in [
+        "p:\\",
+        "c:\\",
+        "/users/",
+        "/home/",
+        "universities/",
+        "test-corpus/",
+    ] {
         if lower.contains(marker) {
-            return Err(format!("PII check failed: found forbidden path marker `{marker}`"));
+            return Err(format!(
+                "PII check failed: found forbidden path marker `{marker}`"
+            ));
         }
     }
     for term in denylist {
@@ -517,7 +558,9 @@ pub fn assert_no_pii_leaks(json_text: &str, denylist: &[String]) -> Result<(), S
             continue;
         }
         if lower.contains(&needle.to_ascii_lowercase()) {
-            return Err(format!("PII check failed: found leaked identifier `{needle}`"));
+            return Err(format!(
+                "PII check failed: found leaked identifier `{needle}`"
+            ));
         }
     }
     Ok(())
@@ -533,7 +576,9 @@ fn build_pii_denylist(manifest: &[ManifestEntry]) -> Vec<String> {
         }
     }
     for entry in manifest.iter().take(500) {
-        if let Some(file_name) = Path::new(&entry.rel_path).file_name().and_then(|s| s.to_str())
+        if let Some(file_name) = Path::new(&entry.rel_path)
+            .file_name()
+            .and_then(|s| s.to_str())
             && file_name.len() >= 8
         {
             terms.push(file_name.to_owned());
@@ -574,7 +619,11 @@ fn trimmed_mean_sorted(sorted: &[f64], trim_frac: f64) -> f64 {
 }
 
 fn geometric_mean(ratios: &[f64]) -> f64 {
-    let valid: Vec<f64> = ratios.iter().copied().filter(|&v| v > 0.0 && v.is_finite()).collect();
+    let valid: Vec<f64> = ratios
+        .iter()
+        .copied()
+        .filter(|&v| v > 0.0 && v.is_finite())
+        .collect();
     if valid.is_empty() {
         return 0.0;
     }

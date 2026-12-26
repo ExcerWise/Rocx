@@ -100,9 +100,7 @@ pub(crate) fn build_zotero_custom_xml_from_root(root: &RawXmlElement) -> Option<
     build_zotero_custom_xml_from_meta_elem(meta).ok().flatten()
 }
 
-fn build_zotero_custom_xml_from_meta_elem(
-    meta: &RawXmlElement,
-) -> Result<Option<String>, IoError> {
+fn build_zotero_custom_xml_from_meta_elem(meta: &RawXmlElement) -> Result<Option<String>, IoError> {
     let mut props: Vec<(String, String)> = Vec::new();
     for child in child_elems(meta) {
         if child.namespace.as_str() != ODF_META_NS || child.local_name.as_ref() != "user-defined" {
@@ -121,9 +119,8 @@ fn build_zotero_custom_xml_from_meta_elem(
         return Ok(None);
     }
 
-    let mut xml = format!(
-        r#"{XML_HEADER}<Properties xmlns="{CUSTOM_PROPS_NS}" xmlns:vt="{VT_NS}">"#
-    );
+    let mut xml =
+        format!(r#"{XML_HEADER}<Properties xmlns="{CUSTOM_PROPS_NS}" xmlns:vt="{VT_NS}">"#);
     for (idx, (name, value)) in props.iter().enumerate() {
         let pid = idx + 2;
         let esc_name = escape_xml_attr(name).map_err(map_store_error)?;

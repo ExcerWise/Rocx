@@ -516,9 +516,9 @@ pub(in super::super) fn build_manage_sources_dialog(
                                 }
                                 let raw_items: Vec<serde_json::Value> =
                                     cached.into_iter().map(|i| i.csl_json).collect();
-                                if let Ok(id) = rocx_contracts::CommandId::new(
-                                    "zotero.importToOoxmlSources",
-                                ) {
+                                if let Ok(id) =
+                                    rocx_contracts::CommandId::new("zotero.importToOoxmlSources")
+                                {
                                     let req = rocx_commands::CommandRequest::new(
                                         id,
                                         serde_json::json!({ "items": raw_items }),

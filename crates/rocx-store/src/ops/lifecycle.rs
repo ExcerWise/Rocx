@@ -363,8 +363,8 @@ use self::upsert_theme_root::{
 mod upsert_core_properties;
 pub(crate) use self::upsert_core_properties::apply_set_custom_properties;
 use self::upsert_core_properties::{
-    apply_set_core_properties, apply_set_default_tab_stop,
-    apply_set_paragraph_composer, wml_val_element,
+    apply_set_core_properties, apply_set_default_tab_stop, apply_set_paragraph_composer,
+    wml_val_element,
 };
 pub use self::upsert_core_properties::{
     read_app_properties_summary, read_core_language, read_core_properties, read_custom_properties,

@@ -88,7 +88,17 @@ impl WindowsPdfWarningGuard {
         self.restored = true;
         if let Some(val) = &self.prior_value {
             let _ = Command::new("reg")
-                .args(["add", Self::KEY, "/v", Self::VALUE, "/t", "REG_DWORD", "/d", val, "/f"])
+                .args([
+                    "add",
+                    Self::KEY,
+                    "/v",
+                    Self::VALUE,
+                    "/t",
+                    "REG_DWORD",
+                    "/d",
+                    val,
+                    "/f",
+                ])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
@@ -338,10 +348,11 @@ impl WordBenchRunner {
             }
         };
 
-        let startup: WordStartupLine = serde_json::from_str(startup_line.trim()).map_err(|err| {
-            kill_live(&mut live);
-            format!("invalid WordExporter startup JSON: {err}")
-        })?;
+        let startup: WordStartupLine =
+            serde_json::from_str(startup_line.trim()).map_err(|err| {
+                kill_live(&mut live);
+                format!("invalid WordExporter startup JSON: {err}")
+            })?;
         live.word_pid = startup.word_pid;
         if !startup.ready {
             kill_live(&mut live);
@@ -353,7 +364,10 @@ impl WordBenchRunner {
         Ok(())
     }
 
-    fn send_and_await(&mut self, request_line: &str) -> Result<WordBenchResp, (OutcomeCode, String)> {
+    fn send_and_await(
+        &mut self,
+        request_line: &str,
+    ) -> Result<WordBenchResp, (OutcomeCode, String)> {
         let Some(live) = &mut self.worker else {
             return Err((
                 OutcomeCode::CrashOrError,
@@ -453,7 +467,11 @@ fn kill_live(live: &mut LiveWordBench) {
     let _ = live.child.wait();
 }
 
-fn base_record(entry: &ManifestEntry, block_index: usize, version: Option<&str>) -> BenchResultRecord {
+fn base_record(
+    entry: &ManifestEntry,
+    block_index: usize,
+    version: Option<&str>,
+) -> BenchResultRecord {
     BenchResultRecord {
         file_id: entry.file_id.clone(),
         format: entry.format,

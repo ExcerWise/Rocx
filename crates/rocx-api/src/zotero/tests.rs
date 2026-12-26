@@ -37,8 +37,5 @@ fn zotero_helpers_report_blank_and_cited_documents() {
     assert_eq!(client.zotero_document_citations().unwrap().len(), 1);
     assert_eq!(client.zotero_refresh(true).unwrap(), 1);
     assert!(client.zotero_unlink_citations().unwrap());
-    assert_eq!(
-        client.zotero_document_summary().unwrap().citation_count,
-        0
-    );
+    assert_eq!(client.zotero_document_summary().unwrap().citation_count, 0);
 }
