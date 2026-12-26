@@ -662,10 +662,15 @@ fn stream_body_http_helpers_and_client_validation_cover_edge_paths() {
         ),
         Err(UpdateError::UntrustedUrl(_))
     ));
+    #[cfg(windows)]
     assert!(matches!(
         launch_downloaded_update(&temp.path().join("does-not-exist-installer.exe")),
         Err(UpdateError::LaunchFailed(_))
     ));
+    #[cfg(target_os = "linux")]
+    assert!(
+        launch_downloaded_update(&temp.path().join("does-not-exist-installer.tar.gz")).is_err()
+    );
 }
 
 #[test]

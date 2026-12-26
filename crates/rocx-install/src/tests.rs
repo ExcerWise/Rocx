@@ -310,8 +310,13 @@ fn engine_edge_cases_cover_dry_runs_purge_profile_self_delete_and_validation() {
         validate_install_dir(std::path::Path::new("")),
         Err(InstallError::InvalidInput(_))
     ));
+    let fs_root = if cfg!(windows) {
+        std::path::Path::new(r"C:\")
+    } else {
+        std::path::Path::new("/")
+    };
     assert!(matches!(
-        validate_install_dir(std::path::Path::new(r"C:\")),
+        validate_install_dir(fs_root),
         Err(InstallError::UnsafePath(_))
     ));
 }
