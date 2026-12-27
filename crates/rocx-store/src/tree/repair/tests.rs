@@ -446,3 +446,82 @@ fn repairs_out_of_order_ruby_pr_into_schema_sequence() {
         .collect();
     assert_eq!(ser_names, expected);
 }
+
+#[test]
+fn nested_run_with_malformed_rpr_does_not_emit_duplicate_rpr() {
+    let xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:rPr><w:sz w:val="13"/></w:rPr><w:r><w:rPr><w:sz w:val="13"/><w:fldChar w:fldCharType="begin"/></w:rPr></w:r></w:r></w:p></w:body></w:document>"#
+    );
+    let raw = read_xml_bounded(xml.as_bytes(), &ResourceLimits::DEFAULT).expect("raw xml");
+    let mut warnings = WarningCollector::new(64);
+    let part = build_ooxml_part(
+        PartId::new("word/document.xml").unwrap(),
+        "application/xml",
+        &raw,
+        &mut warnings,
+    )
+    .expect("build part");
+
+    let serialized = crate::serialize::serialize_ooxml_part(&part).expect("serialize");
+    let out = std::str::from_utf8(&serialized).expect("utf8");
+    assert!(!out.contains("</w:rPr><w:rPr>"), "duplicate w:rPr in {out}");
+    assert!(
+        !warnings
+            .into_warnings()
+            .iter()
+            .any(|w| w.message.contains("repaired malformed w:r structure"))
+    );
+
+    let body = part.root.children[0].as_element().expect("body");
+    let para = body.children[0].as_element().expect("p");
+    let outer_run = para.children[0].as_element().expect("r");
+    assert_eq!(outer_run.children.len(), 2);
+    assert_eq!(outer_run.children[0].kind(), Some(NodeKind::RunProperties));
+    let inner_run = outer_run.children[1].as_element().expect("inner r");
+    assert_eq!(inner_run.kind, NodeKind::Generic);
+}
+
+#[test]
+fn nested_w_body_stays_generic_and_outer_body_remains_typed_without_synthetic_p() {
+    let xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body><w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:sectPr/><w:body><w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:body></w:document>"#
+    );
+    let raw = read_xml_bounded(xml.as_bytes(), &ResourceLimits::DEFAULT).expect("raw xml");
+    let mut warnings = WarningCollector::new(64);
+    let part = build_ooxml_part(
+        PartId::new("word/document.xml").unwrap(),
+        "application/xml",
+        &raw,
+        &mut warnings,
+    )
+    .expect("build part");
+
+    assert_eq!(part.root.kind, NodeKind::Document);
+    let outer_body = part.root.children[0].as_element().expect("outer body");
+    assert_eq!(outer_body.kind, NodeKind::Body);
+    assert!(
+        !outer_body
+            .children
+            .iter()
+            .any(|c| c.kind() == Some(NodeKind::Paragraph))
+    );
+
+    let inner_body = outer_body
+        .children
+        .iter()
+        .find_map(|c| c.as_element().filter(|e| e.is_wml("body")))
+        .expect("inner body");
+    assert_eq!(inner_body.kind, NodeKind::Generic);
+    assert!(
+        !inner_body
+            .children
+            .iter()
+            .any(|c| c.kind() == Some(NodeKind::Paragraph))
+    );
+    assert!(
+        !warnings
+            .into_warnings()
+            .iter()
+            .any(|w| w.message.contains("appended trailing empty w:p"))
+    );
+}

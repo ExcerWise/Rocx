@@ -697,6 +697,9 @@ pub(super) fn with_story_end_paragraph(
     let Some(idx) = last_block_index(&children, 0) else {
         return children;
     };
+    if children.iter().any(|c| is_wml_named(c, "body")) {
+        return children;
+    }
     if !block_ends_with_table(Some(&children[idx]), 0) {
         return children;
     }
@@ -776,7 +779,9 @@ pub(crate) fn repaired_children(
     }
 
     out = repaired_property_children(&owner.namespace, &owner.local_name, out, warnings, part_id);
-    if story_ends_with_paragraph(&owner.namespace, &owner.local_name) {
+    if story_ends_with_paragraph(&owner.namespace, &owner.local_name)
+        && (candidate_kind == NodeKind::Body || owner.is_wml("txbxContent"))
+    {
         return with_story_end_paragraph(out, warnings, part_id);
     }
     match candidate_kind {

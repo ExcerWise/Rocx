@@ -662,6 +662,10 @@ pub(crate) fn valid_known_kind(kind: NodeKind, children: &[OoxmlNode]) -> bool {
                 )
             }) && r_pr_idx.is_none_or(|i| i == 0)
                 && count_kind(children, NodeKind::RunProperties) <= 1
+                && !children.iter().any(|c| {
+                    c.kind() == Some(NodeKind::Generic)
+                        && c.as_element().is_some_and(|e| e.is_wml("rPr"))
+                })
         }
         NodeKind::Ruby => valid_ruby_children(children),
         NodeKind::RubyText | NodeKind::RubyBase => children.iter().all(|c| {

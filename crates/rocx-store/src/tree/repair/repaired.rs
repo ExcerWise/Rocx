@@ -8,6 +8,9 @@ use super::{
 
 /// Returns `true` when `local_name` must remain `Generic` directly under `parent_local`.
 pub(crate) fn stays_generic_under(local_name: &str, parent_local: &str) -> bool {
+    if local_name == "body" && parent_local != "document" {
+        return true;
+    }
     if parent_local == "p" {
         return RUN_CONTENT.contains(&local_name);
     }

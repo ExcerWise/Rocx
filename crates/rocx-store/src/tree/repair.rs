@@ -193,6 +193,9 @@ impl RunScanState {
             self.trailing = true;
             return true;
         }
+        if elem.is_wml("rPr") {
+            return false;
+        }
 
         if elem.kind == NodeKind::Generic && (elem.is_wml("t") || elem.is_wml("delText")) {
             let Some(pieces) = split_text_element(elem, self.root_preserve) else {
