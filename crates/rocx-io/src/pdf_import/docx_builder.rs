@@ -111,7 +111,8 @@ impl<'a> DocxBuildState<'a> {
             }
             self.count_chars(&run.text)?;
             let clean = self.sanitize_text(&run.text).into_owned();
-            let rpr = build_run_properties_xml(run, para.heading_level.is_some())?;
+            let rpr =
+                build_run_properties_xml(run, para.heading_level.is_some(), para.is_ocr_layer)?;
             write_run_xml(&clean, &rpr, &mut runs_xml)?;
         }
 
@@ -280,12 +281,10 @@ impl<'a> DocxBuildState<'a> {
         let (cx, cy) = compute_drawing_emu(img, section);
         let esc_name = escape_xml_attr(&file_name)?;
         let esc_rel = escape_xml_attr(&rel_id)?;
-        let ppr = sect_pr_xml
-            .map(|xml| format!("<w:pPr>{xml}</w:pPr>"))
-            .unwrap_or_default();
+        let sect = sect_pr_xml.unwrap_or("");
         let _ = write!(
             self.body_xml,
-            r#"<w:p>{ppr}<w:r><w:drawing xmlns:wp="{WP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:pic="{PIC_NS}"><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{doc_pr_id}" name="{esc_name}"/><a:graphic><a:graphicData uri="{PIC_NS}"><pic:pic><pic:nvPicPr><pic:cNvPr id="{doc_pr_id}" name="{esc_name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{esc_rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+            r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>{sect}</w:pPr><w:r><w:drawing xmlns:wp="{WP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:pic="{PIC_NS}"><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{doc_pr_id}" name="{esc_name}"/><a:graphic><a:graphicData uri="{PIC_NS}"><pic:pic><pic:nvPicPr><pic:cNvPr id="{doc_pr_id}" name="{esc_name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{esc_rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
         );
         Ok(())
     }
@@ -490,10 +489,16 @@ fn build_paragraph_properties_xml(
     in_table: bool,
     needs_boundary_gap: bool,
 ) -> String {
-    let mut ppr = String::new();
     if para.is_ocr_layer {
-        ppr.push_str(r#"<w:pStyle w:val="PdfOcrLayer"/>"#);
-    } else if let Some(level) = para.heading_level {
+        let mut ppr = String::from(r#"<w:pStyle w:val="PdfOcrLayer"/>"#);
+        if is_rtl_runs(&para.runs) {
+            ppr.push_str("<w:bidi/>");
+        }
+        ppr.push_str("<w:rPr><w:vanish/></w:rPr>");
+        return ppr;
+    }
+    let mut ppr = String::new();
+    if let Some(level) = para.heading_level {
         let clamped = level.clamp(1, 6);
         let _ = write!(ppr, r#"<w:pStyle w:val="Heading{clamped}"/>"#);
     }
@@ -663,7 +668,14 @@ fn write_run_xml(clean: &str, rpr: &str, out: &mut String) -> Result<(), IoError
     Ok(())
 }
 
-fn build_run_properties_xml(run: &DocRun, is_heading: bool) -> Result<String, IoError> {
+fn build_run_properties_xml(
+    run: &DocRun,
+    is_heading: bool,
+    is_ocr_layer: bool,
+) -> Result<String, IoError> {
+    if is_ocr_layer {
+        return Ok("<w:rPr><w:vanish/></w:rPr>".to_owned());
+    }
     let mut inner = String::new();
     let (clean_family, _) = sanitize_xml_10_text(&run.font_family);
     let clean_family = clean_family.trim();
@@ -724,10 +736,33 @@ fn compute_drawing_emu(img: &DocImage, section: DocSectionProps) -> (i64, i64) {
     };
     let mut w = raw_w.round().max(1.0) as i64;
     let mut h = raw_h.round().max(1.0) as i64;
-    let (max_w, max_h) = if section.page_width_pt > section.page_height_pt {
+    let (pg_w, pg_h, mar_top, mar_right, mar_bottom, mar_left) = section_page_and_margin_twips(
+        section.page_width_pt,
+        section.page_height_pt,
+        section.margins_pt,
+    );
+    let usable_w_twips = pg_w
+        .saturating_sub(mar_left)
+        .saturating_sub(mar_right)
+        .saturating_sub(40);
+    let usable_h_twips = pg_h
+        .saturating_sub(mar_top)
+        .saturating_sub(mar_bottom)
+        .saturating_sub(40);
+    let (fallback_w, fallback_h) = if section.page_width_pt > section.page_height_pt {
         (MAX_INLINE_HEIGHT_EMU, MAX_INLINE_WIDTH_EMU)
     } else {
         (MAX_INLINE_WIDTH_EMU, MAX_INLINE_HEIGHT_EMU)
+    };
+    let max_w = if usable_w_twips >= 2_000 {
+        i64::from(usable_w_twips) * 635
+    } else {
+        fallback_w.max(1_270_000)
+    };
+    let max_h = if usable_h_twips >= 2_000 {
+        i64::from(usable_h_twips) * 635
+    } else {
+        fallback_h.max(1_270_000)
     };
 
     if w > max_w || h > max_h {
@@ -902,12 +937,11 @@ fn build_document_xml_for_section(
     )
 }
 
-fn build_sect_pr_xml(
+fn section_page_and_margin_twips(
     page_width_pt: f64,
     page_height_pt: f64,
     margins: Option<DocPageMargins>,
-    emit_next_page_type: bool,
-) -> String {
+) -> (u32, u32, u32, u32, u32, u32) {
     let pg_w = page_width_twips(page_width_pt);
     let pg_h = (page_height_pt * TWIPS_PER_PT)
         .round()
@@ -928,6 +962,17 @@ fn build_sect_pr_xml(
             (mar_tb, mar_lr, mar_tb, mar_lr)
         }
     };
+    (pg_w, pg_h, mar_top, mar_right, mar_bottom, mar_left)
+}
+
+fn build_sect_pr_xml(
+    page_width_pt: f64,
+    page_height_pt: f64,
+    margins: Option<DocPageMargins>,
+    emit_next_page_type: bool,
+) -> String {
+    let (pg_w, pg_h, mar_top, mar_right, mar_bottom, mar_left) =
+        section_page_and_margin_twips(page_width_pt, page_height_pt, margins);
     let mar_hf = (mar_top.min(mar_bottom) / 2).min(720);
     let type_xml = if emit_next_page_type {
         r#"<w:type w:val="nextPage"/>"#
@@ -971,7 +1016,7 @@ fn build_styles_xml() -> String {
         );
     }
 
-    xml.push_str(r#"<w:style w:type="paragraph" w:styleId="PdfOcrLayer"><w:name w:val="PDF OCR Layer"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:semiHidden/><w:unhideWhenUsed/><w:rPr><w:vanish/></w:rPr></w:style>"#);
+    xml.push_str(r#"<w:style w:type="paragraph" w:styleId="PdfOcrLayer"><w:name w:val="PDF OCR Layer"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:semiHidden/><w:unhideWhenUsed/><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr><w:rPr><w:vanish/><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr></w:style>"#);
     xml.push_str("</w:styles>");
     xml
 }

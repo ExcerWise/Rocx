@@ -220,3 +220,53 @@ fn decode_pdf_text_string_handles_utf16be_utf8_pdfdoc_and_nuls() {
         Some("€\u{00AD}•\u{02D8}OK")
     );
 }
+
+#[test]
+fn compact_bfrange_avoids_heap_expansion_and_preserves_override_order() {
+    let identity_cmap = br#"
+begincmap
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+1 beginbfrange
+<0000> <FFFF> <0000>
+endbfrange
+endcmap
+"#;
+    let map = ToUnicodeMap::parse(identity_cmap);
+    assert!(
+        map.map.is_empty(),
+        "full BMP identity bfrange stays compact"
+    );
+    assert_eq!(map.compact_ranges.len(), 1);
+    assert_eq!(map.lookup(0x0000), None);
+    assert_eq!(map.decode_owned(0x0000), None);
+    assert_eq!(map.lookup(0xD800), None);
+    assert_eq!(map.decode_owned(0xD800), None);
+    assert_eq!(map.lookup(0x0041), Some("A"));
+    assert_eq!(map.decode_owned(0x0041).as_deref(), Some("A"));
+
+    // bfrange overridden by later bfchar, and bfchar overridden by later bfrange.
+    let override_cmap = br#"
+begincmap
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+1 beginbfchar
+<0010> <0058>
+endbfchar
+1 beginbfrange
+<0010> <0015> <0041>
+endbfrange
+1 beginbfchar
+<0012> <005A>
+endbfchar
+endcmap
+"#;
+    let ov = ToUnicodeMap::parse(override_cmap);
+    assert_eq!(ov.lookup(0x0010), Some("A"));
+    assert_eq!(ov.decode_owned(0x0010).as_deref(), Some("A"));
+    assert_eq!(ov.lookup(0x0012), Some("Z"));
+    assert_eq!(ov.decode_owned(0x0012).as_deref(), Some("Z"));
+    assert_eq!(ov.lookup(0x0015), Some("F"));
+}

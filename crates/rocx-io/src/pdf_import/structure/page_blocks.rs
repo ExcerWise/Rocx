@@ -226,17 +226,14 @@ fn infer_page_margins(
             p_y1 = p_y1.max(span_bot);
         }
         for img in &page.images {
-            if img.x0 < 0.0
-                || img.y0 < 0.0
-                || img.x1 > page.width_pt + 2.0
-                || img.y1 > page.height_pt + 2.0
+            if img.x1 <= 0.0 || img.x0 >= page.width_pt || img.y1 <= 0.0 || img.y0 >= page.height_pt
             {
                 continue;
             }
-            p_x0 = p_x0.min(img.x0);
-            p_x1 = p_x1.max(img.x1);
-            p_y0 = p_y0.min(img.y0);
-            p_y1 = p_y1.max(img.y1);
+            p_x0 = p_x0.min(img.x0.max(0.0));
+            p_x1 = p_x1.max(img.x1.min(page.width_pt));
+            p_y0 = p_y0.min(img.y0.max(0.0));
+            p_y1 = p_y1.max(img.y1.min(page.height_pt));
         }
         if !p_x0.is_finite() {
             continue;
@@ -258,20 +255,32 @@ fn infer_page_margins(
 
     let min_lr = if page_w < 300.0 { 4.0 } else { 18.0 };
     let min_tb = if page_h < 300.0 { 4.0 } else { 18.0 };
-    let max_lr = (page_w / 8.0).clamp(min_lr, 72.0);
-    let max_tb = (page_h / 8.0).clamp(min_tb, 72.0);
-    let left = min_left.clamp(min_lr, max_lr);
-    let right = if min_right.is_finite() {
+    let max_lr = (page_w * 0.25).clamp(min_lr, 144.0);
+    let max_tb = (page_h * 0.20).clamp(min_tb, 144.0);
+    let mut left = min_left.clamp(min_lr, max_lr);
+    let mut right = if min_right.is_finite() {
         min_right.clamp(min_lr, max_lr)
     } else {
         left
     };
-    let top = min_top.clamp(min_tb, max_tb);
-    let bottom = if min_bottom.is_finite() {
+    let mut top = min_top.clamp(min_tb, max_tb);
+    let mut bottom = if min_bottom.is_finite() {
         min_bottom.clamp(min_tb, max_tb)
     } else {
         top
     };
+    let max_lr_sum = (page_w * 0.45).max(min_lr * 2.0);
+    if left + right > max_lr_sum {
+        let scale = max_lr_sum / (left + right);
+        left = (left * scale).max(min_lr);
+        right = (right * scale).max(min_lr);
+    }
+    let max_tb_sum = (page_h * 0.40).max(min_tb * 2.0);
+    if top + bottom > max_tb_sum {
+        let scale = max_tb_sum / (top + bottom);
+        top = (top * scale).max(min_tb);
+        bottom = (bottom * scale).max(min_tb);
+    }
 
     Some(DocPageMargins {
         top,
@@ -665,7 +674,6 @@ pub(super) fn collect_page_blocks(
         .filter(|item| !is_duplicate_of_visible(item.span, &visible_boxes))
         .collect();
     if !ocr_spans.is_empty() {
-        let ocr_region_idx = region_boxes.len();
         let ocr_lines = cluster_spans_into_lines(&ocr_spans);
         let ocr_reg = RegionLines {
             col_x0: 0.0,
@@ -677,9 +685,11 @@ pub(super) fn collect_page_blocks(
             let y0 = para.y0;
             let x0 = para.x0;
             let x1 = para.x1;
+            let region_idx =
+                assign_box_region(x0, y0, x1, y0 + para.dominant_font_size, &region_boxes);
             out.push(PositionedBlock {
                 page_index: page.page_index,
-                region_idx: ocr_region_idx,
+                region_idx,
                 y0,
                 x0,
                 x1,

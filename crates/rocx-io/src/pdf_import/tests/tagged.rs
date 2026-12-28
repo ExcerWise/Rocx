@@ -204,3 +204,36 @@ fn vertically_merged_text_stays_in_its_original_cell_across_pages() {
     };
     round_trip(DocBlock::Table(table), 300.0, 120.0);
 }
+
+#[test]
+fn apply_reading_order_preserves_formatting_after_unmatched_paragraph() {
+    use crate::pdf_import::structure::StructuredDocument;
+    use crate::pdf_import::tagged::apply_reading_order;
+
+    let mut target = paragraph("Matched body");
+    target.align = Some("center");
+    target.indent_left_pt = 24.0;
+    target.line_spacing_pt = Some(16.0);
+
+    let mut doc = StructuredDocument {
+        page_width_pt: 595.0,
+        page_height_pt: 842.0,
+        margins_pt: None,
+        blocks: vec![
+            DocBlock::Paragraph(paragraph("Extra geometric only")),
+            DocBlock::Paragraph(target),
+        ],
+        warnings: Vec::new(),
+    };
+    let mut logical_target = paragraph("Matched body");
+    logical_target.heading_level = Some(2);
+    apply_reading_order(&mut doc, vec![DocBlock::Paragraph(logical_target)]);
+    assert_eq!(doc.blocks.len(), 1);
+    let DocBlock::Paragraph(out) = &doc.blocks[0] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(out.heading_level, Some(2));
+    assert_eq!(out.align, Some("center"));
+    assert_eq!(out.indent_left_pt, 24.0);
+    assert_eq!(out.line_spacing_pt, Some(16.0));
+}

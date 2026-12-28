@@ -109,7 +109,7 @@ pub(super) fn is_rtl_line(spans: &[IndexedSpan<'_>]) -> bool {
     ltr == 0 && is_rtl_actual_text_paren_line(spans)
 }
 
-pub(crate) fn is_rtl_runs(runs: &[DocRun]) -> bool {
+pub(super) fn count_strong_dirs(runs: &[DocRun]) -> (usize, usize) {
     let mut rtl = 0_usize;
     let mut ltr = 0_usize;
     for run in runs {
@@ -121,6 +121,11 @@ pub(crate) fn is_rtl_runs(runs: &[DocRun]) -> bool {
             }
         }
     }
+    (rtl, ltr)
+}
+
+pub(crate) fn is_rtl_runs(runs: &[DocRun]) -> bool {
+    let (rtl, ltr) = count_strong_dirs(runs);
     rtl > 0 && rtl > ltr
 }
 
@@ -282,31 +287,77 @@ fn emit_ltr_line_with_rtl_islands(units: &[VisualUnit<'_>], in_rtl: &[bool]) -> 
     runs
 }
 
-fn promote_cross_unit_numeric_separators(units: &mut [VisualUnit<'_>]) {
-    if units.len() < 3 {
-        return;
-    }
-    for i in 1..units.len() - 1 {
+fn is_european_terminator(ch: char) -> bool {
+    bidi_class(ch) == BidiClass::ET
+}
+
+fn is_et_only(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(is_european_terminator)
+}
+
+fn promote_unit_et_adjacent_to_en(units: &mut [VisualUnit<'_>]) {
+    let len = units.len();
+    let mut i = 0_usize;
+    while i < len {
         if units[i].dir != UnitDir::Neutral
-            || units[i - 1].space_after_visual
-            || units[i].space_after_visual
-            || units[i - 1].dir != UnitDir::Number
-            || units[i + 1].dir != UnitDir::Number
+            || units[i].span.from_actual_text
+            || !is_et_only(&units[i].text)
         {
+            i += 1;
             continue;
         }
-        let Some(ch) = single_char(&units[i].text) else {
-            continue;
-        };
-        let is_sep = is_common_numeric_separator(ch)
-            || (ch == '-'
-                && is_ascii_en_only(&units[i - 1].text)
-                && is_ascii_en_only(&units[i + 1].text)
-                && !preceding_strong_is_al_units(units, i));
-        if is_sep {
-            units[i].dir = UnitDir::Number;
+        let start = i;
+        let mut end = i + 1;
+        while end < len
+            && !units[end - 1].space_after_visual
+            && units[end].dir == UnitDir::Neutral
+            && !units[end].span.from_actual_text
+            && is_et_only(&units[end].text)
+        {
+            end += 1;
+        }
+        let left_en = start > 0
+            && !units[start - 1].space_after_visual
+            && units[start - 1].dir == UnitDir::Number
+            && is_ascii_en_only(&units[start - 1].text);
+        let right_en = end < len
+            && !units[end - 1].space_after_visual
+            && units[end].dir == UnitDir::Number
+            && is_ascii_en_only(&units[end].text);
+        if (left_en || right_en) && !preceding_strong_is_al_units(units, end - 1) {
+            for unit in &mut units[start..end] {
+                unit.dir = UnitDir::Number;
+            }
+        }
+        i = end;
+    }
+}
+
+fn promote_cross_unit_numeric_separators(units: &mut [VisualUnit<'_>]) {
+    if units.len() >= 3 {
+        for i in 1..units.len() - 1 {
+            if units[i].dir != UnitDir::Neutral
+                || units[i - 1].space_after_visual
+                || units[i].space_after_visual
+                || units[i - 1].dir != UnitDir::Number
+                || units[i + 1].dir != UnitDir::Number
+            {
+                continue;
+            }
+            let Some(ch) = single_char(&units[i].text) else {
+                continue;
+            };
+            let is_sep = is_common_numeric_separator(ch)
+                || (ch == '-'
+                    && is_ascii_en_only(&units[i - 1].text)
+                    && is_ascii_en_only(&units[i + 1].text)
+                    && !preceding_strong_is_al_units(units, i));
+            if is_sep {
+                units[i].dir = UnitDir::Number;
+            }
         }
     }
+    promote_unit_et_adjacent_to_en(units);
 }
 
 fn compute_visual_spaces(spans: &[IndexedSpan<'_>]) -> (Vec<bool>, Vec<f64>) {
@@ -399,6 +450,33 @@ fn is_flanked_numeric_sep(clusters: &[Cluster], idx: usize, al_right: bool) -> b
         && !preceding_strong_is_al_clusters(clusters, idx, al_right)
 }
 
+fn promote_cluster_et_adjacent_to_en(clusters: &[Cluster], dirs: &mut [UnitDir], al_right: bool) {
+    let len = clusters.len();
+    let mut i = 0_usize;
+    while i < len {
+        if dirs[i] != UnitDir::Neutral || !is_european_terminator(clusters[i].base) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut end = i + 1;
+        while end < len
+            && dirs[end] == UnitDir::Neutral
+            && is_european_terminator(clusters[end].base)
+        {
+            end += 1;
+        }
+        let left_en = start > 0 && bidi_class(clusters[start - 1].base) == BidiClass::EN;
+        let right_en = end < len && bidi_class(clusters[end].base) == BidiClass::EN;
+        if (left_en || right_en) && !preceding_strong_is_al_clusters(clusters, end - 1, al_right) {
+            for dir in &mut dirs[start..end] {
+                *dir = UnitDir::Number;
+            }
+        }
+        i = end;
+    }
+}
+
 fn classify_clusters(clusters: &[Cluster], al_right: bool) -> Vec<UnitDir> {
     let mut dirs = Vec::with_capacity(clusters.len());
     for (idx, cluster) in clusters.iter().enumerate() {
@@ -413,6 +491,7 @@ fn classify_clusters(clusters: &[Cluster], al_right: bool) -> Vec<UnitDir> {
         };
         dirs.push(dir);
     }
+    promote_cluster_et_adjacent_to_en(clusters, &mut dirs, al_right);
     dirs
 }
 

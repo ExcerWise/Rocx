@@ -188,32 +188,51 @@ pub(super) fn read_blocks(
 /// ruled grids wherever the logical and geometric blocks agree. In particular,
 /// empty continuation cells in a vertical merge may have no marked content.
 pub(super) fn apply_reading_order(doc: &mut StructuredDocument, mut blocks: Vec<DocBlock>) {
-    let mut tables = doc.blocks.iter_mut().filter_map(|block| match block {
-        DocBlock::Table(table) => Some(table),
-        _ => None,
-    });
-    for block in &mut blocks {
-        if let DocBlock::Table(table) = block
-            && let Some(grid) = tables.next()
-            && table_text(grid) == table_text(table)
-        {
-            std::mem::swap(table, grid);
+    use std::collections::VecDeque;
+
+    let mut geo_tables: BTreeMap<Vec<Vec<String>>, VecDeque<usize>> = BTreeMap::new();
+    let mut geo_paras: BTreeMap<String, VecDeque<usize>> = BTreeMap::new();
+    for (idx, block) in doc.blocks.iter().enumerate() {
+        match block {
+            DocBlock::Table(table) => {
+                geo_tables
+                    .entry(table_text(table))
+                    .or_default()
+                    .push_back(idx);
+            }
+            DocBlock::Paragraph(para) => {
+                geo_paras
+                    .entry(paragraph_text(para))
+                    .or_default()
+                    .push_back(idx);
+            }
+            DocBlock::Image(_) | DocBlock::SectionBreak(_) => {}
         }
     }
-    let logical_iter = blocks
-        .iter_mut()
-        .filter(|b| !matches!(b, DocBlock::SectionBreak(_)));
-    let geometric_iter = doc
-        .blocks
-        .iter_mut()
-        .filter(|b| !matches!(b, DocBlock::SectionBreak(_)));
-    for (logical, geometric) in logical_iter.zip(geometric_iter) {
-        if let (DocBlock::Paragraph(para), DocBlock::Paragraph(layout)) = (logical, geometric)
-            && paragraph_text(para) == paragraph_text(layout)
-        {
-            layout.heading_level = para.heading_level;
-            std::mem::swap(&mut layout.runs, &mut para.runs);
-            std::mem::swap(para, layout);
+
+    for block in &mut blocks {
+        match block {
+            DocBlock::Table(table) => {
+                let key = table_text(table);
+                if let Some(queue) = geo_tables.get_mut(&key)
+                    && let Some(idx) = queue.pop_front()
+                    && let DocBlock::Table(grid) = &mut doc.blocks[idx]
+                {
+                    std::mem::swap(table, grid);
+                }
+            }
+            DocBlock::Paragraph(para) => {
+                let key = paragraph_text(para);
+                if let Some(queue) = geo_paras.get_mut(&key)
+                    && let Some(idx) = queue.pop_front()
+                    && let DocBlock::Paragraph(layout) = &mut doc.blocks[idx]
+                {
+                    layout.heading_level = para.heading_level;
+                    std::mem::swap(&mut layout.runs, &mut para.runs);
+                    std::mem::swap(para, layout);
+                }
+            }
+            DocBlock::Image(_) | DocBlock::SectionBreak(_) => {}
         }
     }
     // Preserve geometric per-section margins when section breaks match in count and size.

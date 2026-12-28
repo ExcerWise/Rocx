@@ -448,6 +448,9 @@ pub(super) fn compute_line_vertical_metrics(
         }
     }
     if max_asc <= 0.0 {
+        if ctx.empty_height_pt <= 0.0 {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
         max_asc = ctx.empty_ascent_pt;
         max_desc = (ctx.empty_height_pt - ctx.empty_ascent_pt).max(2.0);
     }

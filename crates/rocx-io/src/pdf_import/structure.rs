@@ -257,6 +257,8 @@ struct TextLine {
     marker_byte_len: usize,
     max_word_gap_ratio: f64,
     ends_with_explicit_space: bool,
+    is_rtl: bool,
+    rtl_alt: Option<(Vec<DocRun>, bool)>,
     runs: Vec<DocRun>,
 }
 

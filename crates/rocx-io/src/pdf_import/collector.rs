@@ -48,6 +48,7 @@ const MAX_PREWALK_FORM_INVOCATIONS: usize = 4_096;
 const MAX_PREWALK_OPS_PER_PAGE: usize = 1_000_000;
 const MAX_PREWALK_TEXT_OPS_PER_PAGE: usize = MAX_PDF_GLYPHS_PER_PAGE * 2;
 const MAX_MARKED_CONTENT_DEPTH: usize = 1_024;
+const MAX_RECENT_GLYPH_PATHS: usize = 512;
 const ANNOTATION_HIDDEN: u32 = 1 << 1;
 const ANNOTATION_NO_VIEW: u32 = 1 << 5;
 
@@ -167,7 +168,7 @@ pub(crate) use self::walk_ops::extract_pdf_pages_with_dropped_images;
 use self::walk_ops::{
     apply_ocg_toggle_array, build_fill_signature, can_merge_into_span, decode_glyph_unicode,
     encode_stencil_png, extract_rules_from_path, extract_rules_from_rect, glyph_page_bounds,
-    paint_to_rgba, resolve_glyph_style,
+    is_axis_aligned_rect_path, is_near_white, paint_to_rgba, resolve_glyph_style,
 };
 
 struct StreamPrewalk {
@@ -293,6 +294,7 @@ struct PdfExtractDevice<'p> {
     marks: PageMarks,
     alpha_stack: Vec<f32>,
     last_fill_sig: Option<FillRunSignature>,
+    recent_glyph_paths: std::collections::VecDeque<(Rect, Rgba8)>,
     spans: Vec<ExtractedGlyphSpan>,
     rules: Vec<ExtractedRule>,
     images: Vec<ExtractedImage>,
@@ -325,6 +327,7 @@ impl<'p> PdfExtractDevice<'p> {
             marks: PageMarks::default(),
             alpha_stack: Vec::new(),
             last_fill_sig: None,
+            recent_glyph_paths: std::collections::VecDeque::new(),
             spans: Vec::new(),
             rules: Vec::new(),
             images: Vec::new(),
@@ -423,6 +426,7 @@ impl<'p> PdfExtractDevice<'p> {
         glyph_run: &GlyphRun<'_, '_>,
         props: &DrawProps<'_>,
         invisible: bool,
+        override_color: Option<Rgba8>,
     ) {
         let run_codes: Vec<u32> = glyph_run.glyphs().iter().map(|g| g.char_code()).collect();
         let prewalk = self.prewalk;
@@ -430,7 +434,8 @@ impl<'p> PdfExtractDevice<'p> {
             .match_text_op_font(&run_codes)
             .and_then(|fi| prewalk.fonts.get(fi))
             .map(Arc::as_ref);
-        let color = paint_to_rgba(&props.paint, self.current_group_opacity());
+        let color = override_color
+            .unwrap_or_else(|| paint_to_rgba(&props.paint, self.current_group_opacity()));
         if !invisible && color.a == 0 {
             return;
         }
@@ -644,13 +649,32 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
             return;
         }
         let opacity = self.current_group_opacity();
-        if let Some(frame_idx) = self.active_actual_text_index()
-            && !matches!(draw_mode, DrawMode::Invisible)
-        {
-            let bbox = (props.transform * path.clone()).bounding_box();
+        if !matches!(draw_mode, DrawMode::Invisible) {
             let color = paint_to_rgba(&props.paint, opacity);
-            if let Some(frame) = self.marked_content_stack.get_mut(frame_idx) {
+            let transformed = props.transform * path.clone();
+            let bbox = transformed.bounding_box();
+            if let Some(frame_idx) = self.active_actual_text_index()
+                && let Some(frame) = self.marked_content_stack.get_mut(frame_idx)
+            {
                 frame.record_path_rect(bbox, color);
+            }
+            let w = bbox.width();
+            let h = bbox.height();
+            let is_wide_rect = is_axis_aligned_rect_path(&transformed)
+                && (w > 2.0 * h || (h <= MAX_RULE_THICKNESS_PT && w >= MIN_RULE_LENGTH_PT));
+            if color.a > 0
+                && !is_near_white(color)
+                && bbox.is_finite()
+                && w > 0.0
+                && h > 0.0
+                && w <= 144.0
+                && h <= 144.0
+                && !is_wide_rect
+            {
+                if self.recent_glyph_paths.len() >= MAX_RECENT_GLYPH_PATHS {
+                    self.recent_glyph_paths.pop_front();
+                }
+                self.recent_glyph_paths.push_back((bbox, color));
             }
         }
         extract_rules_from_path(path, props, draw_mode, opacity, &mut self.rules);
@@ -733,10 +757,18 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
             return;
         }
         let color = paint_to_rgba(&props.paint, self.current_group_opacity());
-        let is_invisible = matches!(draw_mode, DrawMode::Invisible) || color.a == 0;
-        if is_invisible {
+        if matches!(draw_mode, DrawMode::Invisible) {
             self.last_fill_sig = None;
-            self.append_glyph_run(glyph_run, &props, true);
+            self.append_glyph_run(glyph_run, &props, true, None);
+            return;
+        }
+        if color.a == 0 {
+            self.last_fill_sig = None;
+            if let Some(outline_color) = self.match_outlined_glyph_overlay(glyph_run, &props) {
+                self.append_glyph_run(glyph_run, &props, false, Some(outline_color));
+            } else {
+                self.append_glyph_run(glyph_run, &props, true, None);
+            }
             return;
         }
 
@@ -757,7 +789,7 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
             }
         }
 
-        self.append_glyph_run(glyph_run, &props, false);
+        self.append_glyph_run(glyph_run, &props, false, None);
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
@@ -854,6 +886,57 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
 }
 
 impl PdfExtractDevice<'_> {
+    fn match_outlined_glyph_overlay(
+        &self,
+        glyph_run: &GlyphRun<'_, '_>,
+        props: &DrawProps<'_>,
+    ) -> Option<Rgba8> {
+        if self.recent_glyph_paths.is_empty() {
+            return None;
+        }
+        let mut total = 0usize;
+        let mut matched = 0usize;
+        let mut first_color = None;
+        for glyph in glyph_run.glyphs() {
+            if total >= 32 {
+                break;
+            }
+            if matches!(glyph.as_unicode(), Some(BfString::Char(c)) if c.is_whitespace()) {
+                continue;
+            }
+            let full_t = props.transform * glyph.transform();
+            let coeffs = full_t.as_coeffs();
+            let font_size_pt = 1000.0 * coeffs[2].hypot(coeffs[3]);
+            if !font_size_pt.is_finite() || font_size_pt <= 0.1 {
+                continue;
+            }
+            let (gx0, gy0, gx1, gy1, _) = glyph_page_bounds(glyph, full_t, font_size_pt);
+            if gx1 <= gx0 {
+                continue;
+            }
+            total += 1;
+            if let Some(&(_, pcol)) = self.recent_glyph_paths.iter().rev().find(|&&(pbox, _)| {
+                let ph = pbox.height();
+                let pw = pbox.width();
+                ph >= 0.15 * font_size_pt
+                    && ph <= 2.4 * font_size_pt
+                    && pw <= 3.0 * font_size_pt
+                    && pbox.x1 >= gx0 - 1.5
+                    && pbox.x0 <= gx1 + 1.5
+                    && pbox.y1 >= gy0 - 1.5
+                    && pbox.y0 <= gy1 + 1.5
+            }) {
+                matched += 1;
+                if first_color.is_none() {
+                    first_color = Some(pcol);
+                }
+            }
+        }
+        (total > 0 && matched * 2 >= total)
+            .then_some(first_color)
+            .flatten()
+    }
+
     fn finish_actual_text(&mut self, frame: MarkedContentFrame) {
         if self.active_actual_text_index().is_some() || frame.actual_text.is_none() {
             return;

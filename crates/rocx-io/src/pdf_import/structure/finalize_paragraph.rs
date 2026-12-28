@@ -216,6 +216,7 @@ pub(super) fn build_runs_from_indexed_spans(spans: &[IndexedSpan<'_>]) -> (Vec<D
 }
 
 pub(super) fn cluster_spans_into_lines(spans: &[IndexedSpan<'_>]) -> Vec<TextLine> {
+    let region_has_rtl = super::bidi_line::has_any_rtl(spans);
     let mut sorted = spans.to_vec();
     sorted.sort_by(|a, b| {
         a.span
@@ -253,7 +254,10 @@ pub(super) fn cluster_spans_into_lines(spans: &[IndexedSpan<'_>]) -> Vec<TextLin
         }
     }
 
-    let mut lines: Vec<TextLine> = groups.into_iter().filter_map(build_text_line).collect();
+    let mut lines: Vec<TextLine> = groups
+        .into_iter()
+        .filter_map(|group| build_text_line(group, region_has_rtl))
+        .collect();
     lines.sort_by(|a, b| {
         a.baseline_y
             .total_cmp(&b.baseline_y)
@@ -262,7 +266,10 @@ pub(super) fn cluster_spans_into_lines(spans: &[IndexedSpan<'_>]) -> Vec<TextLin
     lines
 }
 
-pub(super) fn build_text_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<TextLine> {
+pub(super) fn build_text_line(
+    mut spans: Vec<IndexedSpan<'_>>,
+    region_has_rtl: bool,
+) -> Option<TextLine> {
     spans.sort_by(|a, b| {
         a.span
             .x0
@@ -288,6 +295,16 @@ pub(super) fn build_text_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<TextLin
     } || runs
         .last()
         .is_some_and(|r| r.text.ends_with(char::is_whitespace));
+    let rtl_alt = if region_has_rtl && !is_rtl {
+        let (alt_runs, _) = super::bidi_line::build_rtl_runs_from_visual_spans(&spans);
+        let alt_ends_space = spans.first().is_some_and(|s| s.span.preceded_by_space)
+            || alt_runs
+                .last()
+                .is_some_and(|r| r.text.ends_with(char::is_whitespace));
+        Some((alt_runs, alt_ends_space))
+    } else {
+        None
+    };
 
     let x0 = spans
         .iter()
@@ -333,6 +350,8 @@ pub(super) fn build_text_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<TextLin
         marker_byte_len: marker.marker_byte_len,
         max_word_gap_ratio,
         ends_with_explicit_space,
+        is_rtl,
+        rtl_alt,
         runs,
     })
 }
@@ -711,10 +730,13 @@ fn should_break_paragraph(
         return true;
     }
 
+    let rtl_flush_right = prev.is_rtl
+        && (col_x1 - prev.x1).abs() <= 0.6 * max_fs
+        && (col_x1 - next.x1).abs() <= 0.6 * max_fs;
     let is_hanging_cont = prev
         .list_marker_body_x0
         .is_some_and(|bx| (next.x0 - bx).abs() <= 0.6 * max_fs);
-    if !is_hanging_cont {
+    if !is_hanging_cont && !rtl_flush_right {
         if (next.x0 - prev.x0) > 0.8 * max_fs
             && ((prev.x0 - col_x0).abs() <= 0.6 * max_fs || cur_lines.len() >= 2)
         {
@@ -730,6 +752,14 @@ fn should_break_paragraph(
     }
 
     let local_w = (local_x1 - local_x0).max(1.0);
+    if rtl_flush_right {
+        let leading_gap = prev.x0 - local_x0;
+        return !boundary_guard
+            && local_w > 120.0
+            && leading_gap > 0.25 * local_w
+            && next.first_word_width > 0.0
+            && leading_gap > next.first_word_width + 1.5 * max_fs;
+    }
     let trailing_gap = local_x1 - prev.x1;
     !boundary_guard
         && local_w > 120.0
@@ -1025,26 +1055,43 @@ fn compute_first_word_width(spans: &[IndexedSpan<'_>]) -> f64 {
     (end_x1 - start_x0).max(0.0)
 }
 
-pub(super) fn finalize_paragraph(
+pub(super) fn finalize_paragraph<'a>(
     ctx: &ParagraphAlignCtx,
-    lines: &[&TextLine],
+    lines: &[&'a TextLine],
     space_after_pt: f64,
 ) -> PendingParagraph {
+    let mut para_rtl = 0_usize;
+    let mut para_ltr = 0_usize;
+    for line in lines {
+        let (r, l) = super::bidi_line::count_strong_dirs(&line.runs);
+        para_rtl += r;
+        para_ltr += l;
+    }
+    let use_rtl_for_lines = lines.len() >= 2 && para_rtl > 0 && para_rtl > para_ltr;
+    let line_runs_and_space = |line: &'a TextLine| -> (&'a [DocRun], bool) {
+        if use_rtl_for_lines && let Some((alt_runs, alt_space)) = line.rtl_alt.as_ref() {
+            (alt_runs.as_slice(), *alt_space)
+        } else {
+            (line.runs.as_slice(), line.ends_with_explicit_space)
+        }
+    };
+
     let mut runs: Vec<DocRun> = Vec::new();
     let mut text_preview = String::new();
 
     for (line_idx, line) in lines.iter().enumerate() {
+        let (cur_runs, _) = line_runs_and_space(line);
         if line_idx > 0 {
-            let prev_line = lines[line_idx - 1];
+            let (_, prev_ends_space) = line_runs_and_space(lines[line_idx - 1]);
             let last_already_ws = runs
                 .last()
                 .is_some_and(|r| r.text.ends_with(char::is_whitespace));
             let needs_space = if last_already_ws {
                 false
-            } else if prev_line.ends_with_explicit_space {
+            } else if prev_ends_space {
                 true
             } else {
-                let next_text = runs_head_str(&line.runs);
+                let next_text = runs_head_str(cur_runs);
                 !is_no_space_boundary(text_preview.as_str(), next_text)
             };
             if needs_space && let Some(last) = runs.last_mut() {
@@ -1052,12 +1099,13 @@ pub(super) fn finalize_paragraph(
                 text_preview.push(' ');
             }
         }
-        for run in &line.runs {
+        for run in cur_runs {
             text_preview.push_str(&run.text);
             if let Some(last) = runs.last_mut()
                 && last.bold == run.bold
                 && last.italic == run.italic
                 && last.underline == run.underline
+                && last.hidden == run.hidden
                 && last.color == run.color
                 && last.font_family == run.font_family
                 && (last.font_size_pt - run.font_size_pt).abs() <= 0.4

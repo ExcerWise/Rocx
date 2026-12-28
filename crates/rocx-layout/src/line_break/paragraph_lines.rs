@@ -344,6 +344,21 @@ pub(crate) fn build_paragraph_lines(
             empty_asc = 0.0;
         }
     }
+    let is_fully_vanished_para = para_style.mark_run_style().is_vanish()
+        && atoms.iter().all(|a| matches!(a, LineAtom::Hidden(_)))
+        && marker.is_none()
+        && floating_anchors.is_empty()
+        && para_style.drop_cap.is_none()
+        && !para_style.page_break_before()
+        && para_style.borders.is_none()
+        && para_style.shading_color.is_none()
+        && para_style.shading_pattern.is_none();
+    if is_fully_vanished_para {
+        para_style.space_before_pt = 0.0;
+        para_style.space_after_pt = 0.0;
+        empty_h = 0.0;
+        empty_asc = 0.0;
+    }
     let char_grid_pitch_pt = char_grid.char_pitch_pt(cascade.default_ea_font_size_pt());
     let empty_caret_x_rel = compute_empty_caret_x_rel(&para_style, col_width, char_grid_pitch_pt);
 

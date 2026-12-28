@@ -1558,3 +1558,146 @@ fn ltr_line_reorders_embedded_rtl_islands_and_alternating_rtl_stays_single_colum
         vec!["n1", "\u{0631}\u{062f}", "w2", "\u{0627}\u{0645}"]
     );
 }
+
+#[test]
+fn uba_w5_percent_and_wrapped_rtl_flush_right_tail_reorder_correctly() {
+    use super::IndexedSpan;
+
+    fn wrap(spans: &[ExtractedGlyphSpan]) -> Vec<IndexedSpan<'_>> {
+        spans
+            .iter()
+            .enumerate()
+            .map(|(orig_idx, span)| IndexedSpan {
+                orig_idx,
+                span,
+                underlined: false,
+            })
+            .collect()
+    }
+
+    // 1. UBA W5: % attached to EN digits stays glued to EN when not preceded by AL
+    // (start-of-line, after Latin, or Hebrew R), and does not join after Arabic AL (W2+W5).
+    let pct_start = [
+        make_span("\u{062f}\u{0648}\u{0628}", 100.0, 130.0, 100.0, 12.0, false),
+        make_span("33/8%", 140.0, 180.0, 100.0, 12.0, false),
+    ];
+    assert_eq!(
+        super::bidi_line::build_rtl_runs_from_visual_spans(&wrap(&pct_start)).0[0].text,
+        "33/8% \u{0628}\u{0648}\u{062f}"
+    );
+    let pct_after_latin = [
+        make_span("\u{0631}\u{062f}", 100.0, 120.0, 100.0, 12.0, false),
+        make_span("85", 130.0, 148.0, 100.0, 12.0, false),
+        make_span("%", 148.0, 158.0, 100.0, 12.0, false),
+        make_span("o", 168.0, 178.0, 100.0, 12.0, false),
+    ];
+    assert_eq!(
+        super::bidi_line::build_rtl_runs_from_visual_spans(&wrap(&pct_after_latin)).0[0].text,
+        "o 85% \u{062f}\u{0631}"
+    );
+    let pct_hebrew = [
+        make_span("\u{05d1}\u{05d0}", 100.0, 120.0, 100.0, 12.0, false),
+        make_span("85", 130.0, 148.0, 100.0, 12.0, false),
+        make_span("%", 148.0, 158.0, 100.0, 12.0, false),
+        make_span("\u{05d3}\u{05d2}", 180.0, 210.0, 100.0, 12.0, false),
+    ];
+    assert_eq!(
+        super::bidi_line::build_rtl_runs_from_visual_spans(&wrap(&pct_hebrew)).0[0].text,
+        "\u{05d2}\u{05d3} 85% \u{05d0}\u{05d1}"
+    );
+    let pct_after_al = [
+        make_span("33/8%", 100.0, 140.0, 100.0, 12.0, false),
+        make_span("\u{062f}\u{0648}\u{0628}", 150.0, 180.0, 100.0, 12.0, false),
+    ];
+    assert_eq!(
+        super::bidi_line::build_rtl_runs_from_visual_spans(&wrap(&pct_after_al)).0[0].text,
+        "\u{0628}\u{0648}\u{062f} %33/8"
+    );
+
+    // 2. Wrapped RTL paragraph whose short flush-right tail line has more LTR chars ("IMRT").
+    let page = ExtractedPage {
+        page_index: 0,
+        width_pt: 612.0,
+        height_pt: 792.0,
+        spans: vec![
+            // Line 1 visual left->right: [tail_rtl] [head_rtl] flush right at x1=520
+            make_span(
+                "\u{06cc}\u{0644}\u{0627}\u{062d} \u{0631}\u{062f}",
+                300.0,
+                520.0,
+                100.0,
+                12.0,
+                false,
+            ),
+            // Line 2 visual left->right: [IMRT] [که] flush right at x1=520 (shorter x0=440!)
+            make_span("IMRT", 440.0, 480.0, 116.0, 12.0, false),
+            make_span("\u{0647}\u{06a9}", 486.0, 520.0, 116.0, 12.0, false),
+        ],
+        rules: Vec::new(),
+        images: Vec::new(),
+    };
+    let doc = reconstruct_document(&[page], &CancellationToken::new()).expect("reconstruct");
+    let texts: Vec<String> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            DocBlock::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts.len(),
+        1,
+        "wrapped RTL tail must stay merged: {texts:?}"
+    );
+    assert_eq!(
+        texts[0],
+        "\u{062f}\u{0631} \u{062d}\u{0627}\u{0644}\u{06cc} \u{06a9}\u{0647} IMRT"
+    );
+}
+
+#[test]
+fn infer_page_margins_keeps_85pt_a4_and_clamps_full_bleed_images() {
+    use crate::pdf_import::collector::ExtractedImage;
+
+    let a4 = ExtractedPage {
+        page_index: 0,
+        width_pt: 595.0,
+        height_pt: 842.0,
+        spans: vec![
+            make_span("Body start", 85.0, 510.0, 90.0, 11.0, false),
+            make_span("Body end", 85.0, 510.0, 750.0, 11.0, false),
+        ],
+        rules: Vec::new(),
+        images: Vec::new(),
+    };
+    let doc_a4 = reconstruct_document(&[a4], &CancellationToken::new()).expect("a4");
+    let m_a4 = doc_a4.margins_pt.expect("margins inferred");
+    assert!(
+        (m_a4.left - 85.0).abs() <= 1.0 && (m_a4.right - 85.0).abs() <= 1.0,
+        "A4 3cm margins must not cap at 72pt: {m_a4:?}"
+    );
+
+    let full_bleed = ExtractedPage {
+        page_index: 0,
+        width_pt: 595.0,
+        height_pt: 842.0,
+        spans: Vec::new(),
+        rules: Vec::new(),
+        images: vec![ExtractedImage {
+            x0: -2.0,
+            y0: -1.0,
+            x1: 597.0,
+            y1: 844.0,
+            width_px: 100,
+            height_px: 100,
+            png_bytes: Vec::new(),
+        }],
+    };
+    let doc_bleed = reconstruct_document(&[full_bleed], &CancellationToken::new()).expect("bleed");
+    let m_bleed = doc_bleed.margins_pt.expect("full-bleed margins inferred");
+    assert!(
+        (m_bleed.left - 18.0).abs() <= 0.1 && (m_bleed.top - 18.0).abs() <= 0.1,
+        "full-bleed image must clamp to min margin: {m_bleed:?}"
+    );
+}

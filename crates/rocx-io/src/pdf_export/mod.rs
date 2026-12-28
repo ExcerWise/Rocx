@@ -517,11 +517,8 @@ fn render_semantic_attempt(
 
     let mut image_cache: BTreeMap<u64, KrillaImage> = BTreeMap::new();
     let mut tag_tree = TagTree::new().with_lang(resolved_meta.language);
-    let ocr_by_page = ocr_layer::collect_ocr_layer_text_by_page(
-        input.ctx.package,
-        input.origins,
-        input.pages.len(),
-    );
+    let ocr_by_page =
+        ocr_layer::collect_ocr_layer_text_by_page(input.ctx.package, input.origins, input.layout);
 
     for (page_idx, (page, page_sem)) in input.pages.iter().zip(input.semantics.iter()).enumerate() {
         input.opts.cancel.check()?;
@@ -568,6 +565,7 @@ fn render_semantic_attempt(
                 attempt_diagnostics.merge(&writer.take_diagnostics());
             }
             if let Some(ocr_paras) = ocr_by_page.get(&page_idx) {
+                let page_has_visible_text = !page_sem.run_texts.is_empty();
                 ocr_layer::emit_ocr_layer_on_page(
                     &mut surface,
                     input.fonts,
@@ -575,7 +573,7 @@ fn render_semantic_attempt(
                     outlined_fonts,
                     embed_subset_fonts,
                     ocr_paras,
-                    height_f32,
+                    page_has_visible_text,
                     &input.opts.cancel,
                 )?;
             }

@@ -9,6 +9,7 @@ use rocx_fonts::{
     FontFallbackSpec, FontKey, FontRegistry, ShapedGlyph, ShapingOptions, segment_paragraph_runs,
     shape_run,
 };
+use rocx_layout::{BlockBox, DocumentLayout};
 use rocx_paint_ir::{GlyphRunSemantics, PositionedGlyph, Rgba8};
 use rocx_store::{
     NodeKind, OoxmlElement, OoxmlPackage, XmlNamespace, project_final_paragraph_text,
@@ -26,16 +27,23 @@ const OCR_STYLE_ID: &str = "PdfOcrLayer";
 const OCR_FONT_SIZE_PT: f32 = 4.0;
 const OCR_LINE_STEP_PT: f32 = 9.0;
 
-/// Collects text of `PdfOcrLayer`-styled paragraphs mapped to their nearest PDF page index.
+/// Single `PdfOcrLayer` paragraph scheduled for emission on a page.
+pub(crate) struct OcrPageEntry {
+    pub(crate) text: String,
+    pub(crate) anchor: Option<(f32, f32)>,
+}
+
+/// Collects text and optional preceding-paragraph anchors of `PdfOcrLayer` paragraphs per page.
 ///
 /// Regular Word `<w:vanish/>` runs without `PdfOcrLayer` are intentionally ignored so user
 /// hidden text is never leaked into exported PDFs.
 pub(crate) fn collect_ocr_layer_text_by_page(
     package: &OoxmlPackage,
     origins: &ParagraphOriginIndex,
-    page_count: usize,
-) -> BTreeMap<usize, Vec<String>> {
-    let mut out: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    layout: &DocumentLayout,
+) -> BTreeMap<usize, Vec<OcrPageEntry>> {
+    let page_count = layout.pages.len();
+    let mut out: BTreeMap<usize, Vec<OcrPageEntry>> = BTreeMap::new();
     if page_count == 0 {
         return out;
     }
@@ -44,18 +52,33 @@ pub(crate) fn collect_ocr_layer_text_by_page(
     for &(page_idx, para_id) in origins.keys() {
         para_to_page.entry(para_id).or_insert(page_idx);
     }
+    let para_bottoms = index_paragraph_bottoms(layout);
 
     let body = find_body_element(&package.main_part().root);
     let mut current_page = 0usize;
+    let mut last_visible_anchor: Option<(usize, f32, f32)> = None;
     let mut total_bytes = 0usize;
     for child in &body.children {
         let Some(elem) = child.as_element() else {
             continue;
         };
         if let Some(&mapped_page) = para_to_page.get(&elem.id.0) {
-            current_page = mapped_page.min(page_count.saturating_sub(1));
+            if mapped_page != current_page {
+                current_page = mapped_page.min(page_count.saturating_sub(1));
+                last_visible_anchor = None;
+            } else {
+                current_page = mapped_page.min(page_count.saturating_sub(1));
+            }
         }
-        if elem.kind != NodeKind::Paragraph || !has_ocr_layer_style(elem) {
+        if elem.kind != NodeKind::Paragraph {
+            continue;
+        }
+        if !has_ocr_layer_style(elem) {
+            if !project_final_paragraph_text(elem).trim().is_empty()
+                && let Some(&(ax, ay)) = para_bottoms.get(&(current_page, elem.id.0))
+            {
+                last_visible_anchor = Some((current_page, ax, ay));
+            }
             continue;
         }
         let text = project_final_paragraph_text(elem);
@@ -67,12 +90,65 @@ pub(crate) fn collect_ocr_layer_text_by_page(
         if total_bytes > MAX_PDF_TEXT_BYTES {
             break;
         }
-        out.entry(current_page)
-            .or_default()
-            .push(trimmed.to_owned());
+        let anchor = last_visible_anchor
+            .filter(|&(p, _, _)| p == current_page)
+            .map(|(_, ax, ay)| (ax, ay));
+        out.entry(current_page).or_default().push(OcrPageEntry {
+            text: trimmed.to_owned(),
+            anchor,
+        });
     }
 
     out
+}
+
+fn index_paragraph_bottoms(layout: &DocumentLayout) -> BTreeMap<(usize, u64), (f32, f32)> {
+    let mut out = BTreeMap::new();
+    for page in layout.pages.iter() {
+        for col in page.columns.iter() {
+            collect_block_bottoms(&col.blocks, page.page_index, 0, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_block_bottoms(
+    blocks: &[BlockBox],
+    page_index: usize,
+    depth: usize,
+    out: &mut BTreeMap<(usize, u64), (f32, f32)>,
+) {
+    if depth >= 32 {
+        return;
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => {
+                let x = if para.rect.x0.is_finite() {
+                    para.rect.x0 as f32
+                } else {
+                    0.0
+                };
+                let y = if para.rect.y1.is_finite() {
+                    para.rect.y1 as f32
+                } else {
+                    0.0
+                };
+                let entry = out
+                    .entry((page_index, para.paragraph_id.0))
+                    .or_insert((x, y));
+                entry.1 = entry.1.max(y);
+            }
+            BlockBox::Table(tbl) => {
+                for row in tbl.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_block_bottoms(&cell.blocks, page_index, depth + 1, out);
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
 }
 
 fn find_body_element(root: &OoxmlElement) -> &OoxmlElement {
@@ -117,11 +193,11 @@ pub(crate) fn emit_ocr_layer_on_page(
     font_cache: &mut PdfFontCache,
     outlined_fonts: &BTreeSet<FontKey>,
     embed_subset_fonts: bool,
-    paragraphs: &[String],
-    _page_height_f32: f32,
+    entries: &[OcrPageEntry],
+    page_has_visible_text: bool,
     cancel: &CancellationToken,
 ) -> Result<(), IoError> {
-    if !embed_subset_fonts || paragraphs.is_empty() {
+    if !embed_subset_fonts || entries.is_empty() {
         return Ok(());
     }
     let font_spec = FontFallbackSpec {
@@ -135,9 +211,13 @@ pub(crate) fn emit_ocr_layer_on_page(
         font_size_pt: f64::from(OCR_FONT_SIZE_PT),
         ..ShapingOptions::default()
     };
-    // Krilla uses top-down Y coordinates; step monotonically downward by >2.2 * font_size_pt
-    // so consecutive OCR paragraphs preserve reading order and never merge or wrap-reverse.
+    let anchored_mode = page_has_visible_text || entries.iter().any(|e| e.anchor.is_some());
+    // Pure scanned OCR pages step monotonically downward by >2.2 * font_size_pt so consecutive
+    // OCR paragraphs preserve reading order. Mixed pages anchor each OCR paragraph right below
+    // its preceding visible paragraph and advance horizontally within the same anchor slot.
     let mut baseline_y = OCR_LINE_STEP_PT;
+    let mut prev_anchor: Option<Option<(f32, f32)>> = None;
+    let mut group_x = 0.0_f32;
     let mut emitted_glyphs = 0usize;
     let mut cid_ctx = CidEmbedContext {
         font_cache,
@@ -145,13 +225,31 @@ pub(crate) fn emit_ocr_layer_on_page(
         embed_subset_fonts,
     };
 
-    for para in paragraphs {
+    for entry in entries {
         cancel.check()?;
         if emitted_glyphs >= MAX_PDF_GLYPHS_PER_PAGE {
             break;
         }
+        let para = entry.text.as_str();
+        let (start_x, start_y) = if anchored_mode {
+            let same_group = prev_anchor == Some(entry.anchor);
+            prev_anchor = Some(entry.anchor);
+            match entry.anchor {
+                Some((ax, ay)) => {
+                    let y = ay + 1.5;
+                    let x = if same_group { group_x } else { ax };
+                    (x, y)
+                }
+                None => {
+                    let x = if same_group { group_x } else { 0.0 };
+                    (x, 2.0)
+                }
+            }
+        } else {
+            (0.0, baseline_y)
+        };
         let runs = segment_paragraph_runs(para, false, &font_spec);
-        let mut cursor_x = 0.0_f32;
+        let mut cursor_x = start_x;
         for sr in runs {
             let Some(run_text) = para.get(sr.byte_range.clone()) else {
                 continue;
@@ -182,7 +280,7 @@ pub(crate) fn emit_ocr_layer_on_page(
                 let mut glyphs = Vec::with_capacity(slice.len());
                 for g in slice {
                     let gx = local_x + g.x_offset_pt as f32;
-                    let gy = baseline_y - g.y_offset_pt as f32;
+                    let gy = start_y - g.y_offset_pt as f32;
                     glyphs.push(PositionedGlyph {
                         glyph_id: g.glyph_id,
                         x: gx,
@@ -211,7 +309,11 @@ pub(crate) fn emit_ocr_layer_on_page(
             }
             cursor_x = local_x;
         }
-        baseline_y += OCR_LINE_STEP_PT;
+        if anchored_mode {
+            group_x = cursor_x + 4.0;
+        } else {
+            baseline_y += OCR_LINE_STEP_PT;
+        }
     }
 
     Ok(())

@@ -230,3 +230,136 @@ fn ocr_layer_preserves_multi_paragraph_order_hyphens_and_non_ascii_words() {
         "OCR paragraphs must preserve exact order, hyphens, and non-ASCII words"
     );
 }
+
+#[test]
+fn full_page_image_with_many_ocr_paragraphs_stays_on_one_page_and_mixed_stays_ordered() {
+    use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+    use rocx_layout::{IncrementalLayoutCache, LayoutOptions, layout_document_incremental};
+    use std::sync::Arc;
+
+    use image::ImageEncoder as _;
+
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[240_u8; 4 * 4 * 3], 4, 4, image::ExtendedColorType::Rgb8)
+        .expect("encode png");
+    let mut blocks = vec![DocBlock::Image(crate::pdf_import::structure::DocImage {
+        width_pt: 540.0,
+        height_pt: 700.0,
+        width_px: 4,
+        height_px: 4,
+        png_bytes: png,
+    })];
+    for i in 0..25 {
+        blocks.push(DocBlock::Paragraph(DocParagraph {
+            heading_level: None,
+            is_ocr_layer: true,
+            runs: vec![DocRun {
+                text: format!("OCR line {i} content"),
+                font_family: "Carlito".to_owned(),
+                font_size_pt: 52.0,
+                bold: false,
+                italic: false,
+                underline: false,
+                hidden: true,
+                color: Rgba8::BLACK,
+            }],
+            align: None,
+            indent_left_pt: 0.0,
+            indent_hanging_pt: 0.0,
+            indent_first_line_pt: 0.0,
+            line_spacing_pt: None,
+            space_before_pt: 0.0,
+            space_after_pt: 24.0,
+            top_border: None,
+            bottom_border: None,
+        }));
+    }
+    let doc = StructuredDocument {
+        page_width_pt: 612.0,
+        page_height_pt: 792.0,
+        margins_pt: Some(crate::pdf_import::structure::DocPageMargins {
+            top: 18.0,
+            right: 18.0,
+            bottom: 18.0,
+            left: 18.0,
+        }),
+        blocks,
+        warnings: Vec::new(),
+    };
+    let built = build_docx_from_structure(&doc, &ImportOptions::default()).expect("build docx");
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+    let mut cache = IncrementalLayoutCache::new();
+    let layout = layout_document_incremental(
+        &built.package,
+        &measurer,
+        None,
+        &LayoutOptions::default(),
+        &mut cache,
+        None,
+    )
+    .expect("layout");
+    assert_eq!(
+        layout.pages.len(),
+        1,
+        "full-page scan plus 25 hidden OCR paragraphs must stay on 1 page"
+    );
+
+    // Mixed visible -> PdfOcrLayer -> visible stays ordered on round-trip.
+    let mixed_para = |text: &str, is_ocr_layer: bool| {
+        DocBlock::Paragraph(DocParagraph {
+            heading_level: None,
+            is_ocr_layer,
+            runs: vec![DocRun {
+                text: text.to_owned(),
+                font_family: "Carlito".to_owned(),
+                font_size_pt: 11.0,
+                bold: false,
+                italic: false,
+                underline: false,
+                hidden: is_ocr_layer,
+                color: Rgba8::BLACK,
+            }],
+            align: None,
+            indent_left_pt: 0.0,
+            indent_hanging_pt: 0.0,
+            indent_first_line_pt: 0.0,
+            line_spacing_pt: None,
+            space_before_pt: 0.0,
+            space_after_pt: 12.0,
+            top_border: None,
+            bottom_border: None,
+        })
+    };
+    let mixed = StructuredDocument {
+        page_width_pt: 612.0,
+        page_height_pt: 792.0,
+        margins_pt: None,
+        blocks: vec![
+            mixed_para("AlphaVisible", false),
+            mixed_para("MiddleOcr", true),
+            mixed_para("OmegaVisible", false),
+        ],
+        warnings: Vec::new(),
+    };
+    let mixed_built =
+        build_docx_from_structure(&mixed, &ImportOptions::default()).expect("build mixed");
+    let ctx = ExportContext {
+        package: &mixed_built.package,
+        layout: None,
+        fonts: Some(fonts.as_ref()),
+    };
+    let (pdf_bytes, _) = export_document_to_pdf(&ctx, &ExportOptions::default()).expect("export");
+    let reloaded = import_pdf_to_docx(&pdf_bytes, &ImportOptions::default()).expect("reload");
+    let xml =
+        String::from_utf8(rocx_store::serialize_ooxml_part(reloaded.package.main_part()).unwrap())
+            .unwrap();
+    let i0 = xml.find("AlphaVisible").expect("AlphaVisible");
+    let i1 = xml.find("MiddleOcr").expect("MiddleOcr");
+    let i2 = xml.find("OmegaVisible").expect("OmegaVisible");
+    assert!(
+        i0 < i1 && i1 < i2,
+        "mixed visible/OCR/visible order must hold: i0={i0} i1={i1} i2={i2} xml={xml}"
+    );
+}

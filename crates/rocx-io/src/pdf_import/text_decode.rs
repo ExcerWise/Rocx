@@ -12,6 +12,7 @@ use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 const MAX_BF_RANGE_ENTRIES: u32 = 65_536;
 const MAX_TO_UNICODE_ENTRIES: usize = 131_072;
 const MAX_CODESPACE_RANGES: usize = 256;
+const MAX_COMPACT_BF_RANGES: usize = 4_096;
 
 const PDF_FLAG_FIXED_PITCH: u32 = 1 << 0;
 const PDF_FLAG_ITALIC: u32 = 1 << 6;
@@ -104,12 +105,51 @@ impl CodespaceRange {
     }
 }
 
+/// Compact representation of a single-code-unit `/ToUnicode` `bfrange` span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CompactBfRange {
+    lo: u32,
+    hi: u32,
+    base_cp: u32,
+    seq: u32,
+}
+
 /// Parsed `/ToUnicode` CMap mapping PDF character codes to UTF-8 strings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToUnicodeMap {
-    map: BTreeMap<u32, String>,
+    map: BTreeMap<u32, (String, u32)>,
+    compact_ranges: Vec<CompactBfRange>,
+    logical_entries: usize,
+    next_seq: u32,
     code_bytes: Option<u8>,
     codespace_ranges: Vec<CodespaceRange>,
+}
+
+fn bmp_single_char_str(cp: u32) -> Option<&'static str> {
+    use std::sync::OnceLock;
+
+    if cp == 0 || cp > u32::from(u16::MAX) || char::from_u32(cp).is_none() {
+        return None;
+    }
+    static BMP_TABLE: OnceLock<(String, Box<[u32]>)> = OnceLock::new();
+    let (buf, offsets) = BMP_TABLE.get_or_init(|| {
+        let mut s = String::with_capacity(190_000);
+        let mut off = Vec::with_capacity(usize::from(u16::MAX) + 2);
+        for c in 0..=u32::from(u16::MAX) {
+            off.push(s.len() as u32);
+            if c != 0
+                && let Some(ch) = char::from_u32(c)
+            {
+                s.push(ch);
+            }
+        }
+        off.push(s.len() as u32);
+        (s, off.into_boxed_slice())
+    });
+    let idx = cp as usize;
+    let start = offsets[idx] as usize;
+    let end = offsets[idx + 1] as usize;
+    (start < end).then(|| &buf[start..end])
 }
 
 impl ToUnicodeMap {
@@ -143,7 +183,56 @@ impl ToUnicodeMap {
     /// Looks up the decoded Unicode string for `code`.
     #[must_use]
     pub fn lookup(&self, code: u32) -> Option<&str> {
-        self.map.get(&code).map(String::as_str)
+        let explicit = self.map.get(&code);
+        let compact = self.lookup_compact_cp(code);
+        match (explicit, compact) {
+            (Some((s, eseq)), Some((ch, cseq))) => {
+                if cseq > *eseq {
+                    bmp_single_char_str(u32::from(ch))
+                } else {
+                    Some(s.as_str())
+                }
+            }
+            (Some((s, _)), None) => Some(s.as_str()),
+            (None, Some((ch, _))) => bmp_single_char_str(u32::from(ch)),
+            (None, None) => None,
+        }
+    }
+
+    pub(crate) fn decode_owned(&self, code: u32) -> Option<String> {
+        let explicit = self.map.get(&code);
+        let compact = self.lookup_compact_cp(code);
+        match (explicit, compact) {
+            (Some((s, eseq)), Some((ch, cseq))) => {
+                if cseq > *eseq {
+                    Some(ch.to_string())
+                } else {
+                    Some(s.clone())
+                }
+            }
+            (Some((s, _)), None) => Some(s.clone()),
+            (None, Some((ch, _))) => Some(ch.to_string()),
+            (None, None) => None,
+        }
+    }
+
+    fn lookup_compact_cp(&self, code: u32) -> Option<(char, u32)> {
+        for r in self.compact_ranges.iter().rev() {
+            if code >= r.lo && code <= r.hi {
+                let cp = r.base_cp.saturating_add(code - r.lo);
+                if cp == 0 {
+                    return None;
+                }
+                return char::from_u32(cp).map(|ch| (ch, r.seq));
+            }
+        }
+        None
+    }
+
+    fn alloc_seq(&mut self) -> u32 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        seq
     }
 
     /// Returns the expected character code byte width inferred from `codespacerange`, if known.
@@ -153,9 +242,17 @@ impl ToUnicodeMap {
     }
 
     fn insert_bounded(&mut self, code: u32, text: String) {
-        if !text.is_empty() && text != "\0" && self.map.len() < MAX_TO_UNICODE_ENTRIES {
-            self.map.insert(code, text);
+        if text.is_empty() || text == "\0" {
+            return;
         }
+        if !self.map.contains_key(&code) {
+            if self.logical_entries >= MAX_TO_UNICODE_ENTRIES {
+                return;
+            }
+            self.logical_entries = self.logical_entries.saturating_add(1);
+        }
+        let seq = self.alloc_seq();
+        self.map.insert(code, (text, seq));
     }
 
     fn parse_codespace_range(&mut self, tokens: &[Vec<u8>], mut idx: usize) -> usize {
@@ -261,34 +358,38 @@ impl ToUnicodeMap {
     }
 
     fn insert_bfrange_span(&mut self, lo: u32, hi: u32, base_units: &[u16]) {
-        if hi < lo || base_units.is_empty() || self.map.len() >= MAX_TO_UNICODE_ENTRIES {
+        if hi < lo || base_units.is_empty() || self.logical_entries >= MAX_TO_UNICODE_ENTRIES {
+            return;
+        }
+        if base_units.len() == 1 {
+            let available = MAX_TO_UNICODE_ENTRIES.saturating_sub(self.logical_entries);
+            if available == 0 || self.compact_ranges.len() >= MAX_COMPACT_BF_RANGES {
+                return;
+            }
+            let base = u32::from(base_units[0]);
+            let max_by_u16 = u32::from(u16::MAX).saturating_sub(base);
+            let span = hi
+                .saturating_sub(lo)
+                .min(MAX_BF_RANGE_ENTRIES - 1)
+                .min(max_by_u16)
+                .min((available - 1) as u32);
+            let hi_eff = lo.saturating_add(span);
+            let seq = self.alloc_seq();
+            self.compact_ranges.push(CompactBfRange {
+                lo,
+                hi: hi_eff,
+                base_cp: base,
+                seq,
+            });
+            self.logical_entries = self.logical_entries.saturating_add((span as usize) + 1);
             return;
         }
         let span = hi.saturating_sub(lo).min(MAX_BF_RANGE_ENTRIES - 1);
-        if base_units.len() == 1 {
-            let base = u32::from(base_units[0]);
-            for step in 0..=span {
-                if self.map.len() >= MAX_TO_UNICODE_ENTRIES {
-                    break;
-                }
-                let next = base.saturating_add(step);
-                if next > u32::from(u16::MAX) {
-                    break;
-                }
-                if next == 0 {
-                    continue;
-                }
-                if let Some(ch) = char::from_u32(next) {
-                    self.map.insert(lo.saturating_add(step), ch.to_string());
-                }
-            }
-            return;
-        }
         let mut units = base_units.to_vec();
         let last_idx = units.len() - 1;
         let base_last = units[last_idx];
         for step in 0..=span {
-            if self.map.len() >= MAX_TO_UNICODE_ENTRIES {
+            if self.logical_entries >= MAX_TO_UNICODE_ENTRIES {
                 break;
             }
             let Some(next_unit) = u16::try_from(u32::from(base_last).saturating_add(step)).ok()
@@ -353,9 +454,9 @@ impl PdfFontDecoder {
     #[must_use]
     pub fn decode_code(&self, code: u32) -> Option<String> {
         if let Some(to_unicode) = &self.to_unicode
-            && let Some(text) = to_unicode.lookup(code)
+            && let Some(text) = to_unicode.decode_owned(code)
         {
-            return Some(text.to_owned());
+            return Some(text);
         }
 
         if !self.is_type0

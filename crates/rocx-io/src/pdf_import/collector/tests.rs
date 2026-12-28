@@ -712,3 +712,98 @@ fn single_glyph_arabic_lam_alef_ligature_imports_logical_order() {
         "expected logical lam-alef (لا), got: {xml}"
     );
 }
+
+#[test]
+fn outlined_faux_bold_overlay_stays_visible_while_3tr_stays_ocr_layer() {
+    use rocx_fonts::{DiscoveryMode, FontRegistry};
+    use rocx_paint_ir::Rgba8;
+
+    use crate::pdf_export::export_document_to_pdf;
+    use crate::pdf_import::docx_builder::build_docx_from_structure;
+    use crate::pdf_import::structure::{DocBlock, DocParagraph, DocRun, StructuredDocument};
+    use crate::{ExportContext, ExportOptions};
+
+    let make_run = |text: &str, bold: bool| DocRun {
+        text: text.to_owned(),
+        font_family: "Carlito".to_owned(),
+        font_size_pt: 12.0,
+        bold,
+        italic: false,
+        underline: false,
+        hidden: false,
+        color: Rgba8::BLACK,
+    };
+    let make_para = |runs: Vec<DocRun>| {
+        DocBlock::Paragraph(DocParagraph {
+            heading_level: None,
+            is_ocr_layer: false,
+            runs,
+            align: None,
+            indent_left_pt: 0.0,
+            indent_hanging_pt: 0.0,
+            indent_first_line_pt: 0.0,
+            line_spacing_pt: None,
+            space_before_pt: 0.0,
+            space_after_pt: 6.0,
+            top_border: None,
+            bottom_border: None,
+        })
+    };
+    let doc = StructuredDocument {
+        page_width_pt: 612.0,
+        page_height_pt: 792.0,
+        margins_pt: None,
+        blocks: vec![
+            make_para(vec![make_run("HeadingBold", true)]),
+            make_para(vec![make_run("BodyRegular", false)]),
+        ],
+        warnings: Vec::new(),
+    };
+    let built = build_docx_from_structure(&doc, &ImportOptions::default()).expect("build docx");
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let ctx = ExportContext {
+        package: &built.package,
+        layout: None,
+        fonts: Some(&fonts),
+    };
+    let (pdf_bytes, _) = export_document_to_pdf(&ctx, &ExportOptions::default()).expect("export");
+    let reloaded = crate::pdf_import::import_pdf_to_docx(&pdf_bytes, &ImportOptions::default())
+        .expect("reload");
+    let xml =
+        String::from_utf8(rocx_store::serialize_ooxml_part(reloaded.package.main_part()).unwrap())
+            .unwrap();
+    let idx_bold = xml.find("HeadingBold").expect("HeadingBold present");
+    let idx_body = xml.find("BodyRegular").expect("BodyRegular present");
+    assert!(
+        idx_bold < idx_body,
+        "HeadingBold must stay before BodyRegular: {xml}"
+    );
+    assert!(
+        !xml.contains("PdfOcrLayer"),
+        "visible bold text must not become PdfOcrLayer: {xml}"
+    );
+
+    // True 3 Tr OCR text over a glyph-sized filled path MUST remain invisible.
+    let stream =
+        "q 0.2 0.2 0.2 rg 70 595 100 14 re f Q\nBT /F1 12 Tf 3 Tr 72 600 Td (TrueOcr) Tj ET";
+    let stream_obj = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let ocr_pdf = build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 4 0 R >>",
+        &stream_obj,
+    ]);
+    let ocr_imported = crate::pdf_import::import_pdf_to_docx(&ocr_pdf, &ImportOptions::default())
+        .expect("import 3Tr");
+    let ocr_xml = String::from_utf8(
+        rocx_store::serialize_ooxml_part(ocr_imported.package.main_part()).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        ocr_xml.contains(r#"<w:pStyle w:val="PdfOcrLayer"/>"#),
+        "3 Tr text over filled path must remain PdfOcrLayer: {ocr_xml}"
+    );
+}
