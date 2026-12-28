@@ -85,6 +85,12 @@ fn is_rtl_actual_text_paren_line(spans: &[IndexedSpan<'_>]) -> bool {
         && last.span.text.trim() == "("
 }
 
+pub(super) fn has_any_rtl(spans: &[IndexedSpan<'_>]) -> bool {
+    spans
+        .iter()
+        .any(|item| item.span.text.chars().any(is_rtl_strong))
+}
+
 pub(super) fn is_rtl_line(spans: &[IndexedSpan<'_>]) -> bool {
     let mut rtl = 0_usize;
     let mut ltr = 0_usize;
@@ -169,6 +175,111 @@ pub(super) fn build_rtl_runs_from_visual_spans(
     promote_cross_unit_numeric_separators(&mut units);
     let runs = reorder_units_to_logical_runs(&units);
     (runs, word_gap_ratios)
+}
+
+/// Reorders embedded RTL islands inside an otherwise LTR visual line into logical order
+/// while leaving surrounding LTR text in left-to-right order.
+pub(super) fn build_ltr_runs_with_rtl_islands(
+    spans: &[IndexedSpan<'_>],
+) -> (Vec<DocRun>, Vec<f64>) {
+    if spans.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let (space_after, word_gap_ratios) = compute_visual_spaces(spans);
+    let mut units: Vec<VisualUnit<'_>> = Vec::with_capacity(spans.len());
+    for (idx, item) in spans.iter().enumerate() {
+        let al_right = span_al_context_right(spans, idx);
+        push_span_units(item, space_after[idx], al_right, &mut units);
+    }
+    promote_cross_unit_numeric_separators(&mut units);
+    let in_rtl = resolve_rtl_island_mask(&units);
+    let runs = emit_ltr_line_with_rtl_islands(&units, &in_rtl);
+    (runs, word_gap_ratios)
+}
+
+fn resolve_rtl_island_mask(units: &[VisualUnit<'_>]) -> Vec<bool> {
+    let mut mask: Vec<bool> = units.iter().map(|u| u.dir == UnitDir::Rtl).collect();
+    let mut start = 0usize;
+    while start < units.len() {
+        if units[start].dir == UnitDir::Ltr {
+            start += 1;
+            continue;
+        }
+        let mut end = start + 1;
+        while end < units.len() && units[end].dir != UnitDir::Ltr {
+            end += 1;
+        }
+        if let (Some(first_rtl), Some(last_rtl)) = (
+            (start..end).find(|&i| units[i].dir == UnitDir::Rtl),
+            (start..end).rfind(|&i| units[i].dir == UnitDir::Rtl),
+        ) {
+            for slot in &mut mask[first_rtl..=last_rtl] {
+                *slot = true;
+            }
+        }
+        start = end;
+    }
+    mask
+}
+
+fn emit_ltr_line_with_rtl_islands(units: &[VisualUnit<'_>], in_rtl: &[bool]) -> Vec<DocRun> {
+    let mut runs: Vec<DocRun> = Vec::new();
+    let mut pending_space = false;
+    let mut idx = 0usize;
+
+    while idx < units.len() {
+        if !in_rtl[idx] {
+            let unit = &units[idx];
+            append_unit_to_runs(&mut runs, unit, &unit.text, pending_space);
+            pending_space = unit.space_after_visual;
+            idx += 1;
+            continue;
+        }
+
+        let island_start = idx;
+        while idx < units.len() && in_rtl[idx] {
+            idx += 1;
+        }
+        let island_end = idx; // exclusive
+        let mut inner_pending = pending_space;
+        let mut cursor = island_end;
+        while cursor > island_start {
+            let end_incl = cursor - 1;
+            let mut seg_start = end_incl;
+            if units[end_incl].dir == UnitDir::Number {
+                while seg_start > island_start
+                    && units[seg_start - 1].dir == UnitDir::Number
+                    && !units[seg_start - 1].space_after_visual
+                {
+                    seg_start -= 1;
+                }
+            }
+            for offset in 0..=(end_incl - seg_start) {
+                let u_idx = seg_start + offset;
+                let unit = &units[u_idx];
+                let prefix_space = if offset == 0 {
+                    inner_pending
+                } else {
+                    units[u_idx - 1].space_after_visual
+                };
+                let text = if unit.dir == UnitDir::Neutral
+                    && !unit.span.from_actual_text
+                    && let Some(ch) = single_char(&unit.text)
+                    && mirror_bracket(ch) != ch
+                {
+                    mirror_bracket(ch).to_string()
+                } else {
+                    unit.text.clone()
+                };
+                append_unit_to_runs(&mut runs, unit, &text, prefix_space);
+            }
+            inner_pending = seg_start > island_start && units[seg_start - 1].space_after_visual;
+            cursor = seg_start;
+        }
+        pending_space = units[island_end - 1].space_after_visual;
+    }
+
+    runs
 }
 
 fn promote_cross_unit_numeric_separators(units: &mut [VisualUnit<'_>]) {

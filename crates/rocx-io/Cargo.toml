@@ -17,7 +17,7 @@ rocx-paint-ir = { workspace = true }
 rocx-store = { workspace = true }
 hayro-interpret = { workspace = true }
 hayro-syntax = { workspace = true }
-image = { workspace = true, features = ["png"] }
+image = { workspace = true, features = ["png", "jpeg"] }
 krilla = { workspace = true }
 kurbo = { workspace = true }
 pulldown-cmark = { workspace = true }

@@ -1386,7 +1386,8 @@ pub(super) fn columns_overlap_vertically(
     bands.sort_unstable_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
     let mut bottom = [f64::NEG_INFINITY; 2];
     for (span, side) in bands {
-        if span.y0 < bottom[usize::from(!side)] {
+        let margin = 0.25 * (span.y1 - span.y0).max(4.0);
+        if span.y0 + margin < bottom[usize::from(!side)] {
             return true;
         }
         let edge = &mut bottom[usize::from(side)];

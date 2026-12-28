@@ -636,7 +636,7 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
         if let Some(existing) = self.image_cache.get(&image.id) {
             return Ok(existing.clone());
         }
-        let kr_img = KrillaImage::from_rgba8(image.rgba8.to_vec(), image.width_px, image.height_px);
+        let kr_img = encode_krilla_image(image);
         if self.image_cache.len() < MAX_PDF_CACHED_IMAGES {
             self.image_cache.insert(image.id, kr_img.clone());
         }
@@ -745,4 +745,19 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
             }
         }
     }
+}
+
+fn encode_krilla_image(image: &RasterImageData) -> KrillaImage {
+    use crate::pdf_import::collector::{EncodedPdfImage, encode_opaque_rgba_for_pdf};
+    if let Some(encoded) = encode_opaque_rgba_for_pdf(&image.rgba8, image.width_px, image.height_px)
+    {
+        let res = match encoded {
+            EncodedPdfImage::Png(bytes) => KrillaImage::from_png(krilla::Data::from(bytes), true),
+            EncodedPdfImage::Jpeg(bytes) => KrillaImage::from_jpeg(krilla::Data::from(bytes), true),
+        };
+        if let Ok(img) = res {
+            return img;
+        }
+    }
+    KrillaImage::from_rgba8(image.rgba8.to_vec(), image.width_px, image.height_px)
 }

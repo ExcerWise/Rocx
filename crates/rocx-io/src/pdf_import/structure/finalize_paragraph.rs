@@ -143,6 +143,8 @@ pub(super) fn build_baseline_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<Bas
 pub(super) fn build_line_chunk(spans: Vec<IndexedSpan<'_>>) -> Option<LineChunk> {
     let (runs, _) = if super::bidi_line::is_rtl_line(&spans) {
         super::bidi_line::build_rtl_runs_from_visual_spans(&spans)
+    } else if super::bidi_line::has_any_rtl(&spans) {
+        super::bidi_line::build_ltr_runs_with_rtl_islands(&spans)
     } else {
         build_runs_from_indexed_spans(&spans)
     };
@@ -271,6 +273,8 @@ pub(super) fn build_text_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<TextLin
     let is_rtl = super::bidi_line::is_rtl_line(&spans);
     let (runs, word_gap_ratios) = if is_rtl {
         super::bidi_line::build_rtl_runs_from_visual_spans(&spans)
+    } else if super::bidi_line::has_any_rtl(&spans) {
+        super::bidi_line::build_ltr_runs_with_rtl_islands(&spans)
     } else {
         build_runs_from_indexed_spans(&spans)
     };

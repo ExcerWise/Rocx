@@ -678,3 +678,41 @@ fn hostile_pdf_brush_and_nesting_inputs_stay_bounded_and_unbalanced_pops_clean_u
     let bytes = export_display_lists_to_pdf(&[page], &fonts).expect("bounded pdf export");
     assert!(bytes.starts_with(b"%PDF-1."));
 }
+
+#[test]
+fn photographic_opaque_image_exports_as_compact_jpeg_in_pdf() {
+    use crate::pdf_export::export_display_lists_to_pdf;
+
+    let (w, h) = (300_u32, 300_u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            rgba.push(((x * 3 + y) % 256) as u8);
+            rgba.push(((y * 5 + x * 2) % 256) as u8);
+            rgba.push((((x ^ y) * 7) % 256) as u8);
+            rgba.push(255);
+        }
+    }
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let mut page = PageDisplayList::new(0, 400.0, 400.0).expect("page");
+    page.push(DisplayCommand::DrawImage {
+        rect: kurbo::Rect::new(20.0, 20.0, 320.0, 320.0),
+        image: Arc::new(RasterImageData {
+            id: 9001,
+            width_px: w,
+            height_px: h,
+            rgba8: Arc::from(rgba),
+        }),
+        opacity: 1.0,
+    });
+    let pdf_bytes = export_display_lists_to_pdf(&[page], &fonts).expect("export jpeg pdf");
+    assert!(
+        pdf_bytes.windows(10).any(|win| win == b"/DCTDecode"),
+        "expected /DCTDecode JPEG stream in exported PDF"
+    );
+    assert!(
+        pdf_bytes.len() < 120_000,
+        "expected compact JPEG PDF, got {} bytes",
+        pdf_bytes.len()
+    );
+}

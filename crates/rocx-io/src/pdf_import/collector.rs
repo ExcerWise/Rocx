@@ -152,15 +152,22 @@ struct OcgTracker {
     visibility_stack: Vec<bool>,
 }
 
+mod image_encode;
+pub(crate) use self::image_encode::EncodedPdfImage;
+pub(crate) use self::image_encode::encode_opaque_rgba_for_pdf;
+use self::image_encode::{encode_raster_image, try_passthrough_pdf_jpeg};
+
 mod optional_content;
 
 mod walk_ops;
+#[cfg(test)]
+use self::walk_ops::encode_raster_png;
 pub use self::walk_ops::extract_pdf_pages;
 pub(crate) use self::walk_ops::extract_pdf_pages_with_dropped_images;
 use self::walk_ops::{
     apply_ocg_toggle_array, build_fill_signature, can_merge_into_span, decode_glyph_unicode,
-    encode_raster_png, encode_stencil_png, extract_rules_from_path, extract_rules_from_rect,
-    glyph_page_bounds, paint_to_rgba, resolve_glyph_style,
+    encode_stencil_png, extract_rules_from_path, extract_rules_from_rect, glyph_page_bounds,
+    paint_to_rgba, resolve_glyph_style,
 };
 
 struct StreamPrewalk {
@@ -775,6 +782,13 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
 
         match image {
             Image::Raster(raster) => {
+                if self.current_group_opacity() >= 0.999 {
+                    let rem_bytes = self.max_media_bytes.saturating_sub(self.total_media_bytes);
+                    if let Some((w, h, jpeg)) = try_passthrough_pdf_jpeg(&raster, rem_bytes) {
+                        self.record_encoded_image(page_rect, w, h, jpeg);
+                        return;
+                    }
+                }
                 let mut decoded_result: Option<(u32, u32, Vec<u8>)> = None;
                 let mut dim_err: Option<(u32, u32)> = None;
                 raster.with_rgba(
@@ -790,8 +804,8 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
                             dim_err = Some((w, h));
                             return;
                         }
-                        if let Some(png) = encode_raster_png(img_data, alpha) {
-                            decoded_result = Some((w, h, png));
+                        if let Some(encoded) = encode_raster_image(img_data, alpha) {
+                            decoded_result = Some((w, h, encoded));
                         }
                     },
                     None,
@@ -800,8 +814,8 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
                     let _ = self.check_image_budget(w, h);
                     return;
                 }
-                if let Some((w, h, png)) = decoded_result {
-                    self.record_encoded_image(page_rect, w, h, png);
+                if let Some((w, h, encoded)) = decoded_result {
+                    self.record_encoded_image(page_rect, w, h, encoded);
                 }
             }
             Image::Stencil(stencil) => {

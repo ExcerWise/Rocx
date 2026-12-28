@@ -789,3 +789,40 @@ fn mixed_size_and_orientation_pdf_round_trips_per_section_page_sizes() {
         );
     }
 }
+
+#[test]
+fn jpeg_bytes_emit_jpg_extension_and_jpeg_content_type() {
+    use image::ExtendedColorType;
+    use image::codecs::jpeg::JpegEncoder;
+
+    use crate::pdf_import::structure::DocImage;
+
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 85)
+        .encode(&[200_u8; 8 * 8 * 3], 8, 8, ExtendedColorType::Rgb8)
+        .expect("encode jpeg");
+    let doc = StructuredDocument {
+        page_width_pt: 612.0,
+        page_height_pt: 792.0,
+        margins_pt: None,
+        blocks: vec![DocBlock::Image(DocImage {
+            width_pt: 100.0,
+            height_pt: 100.0,
+            width_px: 8,
+            height_px: 8,
+            png_bytes: jpeg,
+        })],
+        warnings: Vec::new(),
+    };
+    let built = build_docx_from_structure(&doc, &ImportOptions::default()).expect("build docx");
+    built
+        .package
+        .validate_invariants()
+        .expect("valid jpeg OPC invariants");
+    let jpg_id = rocx_contracts::PartId::new("word/media/pdf_img_001.jpg").expect("part id");
+    assert!(built.package.raw_part(&jpg_id).is_some());
+    assert_eq!(
+        built.package.content_types().resolve(jpg_id.as_str()),
+        Some("image/jpeg")
+    );
+}

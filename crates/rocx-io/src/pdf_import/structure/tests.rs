@@ -1498,3 +1498,63 @@ fn prev_followed_by_space_preserves_narrow_inter_span_gap_for_ltr_and_rtl() {
     let (rtl_runs, _) = build_rtl_runs_from_visual_spans(&indexed);
     assert_eq!(rtl_runs[0].text, "\u{0627}\u{0628} 1379");
 }
+
+#[test]
+fn ltr_line_reorders_embedded_rtl_islands_and_alternating_rtl_stays_single_column() {
+    use super::IndexedSpan;
+    use super::bidi_line::build_ltr_runs_with_rtl_islands;
+
+    // Visual LTR line with embedded RTL island containing "[" between RTL words:
+    //   "based on"  "ال"  "["  "و"  "philosophical"
+    // Logical island reverses to "و [ لا" (with "لا" normalized from visual "ال").
+    let spans = [
+        make_span("based on", 50.0, 110.0, 100.0, 12.0, false),
+        make_span("\u{0627}\u{0644}", 118.0, 134.0, 100.0, 12.0, false),
+        make_span("[", 140.0, 145.0, 100.0, 12.0, false),
+        make_span("\u{0648}", 151.0, 162.0, 100.0, 12.0, false),
+        make_span("philosophical", 170.0, 260.0, 100.0, 12.0, false),
+    ];
+    let indexed: Vec<IndexedSpan<'_>> = spans
+        .iter()
+        .enumerate()
+        .map(|(orig_idx, span)| IndexedSpan {
+            orig_idx,
+            span,
+            underlined: false,
+        })
+        .collect();
+    let (runs, _) = build_ltr_runs_with_rtl_islands(&indexed);
+    assert_eq!(
+        runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+        "based on \u{0648} ] \u{0644}\u{0627} philosophical"
+    );
+
+    // Alternating left-aligned LTR / right-aligned RTL lines with <25% vertical graze
+    // must remain in strict top-to-bottom order rather than splitting into two columns.
+    let page = ExtractedPage {
+        page_index: 0,
+        width_pt: 612.0,
+        height_pt: 792.0,
+        spans: vec![
+            make_span("n1", 72.0, 92.0, 200.0, 12.0, false),
+            make_span("\u{062f}\u{0631}", 500.0, 520.0, 211.0, 12.0, false),
+            make_span("w2", 72.0, 92.0, 222.0, 12.0, false),
+            make_span("\u{0645}\u{0627}", 500.0, 520.0, 233.0, 12.0, false),
+        ],
+        rules: Vec::new(),
+        images: Vec::new(),
+    };
+    let doc = reconstruct_document(&[page], &CancellationToken::new()).expect("reconstruct");
+    let texts: Vec<String> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            DocBlock::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        vec!["n1", "\u{0631}\u{062f}", "w2", "\u{0627}\u{0645}"]
+    );
+}

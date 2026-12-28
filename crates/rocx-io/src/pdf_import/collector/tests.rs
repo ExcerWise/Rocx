@@ -571,3 +571,144 @@ fn shared_full_bfrange_tounicode_font_decodes_fast_across_pages() {
         "shared full-bfrange extraction took too long: {elapsed:?}"
     );
 }
+
+#[test]
+fn jpeg_dct_passthrough_preserves_bytes_and_bilevel_encodes_l1_png() {
+    use image::ExtendedColorType;
+    use image::codecs::jpeg::JpegEncoder;
+    use rocx_paint_ir::decode_raster_image;
+
+    let (w, h) = (16_u32, 16_u32);
+    let rgb = vec![120_u8; (w * h * 3) as usize];
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 85)
+        .encode(&rgb, w, h, ExtendedColorType::Rgb8)
+        .expect("encode jpeg");
+
+    let mut pdf_bytes = Vec::from(b"%PDF-1.7\n".as_slice());
+    let mut offsets = Vec::new();
+    let push_obj = |buf: &mut Vec<u8>, offs: &mut Vec<usize>, num: usize, body: &[u8]| {
+        offs.push(buf.len());
+        buf.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
+        buf.extend_from_slice(body);
+        buf.extend_from_slice(b"\nendobj\n");
+    };
+    push_obj(
+        &mut pdf_bytes,
+        &mut offsets,
+        1,
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+    );
+    push_obj(
+        &mut pdf_bytes,
+        &mut offsets,
+        2,
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    );
+    push_obj(
+        &mut pdf_bytes,
+        &mut offsets,
+        3,
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+    );
+    let content = b"q 100 0 0 100 50 500 cm /Im1 Do Q";
+    push_obj(
+        &mut pdf_bytes,
+        &mut offsets,
+        4,
+        format!(
+            "<< /Length {} >>\nstream\n{}\nendstream",
+            content.len(),
+            String::from_utf8_lossy(content)
+        )
+        .as_bytes(),
+    );
+    let mut img_body = format!(
+        "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+        jpeg.len()
+    )
+    .into_bytes();
+    img_body.extend_from_slice(&jpeg);
+    img_body.extend_from_slice(b"\nendstream");
+    push_obj(&mut pdf_bytes, &mut offsets, 5, &img_body);
+    let xref = pdf_bytes.len();
+    pdf_bytes.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f\r\n", offsets.len() + 1).as_bytes(),
+    );
+    for off in offsets {
+        pdf_bytes.extend_from_slice(format!("{off:010} 00000 n\r\n").as_bytes());
+    }
+    pdf_bytes.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            6
+        )
+        .as_bytes(),
+    );
+
+    let pdf = Pdf::new(pdf_bytes).expect("valid jpeg pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract jpeg");
+    assert_eq!(pages[0].images.len(), 1);
+    assert_eq!(
+        pages[0].images[0].png_bytes, jpeg,
+        "DCT JPEG must pass through verbatim"
+    );
+    let decoded_jpg = decode_raster_image(&pages[0].images[0].png_bytes).expect("decode jpeg");
+    assert_eq!((decoded_jpg.width_px, decoded_jpg.height_px), (w, h));
+
+    // Bi-level 64x64 luma image encodes as 1-bit grayscale PNG and round-trips exact pixels.
+    let (bw, bh) = (64_u32, 64_u32);
+    let luma: Vec<u8> = (0..(bw * bh))
+        .map(|i| if (i / bw + i) % 2 == 0 { 255 } else { 0 })
+        .collect();
+    let png = super::image_encode::encode_bilevel_l1_png(&luma, bw, bh).expect("encode L1 png");
+    assert_eq!(png[24], 1, "expected PNG bit depth 1");
+    assert_eq!(png[25], 0, "expected PNG grayscale color type 0");
+    assert!(
+        png.len() < luma.len() / 2,
+        "expected compact L1 PNG, got {} bytes",
+        png.len()
+    );
+    let decoded_bw = decode_raster_image(&png).expect("decode L1 png");
+    assert_eq!((decoded_bw.width_px, decoded_bw.height_px), (bw, bh));
+    for (i, &expected) in luma.iter().enumerate() {
+        assert_eq!(decoded_bw.rgba8[i * 4], expected, "pixel mismatch at {i}");
+    }
+}
+
+#[test]
+fn single_glyph_arabic_lam_alef_ligature_imports_logical_order() {
+    let tounicode = concat!(
+        "/CIDInit /ProcSet findresource begin\n",
+        "12 dict begin begincmap\n",
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n",
+        "1 beginbfchar\n<01> <06440627>\nendbfchar\n",
+        "endcmap CMapName currentdict /CMap defineresource pop end end\n",
+    );
+    let cmap_obj = format!(
+        "<< /Length {} >>\nstream\n{tounicode}\nendstream",
+        tounicode.len()
+    );
+    let stream = "BT /F1 12 Tf 1 0 0 1 200 700 Tm (\\001) Tj ET";
+    let stream_obj = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf_bytes = build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &stream_obj,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Arial /ToUnicode 6 0 R >>",
+        &cmap_obj,
+    ]);
+    let imported =
+        crate::pdf_import::import_pdf_to_docx(&pdf_bytes, &ImportOptions::default()).unwrap();
+    let xml =
+        String::from_utf8(rocx_store::serialize_ooxml_part(imported.package.main_part()).unwrap())
+            .unwrap();
+    assert!(
+        xml.contains("\u{0644}\u{0627}"),
+        "expected logical lam-alef (لا), got: {xml}"
+    );
+}

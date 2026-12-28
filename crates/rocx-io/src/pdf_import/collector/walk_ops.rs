@@ -437,7 +437,45 @@ pub(super) fn decode_glyph_unicode(
         Some(BfString::String(s)) if !s.is_empty() && !s.contains('\0') => Some(s),
         _ => None,
     };
-    from_hayro.or_else(|| matched_font.and_then(|f| f.decode_code(glyph.char_code())))
+    from_hayro
+        .or_else(|| matched_font.and_then(|f| f.decode_code(glyph.char_code())))
+        .map(normalize_single_glyph_rtl_ligature)
+}
+
+/// Converts a single glyph's multi-character logical RTL ligature string (e.g. Arabic `لا`
+/// from `/ToUnicode <06440627>`) into visual left-to-right order so line-level bidi reordering
+/// produces the original logical sequence instead of reversing it.
+fn normalize_single_glyph_rtl_ligature(text: String) -> String {
+    use unicode_bidi::{BidiClass, bidi_class};
+
+    if text.chars().count() < 2 {
+        return text;
+    }
+    let mut clusters: Vec<(usize, usize, char)> = Vec::new();
+    for (idx, ch) in text.char_indices() {
+        let end = idx + ch.len_utf8();
+        if bidi_class(ch) == BidiClass::NSM
+            && let Some(last) = clusters.last_mut()
+        {
+            last.1 = end;
+        } else {
+            clusters.push((idx, end, ch));
+        }
+    }
+    if clusters.len() < 2 {
+        return text;
+    }
+    let all_rtl = clusters
+        .iter()
+        .all(|&(_, _, ch)| matches!(bidi_class(ch), BidiClass::R | BidiClass::AL));
+    if !all_rtl {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for (start, end, _) in clusters.into_iter().rev() {
+        out.push_str(&text[start..end]);
+    }
+    out
 }
 
 pub(super) fn glyph_page_bounds(

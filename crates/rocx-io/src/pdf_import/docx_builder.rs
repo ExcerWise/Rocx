@@ -261,7 +261,12 @@ impl<'a> DocxBuildState<'a> {
         self.total_media_bytes = new_total;
 
         let idx = self.media.len().saturating_add(1);
-        let file_name = format!("pdf_img_{idx:03}.png");
+        let ext = if is_jpeg_bytes(&img.png_bytes) {
+            "jpg"
+        } else {
+            "png"
+        };
+        let file_name = format!("pdf_img_{idx:03}.{ext}");
         let part_name = format!("word/media/{file_name}");
         let rel_target = format!("media/{file_name}");
         let rel_id = format!("rId{}", self.next_rel_id);
@@ -290,8 +295,9 @@ impl<'a> DocxBuildState<'a> {
         trailing_section: DocSectionProps,
         emit_next_page_type: bool,
     ) -> Result<Vec<u8>, IoError> {
-        let has_images = !self.media.is_empty();
-        let content_types_xml = build_content_types_xml(has_images);
+        let has_png = self.media.iter().any(|(name, _)| name.ends_with(".png"));
+        let has_jpg = self.media.iter().any(|(name, _)| name.ends_with(".jpg"));
+        let content_types_xml = build_content_types_xml(has_png, has_jpg);
         let root_rels_xml = build_root_rels_xml();
         let doc_rels_xml = build_doc_rels_xml(&self.image_rels)?;
         let body = if self.body_xml.is_empty() {
@@ -737,14 +743,23 @@ fn compute_drawing_emu(img: &DocImage, section: DocSectionProps) -> (i64, i64) {
 
 use crate::shared::{needs_xml_space_preserve, sanitize_xml_10_text};
 
-fn build_content_types_xml(has_png: bool) -> String {
+fn is_jpeg_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF
+}
+
+fn build_content_types_xml(has_png: bool, has_jpg: bool) -> String {
     let png_default = if has_png {
         r#"<Default Extension="png" ContentType="image/png"/>"#
     } else {
         ""
     };
+    let jpg_default = if has_jpg {
+        r#"<Default Extension="jpg" ContentType="image/jpeg"/>"#
+    } else {
+        ""
+    };
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/>{png_default}<Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/>{png_default}{jpg_default}<Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
     )
 }
 
