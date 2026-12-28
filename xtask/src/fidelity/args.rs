@@ -4,6 +4,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use rocx_fidelity_core::engines::EngineKind;
+
 /// Default manifest path for `--suite smoke`.
 pub const SMOKE_SUITE_MANIFEST: &str = "fixtures/fidelity/smoke-suite.json";
 /// Default parity baseline path used with `--suite smoke --modes parity`.
@@ -13,37 +15,6 @@ pub const PARITY_BASELINE_PATH: &str = "fixtures/fidelity/parity-baseline.json";
 pub struct SuiteManifest {
     pub version: u32,
     pub fixtures: Vec<String>,
-}
-
-/// External reference engine supported by the fidelity harness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EngineKind {
-    Word,
-    LibreOffice,
-    EuroOffice,
-}
-
-impl EngineKind {
-    /// Stable lowercase identifier used in reports and baseline keys.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Word => "word",
-            Self::LibreOffice => "libreoffice",
-            Self::EuroOffice => "eurooffice",
-        }
-    }
-
-    /// Parses an engine name from CLI flags.
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "word" | "msword" => Ok(Self::Word),
-            "libreoffice" | "lo" | "soffice" => Ok(Self::LibreOffice),
-            "eurooffice" | "euro-office" | "eo" | "x2t" => Ok(Self::EuroOffice),
-            other => Err(format!(
-                "unknown engine `{other}`; expected one of: word, libreoffice, eurooffice"
-            )),
-        }
-    }
 }
 
 /// Roundtrip / comparison mode executed for each fixture and engine.

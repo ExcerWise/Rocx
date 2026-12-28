@@ -1,0 +1,17 @@
+[package]
+name = "rocx-pdf-fidelity-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "rocx-pdf-fidelity"
+path = "src/main.rs"
+
+[dependencies]
+rocx-fidelity-core = { workspace = true }
+rocx-pdf-fidelity = { workspace = true }
+
+[lints]
+workspace = true

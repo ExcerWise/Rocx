@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use rocx_contracts::TelemetryLogRecord;
+use rocx_fidelity_core::telemetry::sanitize_tsv_cell;
+pub use rocx_fidelity_core::telemetry::{collect_telemetry_summary, escape_html};
 use serde::Serialize;
 
 use super::baseline::{CaseResult, CaseVerdict};
@@ -104,36 +105,6 @@ fn build_summary(cases: &[CaseResult]) -> FidelityReport {
     }
 }
 
-/// Aggregates PII-free counts by `"{kind}:{code}"` from `<log_dir>/fidelity-telemetry.jsonl`.
-pub fn collect_telemetry_summary(log_dir: &Path) -> Result<BTreeMap<String, u64>, String> {
-    let path = log_dir.join("fidelity-telemetry.jsonl");
-    if !path.is_file() {
-        return Ok(BTreeMap::new());
-    }
-    let raw = fs::read_to_string(&path)
-        .map_err(|err| format!("read telemetry log `{}`: {err}", path.display()))?;
-    let mut summary: BTreeMap<String, u64> = BTreeMap::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<TelemetryLogRecord>(trimmed) else {
-            continue;
-        };
-        for entry in record.diagnostics {
-            let bucket = format!("{}:{}", entry.kind.as_str(), entry.code);
-            let total = summary.entry(bucket).or_insert(0);
-            *total = total.saturating_add(u64::from(entry.count));
-        }
-        if record.overflow_count > 0 {
-            let overflow = summary.entry("overflow".to_owned()).or_insert(0);
-            *overflow = overflow.saturating_add(u64::from(record.overflow_count));
-        }
-    }
-    Ok(summary)
-}
-
 /// Formats tabular TSV results matching `corpus_roundtrip.rs` conventions.
 pub fn render_tsv(cases: &[CaseResult]) -> String {
     let mut out = String::from(
@@ -203,10 +174,6 @@ pub fn render_tsv(cases: &[CaseResult]) -> String {
         ));
     }
     out
-}
-
-fn sanitize_tsv_cell(raw: &str) -> String {
-    raw.replace(['\t', '\r', '\n'], " ")
 }
 
 /// Renders a self-contained HTML dashboard with expandable diff PNG panels.
@@ -457,20 +424,4 @@ fn render_html_row(case: &CaseResult) -> String {
         escape_html(&schema),
         details
     )
-}
-
-/// Escapes special HTML characters in dynamic strings.
-pub fn escape_html(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }

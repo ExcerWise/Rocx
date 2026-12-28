@@ -1,4 +1,26 @@
-use super::*;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use super::{
+    EngineKind, format_word_request_json, format_word_request_json_with_recycle,
+    is_poisoned_word_error, run_with_timeout,
+};
+
+#[test]
+fn engine_kind_round_trips_cli_names() {
+    assert_eq!(EngineKind::parse("word").unwrap(), EngineKind::Word);
+    assert_eq!(EngineKind::parse("msword").unwrap(), EngineKind::Word);
+    assert_eq!(EngineKind::parse("lo").unwrap(), EngineKind::LibreOffice);
+    assert_eq!(
+        EngineKind::parse("euro-office").unwrap(),
+        EngineKind::EuroOffice
+    );
+    assert_eq!(EngineKind::Word.as_str(), "word");
+    assert_eq!(EngineKind::LibreOffice.as_str(), "libreoffice");
+    assert_eq!(EngineKind::EuroOffice.as_str(), "eurooffice");
+    assert!(EngineKind::parse("unknown").is_err());
+}
 
 #[test]
 fn run_with_timeout_drains_large_stdout_without_pipe_deadlock() {
@@ -47,9 +69,7 @@ fn detects_poisoned_word_com_errors_and_ignores_document_errors() {
     assert!(is_poisoned_word_error(
         "Word produced missing or empty PDF at C:\\tmp\\out.pdf"
     ));
-    assert!(!is_poisoned_word_error(
-        "The file appears to be corrupted."
-    ));
+    assert!(!is_poisoned_word_error("The file appears to be corrupted."));
     assert!(!is_poisoned_word_error(
         "You are attempting to open a file type that is blocked by your File Block settings in the Trust Center."
     ));

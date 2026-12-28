@@ -6598,6 +6598,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rocx-fidelity-core"
+version = "0.4.0"
+dependencies = [
+ "hayro",
+ "hayro-interpret",
+ "hayro-syntax",
+ "image",
+ "quick-xml 0.42.0",
+ "rocx-contracts",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "rocx-fonts"
 version = "0.4.0"
 dependencies = [
@@ -6732,6 +6747,36 @@ dependencies = [
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "usvg 0.46.0",
+]
+
+[[package]]
+name = "rocx-pdf-fidelity"
+version = "0.4.0"
+dependencies = [
+ "hayro-syntax",
+ "hex",
+ "image",
+ "rocx-contracts",
+ "rocx-fidelity-core",
+ "rocx-fonts",
+ "rocx-io",
+ "rocx-layout",
+ "rocx-recovery",
+ "rocx-sandbox",
+ "rocx-store",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "unicode-script",
+ "zip",
+]
+
+[[package]]
+name = "rocx-pdf-fidelity-cli"
+version = "0.4.0"
+dependencies = [
+ "rocx-fidelity-core",
+ "rocx-pdf-fidelity",
 ]
 
 [[package]]
@@ -10230,6 +10275,7 @@ dependencies = [
  "image",
  "quick-xml 0.42.0",
  "rocx-contracts",
+ "rocx-fidelity-core",
  "rocx-fonts",
  "rocx-install",
  "rocx-io",

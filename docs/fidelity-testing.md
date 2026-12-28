@@ -19,6 +19,42 @@ Inspect `target/corpus-roundtrip/pdf.tsv` for the outcome of each file. A `chang
 
 Rocx uses the PDF structure tree to recover reading order when its marked content maps completely to the extracted text and images. For missing, incomplete or unsupported tags, it infers reading order from page geometry.
 
+## Standalone PDF Fidelity Harness (`rocx-pdf-fidelity`)
+
+For large external PDF collections such as `E:\rocx-data` (525k+ university PDFs with `manifest.jsonl`), Rocx provides a dedicated standalone crate (`crates/rocx-pdf-fidelity`) and executable (`apps/rocx-pdf-fidelity`, binary `rocx-pdf-fidelity`) backed by shared primitives in `crates/rocx-fidelity-core`. Keeping it separate from `xtask fidelity` lets DOCX and PDF fidelity suites compile and run concurrently without colliding on output directories, baselines, telemetry logs, or Word COM.
+
+### PDF Test Modes (`--modes`)
+
+| Mode | What it checks |
+| --- | --- |
+| `sandbox-stress` | OS-confined `rocx-sandbox-worker` import stability, resource-limit containment, and outcome classification (`ok`, `encrypted`, `limit_exceeded`, `unsupported_or_corrupt`, `timeout`, `crash_or_error`). |
+| `traits-telemetry` | Pure-Rust structural/script classification (tagged vs. untagged, scanned/image-only, multi-column/tabular, landscape/mixed page sizes, scripts & RTL) plus PII-free `fidelity-telemetry.jsonl` capture. |
+| `first-import-text` | Source PDF text (`hayro-interpret`) vs. Rocx first-import `OoxmlPackage` text (Dice similarity, char preservation ratio, bounded LCS reading-order ratio, first diff excerpt). |
+| `visual-parity` | Direct visual diff of original PDF vs. Rocx `import -> export PDF` (page count, `±2 pt` size match, 8×8 SSIM, 64×64 `worst_tile_ssim`, pixel diff %, `max_line_x_shift_pt`, 3-panel diff PNGs). |
+| `text-roundtrip` | Closed-loop `PDF -> import -> export PDF -> reload` normalized text survival. |
+| `docx-schema` | `PDF -> import -> export DOCX`, checking ZIP validity, `rocx-store` package invariants, and `tools/ooxml-validator`. |
+| `docx-interop` | `PDF -> import -> export DOCX -> external engine PDF render` compared visually and textually against the original PDF. Defaults to `libreoffice,eurooffice` (excludes Word COM unless explicitly requested via `--engines word` or `--engines auto`). |
+
+`--modes fast` (the default) runs every mode except `docx-interop`. `--modes all` runs all 7 modes.
+
+### Running DOCX and PDF Fidelity Tests in Parallel
+
+Prebuild the binaries and .NET helpers once, then launch both harnesses concurrently into separate output directories:
+
+```powershell
+dotnet build tools/ooxml-validator/OoxmlValidator.csproj -c Release --nologo
+dotnet build tools/word-exporter/WordExporter.csproj -c Release --nologo
+cargo build --release --locked -p rocx-cli -p rocx-sandbox-worker -p xtask -p rocx-pdf-fidelity-cli
+
+# Terminal 1 (or background job): DOCX Word fidelity
+target\release\xtask.exe fidelity --suite smoke --engines word --modes parity --output target/fidelity-report
+
+# Terminal 2 (or background job): PDF fidelity sampled from E:\rocx-data
+target\release\rocx-pdf-fidelity.exe --manifest E:\rocx-data\manifest.jsonl --sample 200 --modes all --engines libreoffice,eurooffice --output target/pdf-fidelity-report --clean-work
+```
+
+Outputs are isolated under `target/pdf-fidelity-report/` (`report.json`, `report.tsv`, `index.html`, `results.jsonl`, `diffs/`, and `logs/fidelity-telemetry.jsonl`), with ratchet baselines defaulting to `fixtures/fidelity/pdf-baseline.json`. Manifest entries are streamed line-by-line, deduplicated by `sha256` (`--dedupe` by default), and sampled deterministically across `(country_code, size_bucket)` via `--sample <n> --seed <str>`. Use `--resume` for resumable chunked runs.
+
 ## Why External Oracles Are Required
 
 Closed-loop self-roundtrip testing (`Rocx load -> Rocx save -> Rocx reload`) verifies internal consistency, but cannot detect features that Rocx silently drops or misinterprets identically on both load and reload. Running an external reference engine before and after Rocx measures preservation through the engines users actually open documents in:

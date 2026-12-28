@@ -6,10 +6,9 @@ pub(crate) fn spawn_confined_windows(
     args: &[&str],
     limits: &OsSandboxLimits,
 ) -> Result<WindowsChild, OsSandboxError> {
-    let (parent_stdin, child_stdin) = create_pipe_pair(true)?;
-    let (parent_stdout, child_stdout) = create_pipe_pair(false)?;
-
     let mut slot = PooledAppContainerSlot::acquire()?;
+    let (mut parent_stdin, mut child_stdin) = create_pipe_pair(true)?;
+    let (mut parent_stdout, mut child_stdout) = create_pipe_pair(false)?;
     let mut cmdline = build_command_line(exe, args);
     let exe_wide = to_wide_null(exe.as_os_str());
     let proc_info = match spawn_appcontainer(
@@ -21,8 +20,20 @@ pub(crate) fn spawn_confined_windows(
     ) {
         Ok(pi) => pi,
         Err((Some(ERROR_NO_SYSTEM_RESOURCES), _)) if slot.slot_idx != 0 => {
+            // Drop inheritable pipe handles before blocking on slot 0 so concurrent
+            // child spawns (`dotnet`, `soffice`, etc.) cannot inherit them and stall EOF.
+            drop(child_stdin);
+            drop(child_stdout);
+            drop(parent_stdin);
+            drop(parent_stdout);
             drop(slot);
             slot = PooledAppContainerSlot::acquire_slot_blocking(0, Duration::from_secs(30))?;
+            let (ps_in, cs_in) = create_pipe_pair(true)?;
+            let (ps_out, cs_out) = create_pipe_pair(false)?;
+            parent_stdin = ps_in;
+            child_stdin = cs_in;
+            parent_stdout = ps_out;
+            child_stdout = cs_out;
             let mut fallback_cmdline = build_command_line(exe, args);
             spawn_appcontainer(
                 &exe_wide,

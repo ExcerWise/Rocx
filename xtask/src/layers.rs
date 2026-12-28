@@ -98,9 +98,11 @@ pub const WORKSPACE_LAYERS: &[(&str, Layer)] = &[
     ("rocx-zotero", Layer::L3),
     // L4
     ("rocx-commands", Layer::L4),
+    ("rocx-fidelity-core", Layer::L4),
     ("rocx-install", Layer::L4),
     // L5
     ("rocx-api", Layer::L5),
+    ("rocx-pdf-fidelity", Layer::L5),
     // L6
     ("rocx-app-core", Layer::L6),
     // L7
@@ -108,6 +110,7 @@ pub const WORKSPACE_LAYERS: &[(&str, Layer)] = &[
     ("m0-gpui-spike", Layer::L7),
     ("rocx-cli", Layer::L7),
     ("rocx-installer", Layer::L7),
+    ("rocx-pdf-fidelity-cli", Layer::L7),
     ("rocx-sandbox-worker", Layer::L7),
     ("rocx-android-ffi", Layer::L7),
     ("xtask", Layer::L7),

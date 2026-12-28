@@ -24,6 +24,7 @@ hex = { workspace = true }
 image = { workspace = true, features = ["png"] }
 quick-xml = { workspace = true }
 rocx-contracts = { workspace = true }
+rocx-fidelity-core = { workspace = true }
 rocx-fonts = { workspace = true, optional = true }
 rocx-install = { workspace = true }
 rocx-io = { workspace = true, optional = true }

@@ -7,6 +7,7 @@ members = [
     "crates/rocx-commands",
     "crates/rocx-contracts",
     "crates/rocx-control-key",
+    "crates/rocx-fidelity-core",
     "crates/rocx-fonts",
     "crates/rocx-i18n",
     "crates/rocx-install",
@@ -14,6 +15,7 @@ members = [
     "crates/rocx-layout",
     "crates/rocx-os-sandbox",
     "crates/rocx-paint-ir",
+    "crates/rocx-pdf-fidelity",
     "crates/rocx-print",
     "crates/rocx-proof",
     "crates/rocx-recovery",
@@ -26,6 +28,7 @@ members = [
     "apps/rocx",
     "apps/rocx-cli",
     "apps/rocx-installer",
+    "apps/rocx-pdf-fidelity",
     "apps/rocx-sandbox-worker",
     "crates/rocx-android-ffi",
 ]
@@ -41,6 +44,7 @@ rocx-app-core = { path = "crates/rocx-app-core" }
 rocx-commands = { path = "crates/rocx-commands" }
 rocx-contracts = { path = "crates/rocx-contracts" }
 rocx-control-key = { path = "crates/rocx-control-key" }
+rocx-fidelity-core = { path = "crates/rocx-fidelity-core" }
 rocx-fonts = { path = "crates/rocx-fonts" }
 rocx-i18n = { path = "crates/rocx-i18n" }
 rocx-install = { path = "crates/rocx-install" }
@@ -48,6 +52,7 @@ rocx-io = { path = "crates/rocx-io" }
 rocx-layout = { path = "crates/rocx-layout" }
 rocx-os-sandbox = { path = "crates/rocx-os-sandbox" }
 rocx-paint-ir = { path = "crates/rocx-paint-ir" }
+rocx-pdf-fidelity = { path = "crates/rocx-pdf-fidelity" }
 rocx-print = { path = "crates/rocx-print" }
 rocx-proof = { path = "crates/rocx-proof" }
 rocx-recovery = { path = "crates/rocx-recovery" }

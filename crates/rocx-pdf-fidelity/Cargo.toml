@@ -1,0 +1,29 @@
+[package]
+name = "rocx-pdf-fidelity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+hayro-syntax = { workspace = true }
+hex = { workspace = true }
+rocx-contracts = { workspace = true }
+rocx-fidelity-core = { workspace = true }
+rocx-fonts = { workspace = true }
+rocx-io = { workspace = true }
+rocx-layout = { workspace = true }
+rocx-recovery = { workspace = true }
+rocx-sandbox = { workspace = true }
+rocx-store = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+unicode-script = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+image = { workspace = true, features = ["png"] }
+
+[lints]
+workspace = true

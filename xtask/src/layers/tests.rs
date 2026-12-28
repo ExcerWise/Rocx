@@ -129,10 +129,13 @@ fn verify_layers_enforces_l0_through_l7_hierarchy() {
     };
 
     assert_eq!(layer_of("rocx-commands"), Layer::L4);
+    assert_eq!(layer_of("rocx-fidelity-core"), Layer::L4);
     assert_eq!(layer_of("rocx-api"), Layer::L5);
+    assert_eq!(layer_of("rocx-pdf-fidelity"), Layer::L5);
     assert_eq!(layer_of("rocx-app-core"), Layer::L6);
     assert_eq!(layer_of("rocx"), Layer::L7);
     assert_eq!(layer_of("rocx-cli"), Layer::L7);
+    assert_eq!(layer_of("rocx-pdf-fidelity-cli"), Layer::L7);
     assert_eq!(layer_of("m0-gpui-spike"), Layer::L7);
     assert_eq!(layer_of("xtask"), Layer::L7);
     assert_eq!(Layer::L6.to_string(), "L6");
@@ -142,6 +145,22 @@ fn verify_layers_enforces_l0_through_l7_hierarchy() {
         PackageEdges {
             name: "rocx-commands".into(),
             internal_deps: vec!["rocx-contracts".into()],
+        },
+        PackageEdges {
+            name: "rocx-fidelity-core".into(),
+            internal_deps: vec!["rocx-contracts".into()],
+        },
+        PackageEdges {
+            name: "rocx-pdf-fidelity".into(),
+            internal_deps: vec!["rocx-fidelity-core".into()],
+        },
+        PackageEdges {
+            name: "rocx-pdf-fidelity-cli".into(),
+            internal_deps: vec!["rocx-pdf-fidelity".into()],
+        },
+        PackageEdges {
+            name: "xtask".into(),
+            internal_deps: vec!["rocx-fidelity-core".into()],
         },
         PackageEdges {
             name: "rocx-api".into(),
