@@ -58,6 +58,7 @@ fn report_writers_emit_json_tsv_html_and_rank_clusters() {
         "first_import_text_sim",
         "sandbox_outcome",
         "traits",
+        "object_markers_match",
     ] {
         assert!(header.split('\t').any(|h| h == col), "missing col {col}");
     }

@@ -1,5 +1,15 @@
 use super::{ExtractedGlyphSpan, Rect, Rgba8};
 
+pub(super) struct GlyphBoxMeta {
+    pub(super) bounds: (f64, f64, f64, f64, f64),
+    pub(super) font_size_pt: f64,
+    pub(super) font_family: String,
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+    pub(super) color: Rgba8,
+    pub(super) invisible: bool,
+}
+
 pub(super) struct MarkedContentFrame {
     pub(super) mark: Option<(u32, usize)>,
     pub(super) actual_text: Option<String>,
@@ -10,6 +20,7 @@ pub(super) struct MarkedContentFrame {
     pub(super) bold: bool,
     pub(super) italic: bool,
     pub(super) color: Rgba8,
+    pub(super) invisible: bool,
     pub(super) path_bounds: Option<(f64, f64, f64, f64)>,
     pub(super) path_color: Rgba8,
 }
@@ -26,21 +37,14 @@ impl MarkedContentFrame {
             bold: false,
             italic: false,
             color: Rgba8::BLACK,
+            invisible: false,
             path_bounds: None,
             path_color: Rgba8::BLACK,
         }
     }
 
-    pub(super) fn record_glyph_box(
-        &mut self,
-        bounds: (f64, f64, f64, f64, f64),
-        font_size_pt: f64,
-        font_family: String,
-        bold: bool,
-        italic: bool,
-        color: Rgba8,
-    ) {
-        let (gx0, gy0, gx1, gy1, base_y) = bounds;
+    pub(super) fn record_glyph_box(&mut self, meta: GlyphBoxMeta) {
+        let (gx0, gy0, gx1, gy1, base_y) = meta.bounds;
         if let Some((bx0, by0, bx1, by1)) = self.glyph_bounds.as_mut() {
             *bx0 = bx0.min(gx0);
             *by0 = by0.min(gy0);
@@ -49,11 +53,12 @@ impl MarkedContentFrame {
         } else {
             self.glyph_bounds = Some((gx0, gy0, gx1, gy1));
             self.baseline_y = base_y;
-            self.font_size_pt = font_size_pt;
-            self.font_family = font_family;
-            self.bold = bold;
-            self.italic = italic;
-            self.color = color;
+            self.font_size_pt = meta.font_size_pt;
+            self.font_family = meta.font_family;
+            self.bold = meta.bold;
+            self.italic = meta.italic;
+            self.color = meta.color;
+            self.invisible = meta.invisible;
         }
     }
 
@@ -95,6 +100,7 @@ impl MarkedContentFrame {
                 preceded_by_space,
                 followed_by_space: false,
                 from_actual_text: true,
+                invisible: self.invisible,
             });
         }
         let (x0, y0, x1, y1) = self.path_bounds?;
@@ -115,6 +121,7 @@ impl MarkedContentFrame {
             preceded_by_space,
             followed_by_space: false,
             from_actual_text: true,
+            invisible: false,
         })
     }
 }

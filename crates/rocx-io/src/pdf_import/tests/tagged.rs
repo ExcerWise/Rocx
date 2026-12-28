@@ -97,6 +97,7 @@ fn paragraph(text: &str) -> DocParagraph {
         bold: false,
         italic: false,
         underline: false,
+        hidden: false,
         color: Rgba8::BLACK,
     });
     paragraph

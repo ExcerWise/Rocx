@@ -99,6 +99,8 @@ pub struct PdfBaselineEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roundtrip_exact_match: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roundtrip_object_markers_match: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_errors: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_outcome: Option<PdfSandboxOutcome>,
@@ -212,6 +214,7 @@ pub fn baseline_entry_from_case(case: &PdfCaseResult) -> Option<PdfBaselineEntry
     }
     if let Some(rt) = &case.text_roundtrip {
         entry.roundtrip_exact_match = Some(rt.exact_match);
+        entry.roundtrip_object_markers_match = Some(rt.object_markers_match);
     }
     if let Some(s) = &case.schema {
         entry.schema_errors = Some(s.roundtrip_errors);
@@ -249,7 +252,10 @@ pub fn evaluate_visual(
         && entry.page_sizes_match == Some(true)
         && !visual.page_sizes_match
     {
-        reasons.push("page size/orientation regressed beyond +/-2 pt".to_owned());
+        reasons.push(format_page_size_mismatch(
+            "page size/orientation regressed beyond +/-2 pt",
+            visual,
+        ));
     }
     if let Some(base_ssim) = entry.min_ssim
         && visual.min_ssim < (base_ssim - th.ssim_tolerance).max(-1.0)
@@ -327,7 +333,10 @@ fn check_visual_floors(
         ));
     }
     if !th.ignore_page_size_mismatch && !visual.page_sizes_match {
-        reasons.push("page size mismatch exceeds +/-2 pt tolerance".to_owned());
+        reasons.push(format_page_size_mismatch(
+            "page size mismatch exceeds +/-2 pt tolerance",
+            visual,
+        ));
     }
     if visual.min_ssim < th.ssim_floor {
         reasons.push(format!(
@@ -368,6 +377,21 @@ fn check_visual_floors(
         ));
     }
     reasons
+}
+
+fn format_page_size_mismatch(prefix: &str, visual: &VisualComparison) -> String {
+    if let Some(page) = visual.pages.iter().find(|p| p.size_mismatch) {
+        format!(
+            "{prefix} (first mismatch: page {} {}x{} -> {}x{} px)",
+            page.page_index + 1,
+            page.baseline_width,
+            page.baseline_height,
+            page.roundtrip_width,
+            page.roundtrip_height
+        )
+    } else {
+        prefix.to_owned()
+    }
 }
 
 /// Evaluates first-import text fidelity against floors or a ratchet entry.
@@ -440,6 +464,12 @@ pub fn evaluate_text_roundtrip(
             .unwrap_or("normalized text changed");
         debt.push(format!("roundtrip text changed: {detail}"));
     }
+    if !cmp.object_markers_match {
+        debt.push(format!(
+            "roundtrip object markers changed: {} -> {}",
+            cmp.first_import_object_markers, cmp.reload_object_markers
+        ));
+    }
     let Some(entry) = baseline else {
         let verdict = if debt.is_empty() {
             PdfCaseVerdict::Pass
@@ -451,6 +481,12 @@ pub fn evaluate_text_roundtrip(
     let mut reasons = Vec::new();
     if entry.roundtrip_exact_match == Some(true) && !cmp.exact_match {
         reasons.push("roundtrip text regressed from exact match".to_owned());
+    }
+    if entry.roundtrip_object_markers_match == Some(true) && !cmp.object_markers_match {
+        reasons.push(format!(
+            "roundtrip object markers regressed: {} -> {}",
+            cmp.first_import_object_markers, cmp.reload_object_markers
+        ));
     }
     let verdict = if reasons.is_empty() {
         PdfCaseVerdict::Pass

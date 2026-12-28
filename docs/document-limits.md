@@ -41,7 +41,7 @@ Rocx enforces deterministic size, structural, and sandbox limits to protect memo
 | --- | --- | --- |
 | Raster image (`.png`, `.jpg`, `.gif`, `.bmp`, `.webp`, `.jxl`) | `64 MiB` encoded, `16,384 × 16,384 px`, `16,777,216` total pixels | Decoded allocation capped at `64 MiB` RGBA8 per image |
 | Embedded SVG | `8 MiB`, `50,000` XML nodes | External URI references stripped offline |
-| Pre-decoded media display cache (per open) | `128 MiB` aggregate | Assets beyond the display cache cap are still validated, probed for layout dimensions, and preserved losslessly in `.docx` |
+| Pre-decoded media display cache (per open) | `384 MiB` aggregate | Assets beyond the display cache cap emit a `Loss` warning, remain validated, probed for layout dimensions, and preserved losslessly in `.docx` |
 | Embedded font (`.ttf`, `.otf`, `.odttf`) | `32 MiB` per font part |Validated offline inside the sandbox worker |
 | Embedded OLE / Office object | `16 MiB` per object | Executable extensions and binaries stripped automatically |
 
@@ -119,8 +119,8 @@ All untrusted files are parsed inside an isolated `rocx-sandbox-worker` process 
 
 | Mode / Tier | Wall & CPU Timeout | Worker Memory Cap | Max XML Nodes | Max IPC Request / Response | How to Select |
 | --- | --- | --- | --- | --- | --- |
-| `Standard` (default) | `15 s` | `512 MiB` | `2,000,000` (`ResourceLimits::DEFAULT`) | `128 MiB` / `256 MiB` | Default on desktop and `rocx-cli` |
-| `Elevated` | `60 s` | `1.5 GiB` | `5,000,000` (`ResourceLimits::ELEVATED`) | `256 MiB` / `512 MiB` | User-confirmed desktop retry prompt or `--sandbox-tier elevated` |
+| `Standard` (default) | `15 s` | `1 GiB` | `2,000,000` (`ResourceLimits::DEFAULT`) | `256 MiB` / `512 MiB` | Default on desktop and `rocx-cli` |
+| `Elevated` | `60 s` | `2 GiB` | `5,000,000` (`ResourceLimits::ELEVATED`) | `512 MiB` / `1 GiB` | User-confirmed desktop retry prompt or `--sandbox-tier elevated` |
 | Safe recovery | Tier-dependent | Tier-dependent | Tier-dependent | Tier-dependent | Desktop recovery prompt or `--skip-embedded-media` (skips image/SVG/font decoding) |
 
 ### Android 13+ Tablet Resource & Sandbox Limits
@@ -149,6 +149,6 @@ The library uses the same document extensions as **Open**, including `.docm`, `.
 
 ## Handling Very Large Documents
 
-1. **Retry with `Elevated` tier:** When a large or image-heavy `.docx` exceeds the default `15 s` / `512 MiB` / `2,000,000`-node `Standard` (`ResourceLimits::DEFAULT`) sandbox budget, confirm the desktop retry prompt or run `rocx-cli --sandbox-tier elevated` to raise the budget to `60 s` / `1.5 GiB` / `5,000,000` XML nodes (`ResourceLimits::ELEVATED`).
+1. **Retry with `Elevated` tier:** When a large or image-heavy `.docx` exceeds the default `15 s` / `1 GiB` / `2,000,000`-node `Standard` (`ResourceLimits::DEFAULT`) sandbox budget, confirm the desktop retry prompt or run `rocx-cli --sandbox-tier elevated` to raise the budget to `60 s` / `2 GiB` / `5,000,000` XML nodes (`ResourceLimits::ELEVATED`).
 2. **Open in Safe Recovery Mode:** If embedded media causes a timeout or allocation failure, use the Safe Recovery option or `--skip-embedded-media` to extract text and document structure cleanly.
 3. **Split multi-chapter manuscripts:** Use `Tools -> Convert to Master Document…` (`References -> Convert to Master Document…`) or accept the large structured document prompt to non-destructively split oversized manuscripts into modular subdocuments within per-package `ResourceLimits::DEFAULT` limits (up to `64` chapters; `MAX_MASTER_AGGREGATE_BYTES` `64 MiB` applies when expanding all chapters in memory via `Expand` or `Compile Book`).

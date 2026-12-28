@@ -456,34 +456,21 @@ pub(super) fn effective_predecode_budget_bytes(raw_package_bytes: usize) -> usiz
     MAX_PREDECODED_MEDIA_BYTES.min(IPC_PREDECODE_HEADROOM_BYTES.saturating_sub(raw_package_bytes))
 }
 
-#[cfg(test)]
-pub(super) fn try_insert_predecoded(
-    out: &mut SanitizedEmbeddedArtifacts,
-    cached_bytes: &mut usize,
-    part_id: &PartId,
-    entry: PredecodedMediaEntry,
-) {
-    try_insert_predecoded_with_budget(
-        out,
-        cached_bytes,
-        MAX_PREDECODED_MEDIA_BYTES,
-        part_id,
-        entry,
-    );
-}
-
-fn try_insert_predecoded_with_budget(
+pub(super) fn try_insert_predecoded_with_budget(
     out: &mut SanitizedEmbeddedArtifacts,
     cached_bytes: &mut usize,
     budget_bytes: usize,
     part_id: &PartId,
     entry: PredecodedMediaEntry,
-) {
+) -> bool {
     let entry_bytes = estimate_predecoded_entry_bytes(&entry);
     let next_total = cached_bytes.saturating_add(entry_bytes);
     if next_total <= budget_bytes {
         *cached_bytes = next_total;
         out.predecoded_media.insert(part_id.clone(), entry);
+        true
+    } else {
+        false
     }
 }
 
@@ -515,6 +502,7 @@ pub fn sanitize_embedded_elements(
 
     let mut font_validator = FontRegistry::new(DiscoveryMode::BundledOnly);
     let mut cached_media_bytes = 0usize;
+    let mut skipped_predecode_count = 0usize;
     let mut ole_av_entries: Vec<(PartId, Vec<u8>, bool)> = Vec::new();
     for (part_id, bytes) in pkg.raw_parts() {
         let key = part_name_key(part_id.as_str());
@@ -588,9 +576,21 @@ pub fn sanitize_embedded_elements(
                 &mut out,
                 &mut cached_media_bytes,
                 predecode_budget,
+                &mut skipped_predecode_count,
                 warnings,
             );
         }
+    }
+
+    if skipped_predecode_count > 0 {
+        warnings.push(ImportWarning {
+            kind: ImportWarningKind::Loss,
+            part: None,
+            message: format!(
+                "Skipped pre-decoding {skipped_predecode_count} embedded media part(s) after reaching the {} MiB display cache limit; assets remain preserved in the package.",
+                predecode_budget / (1024 * 1024)
+            ),
+        });
     }
 
     out
@@ -626,6 +626,7 @@ pub(super) fn sanitize_image_or_svg(
     cached_media_bytes: &mut usize,
     warnings: &mut Vec<ImportWarning>,
 ) {
+    let mut skipped_predecode_count = 0usize;
     sanitize_image_or_svg_with_budget(
         part_id,
         content_type,
@@ -633,10 +634,12 @@ pub(super) fn sanitize_image_or_svg(
         out,
         cached_media_bytes,
         MAX_PREDECODED_MEDIA_BYTES,
+        &mut skipped_predecode_count,
         warnings,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sanitize_image_or_svg_with_budget(
     part_id: &PartId,
     content_type: Option<&str>,
@@ -644,6 +647,7 @@ pub(super) fn sanitize_image_or_svg_with_budget(
     out: &mut SanitizedEmbeddedArtifacts,
     cached_media_bytes: &mut usize,
     predecode_budget: usize,
+    skipped_predecode_count: &mut usize,
     warnings: &mut Vec<ImportWarning>,
 ) {
     if is_svg_part(part_id.as_str(), content_type, bytes) {
@@ -677,7 +681,7 @@ pub(super) fn sanitize_image_or_svg_with_budget(
                         external_refs_stripped: probed.rejected_external_refs,
                     },
                 );
-                try_insert_predecoded_with_budget(
+                if !try_insert_predecoded_with_budget(
                     out,
                     cached_media_bytes,
                     predecode_budget,
@@ -687,7 +691,9 @@ pub(super) fn sanitize_image_or_svg_with_budget(
                         height_px,
                         commands: Arc::from(commands),
                     },
-                );
+                ) {
+                    *skipped_predecode_count = skipped_predecode_count.saturating_add(1);
+                }
                 if probed.rejected_external_refs > 0 {
                     warnings.push(ImportWarning {
                         kind: ImportWarningKind::Repair,
@@ -721,7 +727,7 @@ pub(super) fn sanitize_image_or_svg_with_budget(
                     dpi,
                 },
             );
-            try_insert_predecoded_with_budget(
+            if !try_insert_predecoded_with_budget(
                 out,
                 cached_media_bytes,
                 predecode_budget,
@@ -730,7 +736,9 @@ pub(super) fn sanitize_image_or_svg_with_budget(
                     raster: Arc::new(raster),
                     dpi,
                 },
-            );
+            ) {
+                *skipped_predecode_count = skipped_predecode_count.saturating_add(1);
+            }
         }
         Err(err) => {
             warnings.push(ImportWarning {

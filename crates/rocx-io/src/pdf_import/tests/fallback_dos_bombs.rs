@@ -507,3 +507,39 @@ fn repairs_recoverable_pdf_missing_eof_with_repair_warning() {
         res.warnings
     );
 }
+
+#[test]
+fn allows_clean_classic_xref_pdf_with_dense_binary_stream_parens() {
+    // Mirrors krilla-exported image streams: valid classic xref + clean catalog, but dense
+    // unbalanced `(`, `<<`, and `%` bytes inside compressed streams that must not trip fallback DoS.
+    let mut stream_body = Vec::with_capacity(600_000);
+    for _ in 0..100_000 {
+        stream_body.extend_from_slice(b"(\n<<% ");
+    }
+    let mut pdf = Vec::from(b"%PDF-1.7\n".as_slice());
+    let o1 = pdf.len();
+    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    let o2 = pdf.len();
+    pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    let o3 = pdf.len();
+    pdf.extend_from_slice(
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n",
+    );
+    let o4 = pdf.len();
+    pdf.extend_from_slice(
+        format!("4 0 obj\n<< /Length {} >>\nstream\n", stream_body.len()).as_bytes(),
+    );
+    pdf.extend_from_slice(&stream_body);
+    pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    let xref_pos = pdf.len();
+    pdf.extend_from_slice(
+        format!(
+            "xref\n0 5\n0000000000 65535 f\r\n{o1:010} 00000 n\r\n{o2:010} 00000 n\r\n{o3:010} 00000 n\r\n{o4:010} 00000 n\r\ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+
+    let imported = import_pdf_to_docx(&pdf, &ImportOptions::default())
+        .expect("clean classic-xref PDF with dense stream bytes must bypass fallback DoS guard");
+    assert!(imported.lossy_source);
+}

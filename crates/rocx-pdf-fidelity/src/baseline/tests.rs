@@ -54,6 +54,7 @@ fn visual_and_mode_evaluators_handle_fresh_and_ratchet_paths() {
         first_import_token_dice: Some(0.97),
         first_import_ordered_ratio: Some(0.96),
         roundtrip_exact_match: Some(true),
+        roundtrip_object_markers_match: Some(true),
         schema_errors: Some(0),
         sandbox_outcome: Some(PdfSandboxOutcome::Ok),
     };
@@ -69,6 +70,7 @@ fn visual_and_mode_evaluators_handle_fresh_and_ratchet_paths() {
         ordered_match_ratio: 0.80,
         exact_match: false,
         scanned_baseline: false,
+        imported_object_markers: 0,
         first_diff_excerpt: Some("diff".to_owned()),
     };
     assert_eq!(
@@ -81,11 +83,22 @@ fn visual_and_mode_evaluators_handle_fresh_and_ratchet_paths() {
         reload_chars: 9,
         exact_match: false,
         token_dice: 0.9,
+        first_import_object_markers: 2,
+        reload_object_markers: 1,
+        object_markers_match: false,
         first_diff_excerpt: Some("x".to_owned()),
     };
-    assert_eq!(
-        evaluate_text_roundtrip(&rt, Some(&entry)).0,
-        PdfCaseVerdict::Regressed
+    let (rt_v, rt_reasons, rt_debt) = evaluate_text_roundtrip(&rt, Some(&entry));
+    assert_eq!(rt_v, PdfCaseVerdict::Regressed);
+    assert!(
+        rt_reasons
+            .iter()
+            .any(|r| r.contains("object markers regressed: 2 -> 1"))
+    );
+    assert!(
+        rt_debt
+            .iter()
+            .any(|r| r.contains("object markers changed: 2 -> 1"))
     );
 
     let schema = SchemaCheckResult {
@@ -163,4 +176,57 @@ fn baseline_round_trips_json() {
     let loaded = load_pdf_baseline(&path, true).expect("load");
     assert_eq!(loaded, file);
     let _ = fs::remove_file(&path);
+}
+
+#[test]
+fn page_size_mismatch_reason_reports_first_mismatched_page_index() {
+    use rocx_fidelity_core::visual::PageComparison;
+
+    let th = PdfThresholds::from_opts(&PdfFidelityOptions::default());
+    let mut vis = sample_visual(0.95, 0.99);
+    vis.baseline_pages = 2;
+    vis.roundtrip_pages = 2;
+    vis.page_sizes_match = false;
+    vis.pages = vec![
+        PageComparison {
+            page_index: 0,
+            baseline_width: 1240,
+            baseline_height: 1753,
+            roundtrip_width: 1240,
+            roundtrip_height: 1753,
+            dimension_mismatch: false,
+            size_mismatch: false,
+            ssim: 0.99,
+            worst_tile_ssim: 0.99,
+            pixel_diff_pct: 0.0,
+            text_similarity: 1.0,
+            text_match: true,
+            zero_text_on_nonempty_baseline: false,
+            diff_image_rel: None,
+        },
+        PageComparison {
+            page_index: 1,
+            baseline_width: 1753,
+            baseline_height: 1240,
+            roundtrip_width: 1240,
+            roundtrip_height: 1753,
+            dimension_mismatch: true,
+            size_mismatch: true,
+            ssim: 0.99,
+            worst_tile_ssim: 0.99,
+            pixel_diff_pct: 0.0,
+            text_similarity: 1.0,
+            text_match: true,
+            zero_text_on_nonempty_baseline: false,
+            diff_image_rel: None,
+        },
+    ];
+    let (verdict, reasons, _) = evaluate_visual(&vis, false, None, &th);
+    assert_eq!(verdict, PdfCaseVerdict::Fail);
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("page 2 1753x1240 -> 1240x1753 px")),
+        "expected page 2 mismatch details, got {reasons:?}"
+    );
 }

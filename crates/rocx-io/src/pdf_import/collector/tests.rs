@@ -7,7 +7,10 @@ use crate::{ImportOptions, IoError};
 fn explicit_space_after_a_hyphen_survives_line_change() {
     for suffix in ["", " "] {
         let stream = format!("BT /F1 12 Tf 72 700 Td (left-{suffix}) Tj 0 -14 Td (right) Tj ET");
-        let body = format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len());
+        let body = format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        );
         let pdf = Pdf::new(build_pdf_with_objects(&[
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -313,19 +316,39 @@ fn keeps_font_sync_past_invisible_and_hidden_ops_and_inherited_form_font() {
     let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract sync pdf");
     assert_eq!(pages.len(), 1);
     let texts: Vec<String> = pages[0].spans.iter().map(|s| s.text.clone()).collect();
+    let visible_texts: Vec<&str> = pages[0]
+        .spans
+        .iter()
+        .filter(|s| !s.invisible)
+        .map(|s| s.text.as_str())
+        .collect();
+    let invisible_texts: Vec<&str> = pages[0]
+        .spans
+        .iter()
+        .filter(|s| s.invisible)
+        .map(|s| s.text.as_str())
+        .collect();
     assert!(
-        texts.iter().any(|t| t.contains("Visible★")),
+        visible_texts.iter().any(|t| t.contains("Visible★")),
         "post-40-invisible text must retain /ToUnicode and style: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "★"),
+        visible_texts.contains(&"★"),
         "Form XObject must inherit outer /F1 font & /ToUnicode: {texts:?}"
     );
     assert!(
-        !texts
+        !visible_texts
             .iter()
             .any(|t| t.contains("ghost") || t.contains("HIDDEN")),
-        "invisible and Hidden/NoView annotation text must not be extracted: {texts:?}"
+        "invisible and Hidden/NoView annotation text must not be extracted as visible: {visible_texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("HIDDEN")),
+        "Hidden/NoView annotation text must not be extracted: {texts:?}"
+    );
+    assert!(
+        invisible_texts.iter().any(|t| t.contains("ghost0")),
+        "3 Tr OCR text must be preserved as invisible spans: {invisible_texts:?}"
     );
     for span in &pages[0].spans {
         assert_eq!(span.font_family, "Courier");
@@ -487,6 +510,10 @@ fn rtl_or_actual_text_hyphen_span_sets_followed_by_space_without_mutating_text()
     assert_eq!(spans.len(), 2, "got {spans:?}");
     assert!(spans[0].from_actual_text);
     assert!(spans[0].followed_by_space);
-    assert!(spans[0].text.ends_with('-'), "must not append trailing space: {:?}", spans[0].text);
+    assert!(
+        spans[0].text.ends_with('-'),
+        "must not append trailing space: {:?}",
+        spans[0].text
+    );
     assert_eq!(spans[1].text, "1379");
 }

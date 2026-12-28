@@ -419,7 +419,9 @@ fn build_paragraph_properties_xml(
     needs_boundary_gap: bool,
 ) -> String {
     let mut ppr = String::new();
-    if let Some(level) = para.heading_level {
+    if para.is_ocr_layer {
+        ppr.push_str(r#"<w:pStyle w:val="PdfOcrLayer"/>"#);
+    } else if let Some(level) = para.heading_level {
         let clamped = level.clamp(1, 6);
         let _ = write!(ppr, r#"<w:pStyle w:val="Heading{clamped}"/>"#);
     }
@@ -594,7 +596,8 @@ fn build_run_properties_xml(run: &DocRun, is_heading: bool) -> Result<String, Io
     let (clean_family, _) = sanitize_xml_10_text(&run.font_family);
     let clean_family = clean_family.trim();
     if !clean_family.is_empty() {
-        let fam = escape_xml_attr(clean_family)?;
+        let clamped_family = crate::pdf_import::text_decode::clamp_ooxml_font_family(clean_family);
+        let fam = escape_xml_attr(&clamped_family)?;
         let _ = write!(
             inner,
             r#"<w:rFonts w:ascii="{fam}" w:eastAsia="{fam}" w:hAnsi="{fam}" w:cs="{fam}"/>"#
@@ -605,6 +608,9 @@ fn build_run_properties_xml(run: &DocRun, is_heading: bool) -> Result<String, Io
     }
     if run.italic {
         inner.push_str("<w:i/><w:iCs/>");
+    }
+    if run.hidden {
+        inner.push_str("<w:vanish/>");
     }
     if is_non_black_color(run.color) {
         let _ = write!(
@@ -835,6 +841,7 @@ fn build_styles_xml() -> String {
         );
     }
 
+    xml.push_str(r#"<w:style w:type="paragraph" w:styleId="PdfOcrLayer"><w:name w:val="PDF OCR Layer"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:semiHidden/><w:unhideWhenUsed/><w:rPr><w:vanish/></w:rPr></w:style>"#);
     xml.push_str("</w:styles>");
     xml
 }

@@ -55,6 +55,8 @@ pub struct DocRun {
     pub italic: bool,
     /// Underline flag recovered from thin horizontal rules below text.
     pub underline: bool,
+    /// `true` when sourced from an invisible (`3 Tr` / zero-opacity) searchable OCR layer.
+    pub hidden: bool,
     /// sRGB color.
     pub color: Rgba8,
 }
@@ -64,6 +66,8 @@ pub struct DocRun {
 pub struct DocParagraph {
     /// Word heading level (`1..=6`) when classified as a heading.
     pub heading_level: Option<u8>,
+    /// `true` when this paragraph represents a preserved invisible PDF OCR layer (`PdfOcrLayer`).
+    pub is_ocr_layer: bool,
     /// Ordered inline runs.
     pub runs: Vec<DocRun>,
     /// Optional paragraph alignment (`"center"`, `"right"`, or `"both"`).

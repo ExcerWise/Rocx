@@ -20,6 +20,7 @@ fn make_span(text: &str, x0: f64, x1: f64, y: f64, fs: f64, bold: bool) -> Extra
         preceded_by_space: false,
         followed_by_space: false,
         from_actual_text: false,
+        invisible: false,
     }
 }
 
@@ -32,8 +33,12 @@ fn tiny_margin_credits_do_not_create_a_borderless_table() {
         spans.push(make_span("AR", 400.0, 408.0, y, 5.5, false));
     }
     let page = ExtractedPage {
-        page_index: 0, width_pt: 612.0, height_pt: 792.0, spans,
-        rules: vec![], images: vec![],
+        page_index: 0,
+        width_pt: 612.0,
+        height_pt: 792.0,
+        spans,
+        rules: vec![],
+        images: vec![],
     };
     let doc = reconstruct_document(&[page], &CancellationToken::new()).unwrap();
     assert!(!doc.blocks.iter().any(|b| matches!(b, DocBlock::Table(_))));
@@ -42,26 +47,42 @@ fn tiny_margin_credits_do_not_create_a_borderless_table() {
 #[test]
 fn narrow_code_columns_do_not_reorder_entries() {
     let mut spans = Vec::new();
-    for (y, code, name) in [(100.0, "A,B", "First entry"), (116.0, "C,D", "Second entry")] {
+    for (y, code, name) in [
+        (100.0, "A,B", "First entry"),
+        (116.0, "C,D", "Second entry"),
+    ] {
         spans.push(make_span(code, 72.0, 90.0, y, 10.0, false));
         spans.push(make_span(name, 132.0, 272.0, y, 10.0, false));
     }
     let page = ExtractedPage {
-        page_index: 0, width_pt: 612.0, height_pt: 792.0, spans,
-        rules: vec![], images: vec![],
+        page_index: 0,
+        width_pt: 612.0,
+        height_pt: 792.0,
+        spans,
+        rules: vec![],
+        images: vec![],
     };
     let doc = reconstruct_document(&[page], &CancellationToken::new()).unwrap();
-    let text = doc.blocks.iter().filter_map(|block| match block {
-        DocBlock::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>()),
-        _ => None,
-    }).collect::<Vec<_>>().join(" ");
+    let text = doc
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            DocBlock::Paragraph(p) => {
+                Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     assert_eq!(text, "A,B First entry C,D Second entry");
 }
 
 #[test]
 fn isolated_margin_labels_stay_with_their_entries() {
     let page = ExtractedPage {
-        page_index: 0, width_pt: 612.0, height_pt: 792.0,
+        page_index: 0,
+        width_pt: 612.0,
+        height_pt: 792.0,
         spans: vec![
             make_span("A", 72.0, 76.0, 100.0, 6.0, false),
             make_span("First", 112.0, 152.0, 105.0, 11.0, false),
@@ -70,33 +91,51 @@ fn isolated_margin_labels_stay_with_their_entries() {
             make_span("C", 72.0, 76.0, 136.0, 6.0, false),
             make_span("Third", 112.0, 152.0, 141.0, 11.0, false),
         ],
-        rules: vec![], images: vec![],
+        rules: vec![],
+        images: vec![],
     };
     let doc = reconstruct_document(&[page], &CancellationToken::new()).unwrap();
-    let text = doc.blocks.iter().filter_map(|block| match block {
-        DocBlock::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>()),
-        _ => None,
-    }).collect::<Vec<_>>().join(" ");
+    let text = doc
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            DocBlock::Paragraph(p) => {
+                Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     assert_eq!(text, "A First B Second C Third");
 }
 
 #[test]
 fn centered_lines_between_left_aligned_paragraphs_are_not_columns() {
     let page = ExtractedPage {
-        page_index: 0, width_pt: 612.0, height_pt: 792.0,
+        page_index: 0,
+        width_pt: 612.0,
+        height_pt: 792.0,
         spans: vec![
             make_span("Before", 72.0, 130.0, 100.0, 12.0, false),
             make_span("Middle", 260.0, 330.0, 116.0, 12.0, false),
             make_span("Center", 260.0, 330.0, 132.0, 12.0, false),
             make_span("After", 72.0, 130.0, 148.0, 12.0, false),
         ],
-        rules: vec![], images: vec![],
+        rules: vec![],
+        images: vec![],
     };
     let doc = reconstruct_document(&[page], &CancellationToken::new()).unwrap();
-    let text = doc.blocks.iter().filter_map(|block| match block {
-        DocBlock::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>()),
-        _ => None,
-    }).collect::<Vec<_>>().join(" ");
+    let text = doc
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            DocBlock::Paragraph(p) => {
+                Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     assert_eq!(text, "Before Middle Center After");
 }
 
@@ -320,11 +359,32 @@ fn hanging_indent_numbered_list_stays_merged_justified_and_tabbed() {
         height_pt: 841.9,
         spans: vec![
             make_span("1.", 65.9, 75.0, 100.0, 12.0, false),
-            make_span("No exercicio da atividade a Primeira Outorgante", 83.9, 533.2, 100.0, 11.0, false),
-            make_span("adiante designada por Cliente para servicos", 83.9, 533.2, 120.2, 11.0, false),
+            make_span(
+                "No exercicio da atividade a Primeira Outorgante",
+                83.9,
+                533.2,
+                100.0,
+                11.0,
+                false,
+            ),
+            make_span(
+                "adiante designada por Cliente para servicos",
+                83.9,
+                533.2,
+                120.2,
+                11.0,
+                false,
+            ),
             make_span("de Informacao e software.", 83.9, 250.0, 140.4, 11.0, false),
             make_span("2.", 65.9, 75.0, 160.6, 12.0, false),
-            make_span("Segundo item com texto longo", 83.9, 480.0, 160.6, 11.0, false),
+            make_span(
+                "Segundo item com texto longo",
+                83.9,
+                480.0,
+                160.6,
+                11.0,
+                false,
+            ),
         ],
         rules: Vec::new(),
         images: Vec::new(),
@@ -337,11 +397,23 @@ fn hanging_indent_numbered_list_stays_merged_justified_and_tabbed() {
         panic!("expected paragraph 1");
     };
     assert_eq!(p1.align, Some("both"));
-    assert!((p1.indent_left_pt - 18.0).abs() < 0.5, "got {}", p1.indent_left_pt);
-    assert!((p1.indent_hanging_pt - 18.0).abs() < 0.5, "got {}", p1.indent_hanging_pt);
+    assert!(
+        (p1.indent_left_pt - 18.0).abs() < 0.5,
+        "got {}",
+        p1.indent_left_pt
+    );
+    assert!(
+        (p1.indent_hanging_pt - 18.0).abs() < 0.5,
+        "got {}",
+        p1.indent_hanging_pt
+    );
     assert!(p1.line_spacing_pt.is_some_and(|ls| (ls - 20.2).abs() < 0.2));
     assert_eq!(p1.space_after_pt, 0.0);
-    assert!(p1.runs[0].text.starts_with("1.\t"), "got {:?}", p1.runs[0].text);
+    assert!(
+        p1.runs[0].text.starts_with("1.\t"),
+        "got {:?}",
+        p1.runs[0].text
+    );
 
     let DocBlock::Paragraph(p2) = &doc.blocks[1] else {
         panic!("expected paragraph 2");
@@ -359,7 +431,14 @@ fn single_line_alpha_list_items_split_and_prose_initials_stay_joined() {
         height_pt: 841.9,
         spans: vec![
             // Wide reference lines to establish full page column bounds
-            make_span("Header body text line across width", 65.9, 533.2, 80.0, 11.0, false),
+            make_span(
+                "Header body text line across width",
+                65.9,
+                533.2,
+                80.0,
+                11.0,
+                false,
+            ),
             make_span("a.", 101.9, 109.6, 100.2, 11.0, false),
             make_span("First bullet item", 119.9, 250.0, 100.2, 11.0, false),
             make_span("b.", 101.9, 109.6, 120.4, 11.0, false),
@@ -399,8 +478,22 @@ fn detects_multi_line_center_right_align_margins_and_large_gaps() {
         height_pt: 841.9,
         spans: vec![
             // Wide reference lines (first shorter so ragged-right stays None)
-            make_span("Full width line one spanning", 65.9, 480.0, 80.0, 11.0, false),
-            make_span("Full width line two spanning page width", 65.9, 530.0, 100.2, 11.0, false),
+            make_span(
+                "Full width line one spanning",
+                65.9,
+                480.0,
+                80.0,
+                11.0,
+                false,
+            ),
+            make_span(
+                "Full width line two spanning page width",
+                65.9,
+                530.0,
+                100.2,
+                11.0,
+                false,
+            ),
             // Two short centered title lines
             make_span("Clausula Primeira", 254.0, 342.0, 120.4, 11.0, true),
             make_span("Objeto do contrato", 250.0, 346.0, 140.6, 11.0, true),
@@ -552,12 +645,60 @@ fn ruled_table_borders_are_not_stolen_by_underline_detection() {
         ],
         rules: vec![
             // 3 horizontal rules + 3 vertical rules forming a 2x2 ruled table.
-            ExtractedRule { x0: 70.0, y0: 100.0, x1: 300.0, y1: 100.5, horizontal: true, thickness_pt: 0.5, color: Rgba8::BLACK },
-            ExtractedRule { x0: 70.0, y0: 120.0, x1: 300.0, y1: 120.5, horizontal: true, thickness_pt: 0.5, color: Rgba8::BLACK },
-            ExtractedRule { x0: 70.0, y0: 150.0, x1: 300.0, y1: 150.5, horizontal: true, thickness_pt: 0.5, color: Rgba8::BLACK },
-            ExtractedRule { x0: 70.0, y0: 100.0, x1: 70.5, y1: 150.5, horizontal: false, thickness_pt: 0.5, color: Rgba8::BLACK },
-            ExtractedRule { x0: 200.0, y0: 100.0, x1: 200.5, y1: 150.5, horizontal: false, thickness_pt: 0.5, color: Rgba8::BLACK },
-            ExtractedRule { x0: 300.0, y0: 100.0, x1: 300.5, y1: 150.5, horizontal: false, thickness_pt: 0.5, color: Rgba8::BLACK },
+            ExtractedRule {
+                x0: 70.0,
+                y0: 100.0,
+                x1: 300.0,
+                y1: 100.5,
+                horizontal: true,
+                thickness_pt: 0.5,
+                color: Rgba8::BLACK,
+            },
+            ExtractedRule {
+                x0: 70.0,
+                y0: 120.0,
+                x1: 300.0,
+                y1: 120.5,
+                horizontal: true,
+                thickness_pt: 0.5,
+                color: Rgba8::BLACK,
+            },
+            ExtractedRule {
+                x0: 70.0,
+                y0: 150.0,
+                x1: 300.0,
+                y1: 150.5,
+                horizontal: true,
+                thickness_pt: 0.5,
+                color: Rgba8::BLACK,
+            },
+            ExtractedRule {
+                x0: 70.0,
+                y0: 100.0,
+                x1: 70.5,
+                y1: 150.5,
+                horizontal: false,
+                thickness_pt: 0.5,
+                color: Rgba8::BLACK,
+            },
+            ExtractedRule {
+                x0: 200.0,
+                y0: 100.0,
+                x1: 200.5,
+                y1: 150.5,
+                horizontal: false,
+                thickness_pt: 0.5,
+                color: Rgba8::BLACK,
+            },
+            ExtractedRule {
+                x0: 300.0,
+                y0: 100.0,
+                x1: 300.5,
+                y1: 150.5,
+                horizontal: false,
+                thickness_pt: 0.5,
+                color: Rgba8::BLACK,
+            },
         ],
         images: Vec::new(),
     };
@@ -568,7 +709,12 @@ fn ruled_table_borders_are_not_stolen_by_underline_detection() {
     };
     assert!(table.ruled);
     assert_eq!(table.rows.len(), 2);
-    assert!(table.rows[0].cells[0].paragraphs[0].runs.iter().all(|r| !r.underline));
+    assert!(
+        table.rows[0].cells[0].paragraphs[0]
+            .runs
+            .iter()
+            .all(|r| !r.underline)
+    );
 }
 
 #[test]
@@ -609,15 +755,28 @@ fn wrapped_bare_numbers_and_dashes_preserve_text_joining() {
 
 #[test]
 fn pure_band_image_and_large_callout_indent_behave_safely() {
-    use super::page_blocks::assign_box_region;
     use super::RegionBox;
+    use super::page_blocks::assign_box_region;
 
     let regions = vec![
-        RegionBox { x0: 72.0, y0: 50.0, x1: 500.0, y1: 120.0 },
-        RegionBox { x0: 240.0, y0: 320.0, x1: 360.0, y1: 340.0 },
+        RegionBox {
+            x0: 72.0,
+            y0: 50.0,
+            x1: 500.0,
+            y1: 120.0,
+        },
+        RegionBox {
+            x0: 240.0,
+            y0: 320.0,
+            x1: 360.0,
+            y1: 340.0,
+        },
     ];
     let img_region = assign_box_region(72.0, 150.0, 200.0, 290.0, &regions);
-    assert_eq!(img_region, 1, "isolated vertical-band image must sort before region below");
+    assert_eq!(
+        img_region, 1,
+        "isolated vertical-band image must sort before region below"
+    );
 
     let page = ExtractedPage {
         page_index: 0,
@@ -683,7 +842,14 @@ fn large_outdent_does_not_merge_into_next_line() {
         width_pt: 612.0,
         height_pt: 792.0,
         spans: vec![
-            make_span("Header spanning wider width here", 72.0, 460.0, 80.0, 11.0, false),
+            make_span(
+                "Header spanning wider width here",
+                72.0,
+                460.0,
+                80.0,
+                11.0,
+                false,
+            ),
             make_span(")", 304.0, 309.0, 110.0, 11.0, false),
             make_span(") Judge Hollis", 72.0, 160.0, 124.0, 11.0, false),
         ],
@@ -749,7 +915,11 @@ fn explicit_trailing_space_survives_punctuation_and_opening_delimiters_on_wrap()
 fn no_space_line_join_pairs_join_cjk_rules_and_latex_macros() {
     let cases = [
         ("硕士学", "位论文", "硕士学位论文"),
-        ("\u{2212}\u{2212}\u{2212}", "\u{2212}\u{2212}", "\u{2212}\u{2212}\u{2212}\u{2212}\u{2212}"),
+        (
+            "\u{2212}\u{2212}\u{2212}",
+            "\u{2212}\u{2212}",
+            "\u{2212}\u{2212}\u{2212}\u{2212}\u{2212}",
+        ),
         ("{\\ins}", "{\\uline{#1}}", "{\\ins}{\\uline{#1}}"),
         ("[CNS3]", "{\"5A}", "[CNS3]{\"5A}"),
         ("\\", "\\hline", "\\\\hline"),
@@ -790,8 +960,8 @@ fn no_space_line_join_pairs_join_cjk_rules_and_latex_macros() {
 
 #[test]
 fn rtl_visual_lines_reorder_to_logical_order_with_nsm_digits_latin_and_parens() {
-    use super::bidi_line::{build_rtl_runs_from_visual_spans, is_rtl_line, is_rtl_runs};
     use super::IndexedSpan;
+    use super::bidi_line::{build_rtl_runs_from_visual_spans, is_rtl_line, is_rtl_runs};
 
     fn wrap(spans: &[ExtractedGlyphSpan]) -> Vec<IndexedSpan<'_>> {
         spans
@@ -806,7 +976,14 @@ fn rtl_visual_lines_reorder_to_logical_order_with_nsm_digits_latin_and_parens() 
     }
 
     // 1. Arabic/Persian visual glyphs with combining mark (NSM) stay attached after base char.
-    let s1 = [make_span("\u{0628}\u{064e}\u{0627}\u{062a}", 100.0, 140.0, 100.0, 12.0, false)];
+    let s1 = [make_span(
+        "\u{0628}\u{064e}\u{0627}\u{062a}",
+        100.0,
+        140.0,
+        100.0,
+        12.0,
+        false,
+    )];
     let idx1 = wrap(&s1);
     assert!(is_rtl_line(&idx1));
     let (runs1, _) = build_rtl_runs_from_visual_spans(&idx1);
@@ -846,8 +1023,8 @@ fn rtl_visual_lines_reorder_to_logical_order_with_nsm_digits_latin_and_parens() 
 
 #[test]
 fn rtl_uax9_numbers_ltr_islands_brackets_and_actual_text_parens() {
-    use super::bidi_line::{build_rtl_runs_from_visual_spans, is_rtl_line};
     use super::IndexedSpan;
+    use super::bidi_line::{build_rtl_runs_from_visual_spans, is_rtl_line};
 
     fn wrap<'a>(spans: &'a [ExtractedGlyphSpan]) -> Vec<IndexedSpan<'a>> {
         spans
@@ -957,10 +1134,20 @@ fn rtl_uax9_numbers_ltr_islands_brackets_and_actual_text_parens() {
     let pair = [rp, mid, lp];
     let pair_idx = wrap(&pair);
     assert!(is_rtl_line(&pair_idx));
-    assert_eq!(build_rtl_runs_from_visual_spans(&pair_idx).0[0].text, "(1,3)");
+    assert_eq!(
+        build_rtl_runs_from_visual_spans(&pair_idx).0[0].text,
+        "(1,3)"
+    );
 
     // 9. ActualText hyphen span followed by space preserves the space before digits.
-    let mut hyph = make_span("\u{0686}\u{0627}\u{067E} -", 130.0, 170.0, 100.0, 12.0, false);
+    let mut hyph = make_span(
+        "\u{0686}\u{0627}\u{067E} -",
+        130.0,
+        170.0,
+        100.0,
+        12.0,
+        false,
+    );
     hyph.from_actual_text = true;
     let mut yr = make_span("1379", 100.0, 128.0, 100.0, 12.0, false);
     yr.followed_by_space = true;
@@ -1078,7 +1265,14 @@ fn rtl_uax9_numbers_ltr_islands_brackets_and_actual_text_parens() {
 
     // 15. Quranic ornate parentheses mirror without ActualText and do not double-mirror with it.
     let quran = [
-        make_span("\u{FD3E}\u{0661}\u{0666}\u{FD3F}", 100.0, 130.0, 100.0, 12.0, false),
+        make_span(
+            "\u{FD3E}\u{0661}\u{0666}\u{FD3F}",
+            100.0,
+            130.0,
+            100.0,
+            12.0,
+            false,
+        ),
         make_span("\u{0632}", 140.0, 150.0, 100.0, 12.0, false),
     ];
     assert_eq!(
@@ -1259,8 +1453,8 @@ fn small_page_infers_compact_margins() {
 
 #[test]
 fn prev_followed_by_space_preserves_narrow_inter_span_gap_for_ltr_and_rtl() {
-    use super::bidi_line::build_rtl_runs_from_visual_spans;
     use super::IndexedSpan;
+    use super::bidi_line::build_rtl_runs_from_visual_spans;
 
     // LTR narrow gap (1.0pt < 0.22 * 12pt = 2.64pt) with prev.followed_by_space = true.
     let mut left = make_span("alpha", 72.0, 100.0, 100.0, 12.0, false);

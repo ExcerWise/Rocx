@@ -482,6 +482,7 @@ pub(super) fn resolve_glyph_style(
 pub(super) fn can_merge_into_span(current: &ExtractedGlyphSpan, next: &SpanCandidate<'_>) -> bool {
     if current.bold != next.bold
         || current.italic != next.italic
+        || current.invisible != next.invisible
         || current.color != next.color
         || current.font_family != next.font_family
         || (current.font_size_pt - next.font_size_pt).abs() > 0.4

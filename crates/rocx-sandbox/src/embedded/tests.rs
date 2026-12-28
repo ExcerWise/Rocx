@@ -68,30 +68,38 @@ fn predecoded_media_cache_tracks_raster_and_svg_bytes_and_enforces_cap() {
         128 + 128 + 64
     );
 
+    let budget = 512usize;
     let large_chunk = Arc::new(RasterImageData {
         id: 2,
         width_px: 1,
         height_px: 1,
-        rgba8: Arc::from(vec![0u8; super::MAX_PREDECODED_MEDIA_BYTES - 32]),
+        rgba8: Arc::from(vec![0u8; budget - 32]),
     });
     let mut artifacts = super::SanitizedEmbeddedArtifacts::default();
     let mut used = 0usize;
     let p1 = PartId::new("word/media/image1.png").expect("p1");
     let p2 = PartId::new("word/media/image2.svg").expect("p2");
 
-    super::try_insert_predecoded(
+    assert!(super::try_insert_predecoded_with_budget(
         &mut artifacts,
         &mut used,
+        budget,
         &p1,
         PredecodedMediaEntry::Raster {
             raster: large_chunk,
             dpi: None,
         },
-    );
+    ));
     assert!(artifacts.predecoded_media.contains_key(&p1));
 
-    // Adding the SVG (64 + 256 = 320 bytes) would exceed MAX_PREDECODED_MEDIA_BYTES.
-    super::try_insert_predecoded(&mut artifacts, &mut used, &p2, svg_entry);
+    // Adding the SVG (64 + 256 = 320 bytes) would exceed the budget.
+    assert!(!super::try_insert_predecoded_with_budget(
+        &mut artifacts,
+        &mut used,
+        budget,
+        &p2,
+        svg_entry,
+    ));
     assert!(!artifacts.predecoded_media.contains_key(&p2));
 }
 
@@ -490,19 +498,19 @@ fn predecode_budget_shrinks_for_large_raw_media_packages_while_preserving_probes
         super::MAX_PREDECODED_MEDIA_BYTES
     );
     assert_eq!(
-        super::effective_predecode_budget_bytes(80 * 1024 * 1024),
+        super::effective_predecode_budget_bytes(64 * 1024 * 1024),
         super::MAX_PREDECODED_MEDIA_BYTES
     );
     assert_eq!(
-        super::effective_predecode_budget_bytes(168 * 1024 * 1024),
+        super::effective_predecode_budget_bytes(408 * 1024 * 1024),
         40 * 1024 * 1024
     );
     assert_eq!(
-        super::effective_predecode_budget_bytes(208 * 1024 * 1024),
+        super::effective_predecode_budget_bytes(448 * 1024 * 1024),
         0
     );
     assert_eq!(
-        super::effective_predecode_budget_bytes(250 * 1024 * 1024),
+        super::effective_predecode_budget_bytes(500 * 1024 * 1024),
         0
     );
 
@@ -510,6 +518,7 @@ fn predecode_budget_shrinks_for_large_raw_media_packages_while_preserving_probes
     let tiff_bytes = minimal_rgba_tiff_4x4();
     let mut out = super::SanitizedEmbeddedArtifacts::default();
     let mut cached = 0usize;
+    let mut skipped = 0usize;
     let mut warnings = Vec::new();
     super::sanitize_image_or_svg_with_budget(
         &part_tif,
@@ -518,9 +527,11 @@ fn predecode_budget_shrinks_for_large_raw_media_packages_while_preserving_probes
         &mut out,
         &mut cached,
         0,
+        &mut skipped,
         &mut warnings,
     );
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(skipped, 1, "skipped predecode counter must increment");
     assert!(
         out.preprobed_media.contains_key(&part_tif),
         "dimensions must still be probed when predecode budget is exhausted"

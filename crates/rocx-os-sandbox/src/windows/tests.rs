@@ -491,3 +491,37 @@ fn enter_worker_sandbox_applies_mitigations_in_child_process() {
         "child self-confinement test failed: {status:?}"
     );
 }
+
+#[test]
+fn classify_windows_exit_status_distinguishes_oom_abort_from_crash() {
+    const CAP: u64 = 1024 * 1024 * 1024;
+    const ABORT: u32 = 0xC000_0409;
+
+    // Low peak memory with 0xC0000409 stays classified as a signal crash.
+    assert_eq!(
+        super::classify_windows_exit_status(
+            ABORT,
+            false,
+            false,
+            Some(0),
+            Some(32 * 1024 * 1024),
+            CAP
+        ),
+        WorkerExitStatus::TerminatedBySignal(ABORT as i32)
+    );
+    // High peak memory (>= cap / 2) with 0xC0000409 classifies as KilledByLimit (OOM fast-fail).
+    assert_eq!(
+        super::classify_windows_exit_status(ABORT, false, false, Some(0), Some(CAP / 2), CAP),
+        WorkerExitStatus::KilledByLimit
+    );
+    // Peak memory at/above cap after process exit (rss == 0) classifies as KilledByLimit.
+    assert_eq!(
+        super::classify_windows_exit_status(1, false, false, Some(0), Some(CAP), CAP),
+        WorkerExitStatus::KilledByLimit
+    );
+    // Supervisor kill wins over all other signals.
+    assert_eq!(
+        super::classify_windows_exit_status(ABORT, true, true, Some(CAP), Some(CAP), CAP),
+        WorkerExitStatus::KilledBySupervisor
+    );
+}

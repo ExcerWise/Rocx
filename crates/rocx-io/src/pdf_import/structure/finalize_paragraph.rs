@@ -181,9 +181,7 @@ pub(super) fn build_line_chunk(spans: Vec<IndexedSpan<'_>>) -> Option<LineChunk>
     })
 }
 
-pub(super) fn build_runs_from_indexed_spans(
-    spans: &[IndexedSpan<'_>],
-) -> (Vec<DocRun>, Vec<f64>) {
+pub(super) fn build_runs_from_indexed_spans(spans: &[IndexedSpan<'_>]) -> (Vec<DocRun>, Vec<f64>) {
     let mut runs: Vec<DocRun> = Vec::new();
     let mut word_gap_ratios: Vec<f64> = Vec::new();
     let mut prev_span: Option<&ExtractedGlyphSpan> = None;
@@ -202,8 +200,7 @@ pub(super) fn build_runs_from_indexed_spans(
             if !prev_ends_ws
                 && !next_starts_ws
                 && (gap > WORD_SPACE_GAP_RATIO * eff_fs
-                    || ((span.preceded_by_space || prev.followed_by_space)
-                        && gap > -0.15 * min_fs))
+                    || ((span.preceded_by_space || prev.followed_by_space) && gap > -0.15 * min_fs))
             {
                 prefix_space = true;
                 word_gap_ratios.push((gap / eff_fs).max(0.0));
@@ -284,7 +281,9 @@ pub(super) fn build_text_line(mut spans: Vec<IndexedSpan<'_>>) -> Option<TextLin
         spans.first().is_some_and(|s| s.span.preceded_by_space)
     } else {
         spans.last().is_some_and(|s| s.span.followed_by_space)
-    } || runs.last().is_some_and(|r| r.text.ends_with(char::is_whitespace));
+    } || runs
+        .last()
+        .is_some_and(|r| r.text.ends_with(char::is_whitespace));
 
     let x0 = spans
         .iter()
@@ -359,18 +358,16 @@ pub(crate) fn append_span_to_runs(
         bold: span.bold,
         italic: span.italic,
         underline: underlined,
+        hidden: span.invisible,
         color: span.color,
     });
 }
 
-pub(super) fn runs_style_match(
-    run: &DocRun,
-    span: &ExtractedGlyphSpan,
-    underlined: bool,
-) -> bool {
+pub(super) fn runs_style_match(run: &DocRun, span: &ExtractedGlyphSpan, underlined: bool) -> bool {
     run.bold == span.bold
         && run.italic == span.italic
         && run.underline == underlined
+        && run.hidden == span.invisible
         && run.color == span.color
         && run.font_family == span.font_family
         && (run.font_size_pt - span.font_size_pt).abs() <= 0.4
@@ -408,6 +405,7 @@ pub(super) fn summarize_line_runs(runs: &[DocRun]) -> (f64, bool, usize) {
 pub(crate) fn empty_doc_paragraph() -> DocParagraph {
     DocParagraph {
         heading_level: None,
+        is_ocr_layer: false,
         runs: Vec::new(),
         align: None,
         indent_left_pt: 0.0,
@@ -455,6 +453,7 @@ pub(crate) fn reconstruct_cell_paragraphs(
         let align = detect_cell_paragraph_align(cell_x0, cell_x1, p.x0, p.x1, p.line_count);
         out.push(DocParagraph {
             heading_level: None,
+            is_ocr_layer: !p.runs.is_empty() && p.runs.iter().all(|r| r.hidden),
             runs: p.runs,
             align,
             indent_left_pt: 0.0,
@@ -559,10 +558,7 @@ pub(super) fn merge_region_lines_into_paragraphs(
     out
 }
 
-pub(super) fn estimate_typical_line_pitch(
-    lines: &[TextLine],
-    fallback_pitch: Option<f64>,
-) -> f64 {
+pub(super) fn estimate_typical_line_pitch(lines: &[TextLine], fallback_pitch: Option<f64>) -> f64 {
     let mut pitches = Vec::new();
     for pair in lines.windows(2) {
         let prev = &pair[0];
@@ -807,7 +803,9 @@ fn is_bare_marker_token(text: &str) -> bool {
 }
 
 fn match_list_marker_prefix(text: &str, has_tab_gap: bool, has_more_runs: bool) -> Option<usize> {
-    for bullet in ["•", "-", "*", "\u{25AA}", "\u{25E6}", "\u{2023}", "\u{2043}"] {
+    for bullet in [
+        "•", "-", "*", "\u{25AA}", "\u{25E6}", "\u{2023}", "\u{2043}",
+    ] {
         if let Some(rest) = text.strip_prefix(bullet)
             && rest.starts_with(char::is_whitespace)
         {
@@ -1009,14 +1007,11 @@ fn compute_first_word_width(spans: &[IndexedSpan<'_>]) -> f64 {
             break;
         }
         let n_total = next.text.chars().count();
-        let n_lead = next
-            .text
-            .chars()
-            .take_while(|c| !c.is_whitespace())
-            .count();
+        let n_lead = next.text.chars().take_while(|c| !c.is_whitespace()).count();
         if n_lead < n_total {
             if n_total > 0 {
-                end_x1 = end_x1.max(next.x0 + (next.x1 - next.x0).max(0.0) * (n_lead as f64 / n_total as f64));
+                end_x1 = end_x1
+                    .max(next.x0 + (next.x1 - next.x0).max(0.0) * (n_lead as f64 / n_total as f64));
             }
             break;
         }
@@ -1073,14 +1068,8 @@ pub(super) fn finalize_paragraph(
     let (dominant_font_size, all_bold, char_count) = summarize_line_runs(&runs);
     let x0 = lines.iter().map(|l| l.x0).fold(f64::INFINITY, f64::min);
     let y0 = lines.iter().map(|l| l.y0).fold(f64::INFINITY, f64::min);
-    let x1 = lines
-        .iter()
-        .map(|l| l.x1)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let y1 = lines
-        .iter()
-        .map(|l| l.y1)
-        .fold(f64::NEG_INFINITY, f64::max);
+    let x1 = lines.iter().map(|l| l.x1).fold(f64::NEG_INFINITY, f64::max);
+    let y1 = lines.iter().map(|l| l.y1).fold(f64::NEG_INFINITY, f64::max);
     let first_line_x1 = lines.first().map_or(x1, |l| l.x1);
     let first_baseline_y = lines.first().map_or(y0, |l| l.baseline_y);
     let last_baseline_y = lines.last().map_or(y1, |l| l.baseline_y);
@@ -1127,7 +1116,9 @@ fn detect_paragraph_align(ctx: &ParagraphAlignCtx, lines: &[&TextLine]) -> Optio
         return check_justified(ctx.col_x1, col_w, lines);
     }
 
-    let all_centered_col = lines.iter().all(|l| is_line_centered(l, ctx.col_x0, ctx.col_x1));
+    let all_centered_col = lines
+        .iter()
+        .all(|l| is_line_centered(l, ctx.col_x0, ctx.col_x1));
     let all_centered_page = lines.len() == 1
         && ctx.page_width_pt > 200.0
         && lines[0].x0 > 96.0

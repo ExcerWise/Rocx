@@ -383,6 +383,7 @@ impl PdfFontDecoder {
 }
 
 mod normalize_font_family;
+pub(crate) use self::normalize_font_family::clamp_ooxml_font_family;
 pub use self::normalize_font_family::{
     agl_glyph_to_unicode, decode_pdf_text_string, infer_style_from_font_name, normalize_font_family,
 };

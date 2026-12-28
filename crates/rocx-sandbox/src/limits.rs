@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 /// Resource limit tier applied to a sandboxed document worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum RetryTier {
-    /// Default conservative limits (`15 s` wall clock, `512 MiB` memory, `256 MiB` IPC).
+    /// Default conservative limits (`15 s` wall clock, `1 GiB` memory, `512 MiB` IPC).
     #[default]
     Standard,
-    /// Elevated user-confirmed limits (`60 s` wall clock, `1.5 GiB` memory, `512 MiB` IPC).
+    /// Elevated user-confirmed limits (`60 s` wall clock, `2 GiB` memory, `1 GiB` IPC).
     Elevated,
 }
 
@@ -33,16 +33,16 @@ pub struct SandboxPolicy {
 }
 
 impl SandboxPolicy {
-    /// Default standard confinement policy (`15 s`, `512 MiB` RAM).
+    /// Default standard confinement policy (`15 s`, `1 GiB` RAM).
     #[must_use]
     pub const fn standard() -> Self {
         Self {
             tier: RetryTier::Standard,
             wall_timeout: Duration::from_secs(15),
-            max_ipc_request_bytes: 128 * 1024 * 1024,
-            max_ipc_response_bytes: 256 * 1024 * 1024,
+            max_ipc_request_bytes: 256 * 1024 * 1024,
+            max_ipc_response_bytes: 512 * 1024 * 1024,
             os_limits: OsSandboxLimits {
-                max_memory_bytes: 512 * 1024 * 1024,
+                max_memory_bytes: 1024 * 1024 * 1024,
                 max_cpu_seconds: 15,
                 max_open_files: 16,
             },
@@ -50,16 +50,16 @@ impl SandboxPolicy {
         }
     }
 
-    /// Elevated confinement policy (`60 s`, `1.5 GiB` RAM) still running with zero OS permissions.
+    /// Elevated confinement policy (`60 s`, `2 GiB` RAM) still running with zero OS permissions.
     #[must_use]
     pub const fn elevated() -> Self {
         Self {
             tier: RetryTier::Elevated,
             wall_timeout: Duration::from_secs(60),
-            max_ipc_request_bytes: 256 * 1024 * 1024,
-            max_ipc_response_bytes: 512 * 1024 * 1024,
+            max_ipc_request_bytes: 512 * 1024 * 1024,
+            max_ipc_response_bytes: 1024 * 1024 * 1024,
             os_limits: OsSandboxLimits {
-                max_memory_bytes: 1536 * 1024 * 1024,
+                max_memory_bytes: 2048 * 1024 * 1024,
                 max_cpu_seconds: 60,
                 max_open_files: 16,
             },

@@ -537,12 +537,6 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
         synthesis_flags: u8,
         glyphs: &[PositionedGlyph],
     ) {
-        if self.cid_ctx.is_some() {
-            self.diagnostics.record(
-                FidelityDiagnosticKind::FontOutlineFallbackVariable,
-                "variable_font",
-            );
-        }
         self.draw_glyph_run_outlined_inner(font_key, size_pt, color, synthesis_flags, &[], glyphs);
     }
 

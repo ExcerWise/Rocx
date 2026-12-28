@@ -45,6 +45,7 @@ fn reconstruct(lines: &[&str]) -> String {
                 preceded_by_space: false,
                 followed_by_space: false,
                 from_actual_text: false,
+                invisible: false,
             }
         })
         .collect();

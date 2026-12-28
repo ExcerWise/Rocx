@@ -208,7 +208,7 @@ pub fn render_pdf_tsv(cases: &[PdfCaseResult]) -> String {
          worst_tile_ssim\tmax_pixel_diff_pct\tmin_text_sim\tzero_text_pages\t\
          new_schema_errs\tsemantic_diffs\tmissing_parts\tduration_ms\treason\t\
          max_x_shift_pt\tparity_debt\tfirst_import_text_sim\tordered_text_ratio\t\
-         roundtrip_text_match\tsandbox_outcome\ttraits\n",
+         roundtrip_text_match\tsandbox_outcome\ttraits\tobject_markers_match\n",
     );
     for case in cases {
         let (pb, pr, smatch, ssim, tile_ssim, pdiff, tsim, ztext, xshift) = match &case.visual {
@@ -251,6 +251,10 @@ pub fn render_pdf_tsv(cases: &[PdfCaseResult]) -> String {
             .text_roundtrip
             .as_ref()
             .map_or("-".to_owned(), |r| r.exact_match.to_string());
+        let obj_markers_match = case
+            .text_roundtrip
+            .as_ref()
+            .map_or("-".to_owned(), |r| r.object_markers_match.to_string());
         let sb_outcome = case
             .sandbox_outcome
             .map_or("-".to_owned(), |s| s.as_str().to_owned());
@@ -259,7 +263,7 @@ pub fn render_pdf_tsv(cases: &[PdfCaseResult]) -> String {
         let traits = sanitize_tsv_cell(&case.traits.join(","));
 
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t-\t-\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t-\t-\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             sanitize_tsv_cell(&case.fixture),
             sanitize_tsv_cell(&case.engine),
             sanitize_tsv_cell(&case.mode),
@@ -281,7 +285,8 @@ pub fn render_pdf_tsv(cases: &[PdfCaseResult]) -> String {
             ordered_sim,
             rt_match,
             sb_outcome,
-            traits
+            traits,
+            obj_markers_match
         ));
     }
     out

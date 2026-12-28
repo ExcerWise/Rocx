@@ -153,6 +153,38 @@ fn decodes_encodings_agl_and_font_names() {
         "Times New Roman"
     );
     assert_eq!(
+        normalize_font_family("*Microsoft Sans Serif-8537-Identity-H"),
+        "Microsoft Sans Serif"
+    );
+    assert_eq!(
+        normalize_font_family("*Times New Roman-Bold-5337-Identity-H"),
+        "Times New Roman"
+    );
+    assert_eq!(
+        normalize_font_family("*Times New Roman-Italic-1037-Identity-H"),
+        "Times New Roman"
+    );
+    assert_eq!(
+        normalize_font_family("*Arial-BoldItalic-6749-Identity-H"),
+        "Arial"
+    );
+    assert_eq!(
+        normalize_font_family("TimesNewRomanPS-BoldMT-Identity-H"),
+        "Times New Roman"
+    );
+    assert_eq!(
+        normalize_font_family(".SFNS-Regular_wdth_opsz110000_GRAD_wght"),
+        "SFNS"
+    );
+    assert_eq!(
+        normalize_font_family("BricolageGrotesque24pt-ExtraLight"),
+        "BricolageGrotesque24pt"
+    );
+    let long_utf8 = "Ä".repeat(40);
+    let clamped = normalize_font_family(&long_utf8);
+    assert_eq!(clamped.chars().count(), 31);
+    assert!(clamped.is_char_boundary(clamped.len()));
+    assert_eq!(
         infer_style_from_font_name("ABCDEF+Carlito-BoldItalic"),
         (true, true)
     );

@@ -242,6 +242,37 @@ impl WindowsChild {
         }
     }
 
+    fn peak_memory_bytes(&self) -> Option<u64> {
+        let mut peak = 0u64;
+        let mut ext: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        // SAFETY: `self.job` is a valid Win32 job handle and `ext` matches `JobObjectExtendedLimitInformation`.
+        let ok_job = unsafe {
+            QueryInformationJobObject(
+                self.job.as_raw(),
+                JobObjectExtendedLimitInformation,
+                (&mut ext as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION) as *mut c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                null_mut(),
+            )
+        };
+        if ok_job != 0 {
+            peak = peak.max(ext.PeakJobMemoryUsed as u64);
+            peak = peak.max(ext.PeakProcessMemoryUsed as u64);
+        }
+
+        let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { zeroed() };
+        counters.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        // SAFETY: `self.process` is a valid process handle and `counters` is sized via `cb`.
+        let ok_proc =
+            unsafe { K32GetProcessMemoryInfo(self.process.as_raw(), &mut counters, counters.cb) };
+        if ok_proc != 0 {
+            peak = peak.max(counters.PeakPagefileUsage as u64);
+            peak = peak.max(counters.PeakWorkingSetSize as u64);
+        }
+
+        (peak > 0).then_some(peak)
+    }
+
     fn job_user_time_ticks(&self) -> Option<i64> {
         let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { zeroed() };
         // SAFETY: `self.job` is a valid Win32 job handle and `info` matches `JobObjectBasicAccountingInformation`.
@@ -295,29 +326,19 @@ impl WindowsChild {
         if code == STILL_ACTIVE_CODE {
             return Ok(None);
         }
-        if self.killed_by_supervisor {
-            return Ok(Some(WorkerExitStatus::KilledBySupervisor));
-        }
-        if is_resource_limit_exit_code(code) {
-            return Ok(Some(WorkerExitStatus::KilledByLimit));
-        }
-        if code != 0
-            && self
-                .job_user_time_ticks()
-                .is_some_and(|ticks| ticks >= self.max_cpu_ticks)
-        {
-            return Ok(Some(WorkerExitStatus::KilledByLimit));
-        }
-        if let Some(rss) = self.current_rss_bytes()
-            && rss >= self.max_memory_bytes
-        {
-            return Ok(Some(WorkerExitStatus::KilledByLimit));
-        }
-        const RUST_OOM_EXIT: u32 = 0xC000_0409; // STATUS_STACK_BUFFER_OVERRUN / abort
-        if code >= 0xC000_0000 || code == RUST_OOM_EXIT {
-            return Ok(Some(WorkerExitStatus::TerminatedBySignal(code as i32)));
-        }
-        Ok(Some(WorkerExitStatus::Exited(code as i32)))
+        let cpu_exceeded = self
+            .job_user_time_ticks()
+            .is_some_and(|ticks| ticks >= self.max_cpu_ticks);
+        let rss_bytes = self.current_rss_bytes();
+        let peak_bytes = self.peak_memory_bytes();
+        Ok(Some(classify_windows_exit_status(
+            code,
+            self.killed_by_supervisor,
+            cpu_exceeded,
+            rss_bytes,
+            peak_bytes,
+            self.max_memory_bytes,
+        )))
     }
 
     pub(crate) fn terminate_hard(&mut self) -> Result<(), OsSandboxError> {
@@ -348,6 +369,38 @@ impl WindowsChild {
         }
         Ok(())
     }
+}
+
+fn classify_windows_exit_status(
+    code: u32,
+    killed_by_supervisor: bool,
+    cpu_exceeded: bool,
+    rss_bytes: Option<u64>,
+    peak_bytes: Option<u64>,
+    max_memory_bytes: u64,
+) -> WorkerExitStatus {
+    if killed_by_supervisor {
+        return WorkerExitStatus::KilledBySupervisor;
+    }
+    if is_resource_limit_exit_code(code) {
+        return WorkerExitStatus::KilledByLimit;
+    }
+    if code != 0 && cpu_exceeded {
+        return WorkerExitStatus::KilledByLimit;
+    }
+    if rss_bytes.is_some_and(|r| r >= max_memory_bytes)
+        || peak_bytes.is_some_and(|p| p >= max_memory_bytes)
+    {
+        return WorkerExitStatus::KilledByLimit;
+    }
+    const RUST_OOM_EXIT: u32 = 0xC000_0409; // STATUS_STACK_BUFFER_OVERRUN / abort
+    if code == RUST_OOM_EXIT && peak_bytes.is_some_and(|p| p >= max_memory_bytes / 2) {
+        return WorkerExitStatus::KilledByLimit;
+    }
+    if code >= 0xC000_0000 {
+        return WorkerExitStatus::TerminatedBySignal(code as i32);
+    }
+    WorkerExitStatus::Exited(code as i32)
 }
 
 mod grant_all_app;

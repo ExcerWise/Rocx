@@ -291,6 +291,31 @@ fn invisible_searchable_cid_emits_extractable_text_for_synthesized_and_variable_
             Some(&sem),
         );
         writer.replay_page(&page.commands, None).unwrap();
+        let diags = writer.take_diagnostics();
+        let synth_count = diags
+            .entries()
+            .iter()
+            .filter(|e| {
+                e.kind == rocx_contracts::FidelityDiagnosticKind::FontOutlineFallbackSynthesized
+            })
+            .map(|e| e.count)
+            .sum::<u32>();
+        let var_count = diags
+            .entries()
+            .iter()
+            .filter(|e| {
+                e.kind == rocx_contracts::FidelityDiagnosticKind::FontOutlineFallbackVariable
+            })
+            .map(|e| e.count)
+            .sum::<u32>();
+        assert_eq!(
+            synth_count, 2,
+            "expected 2 synthesized-style fallbacks: {diags:?}"
+        );
+        assert_eq!(
+            var_count, 1,
+            "expected only 1 variable-font fallback (no double count): {diags:?}"
+        );
     }
     pdf_page.finish();
     let pdf_bytes = doc.finish().unwrap();

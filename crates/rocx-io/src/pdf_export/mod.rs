@@ -3,6 +3,7 @@
 pub mod flattened;
 pub mod fonts;
 pub mod forms;
+mod ocr_layer;
 pub mod semantic;
 pub mod writer;
 
@@ -516,8 +517,13 @@ fn render_semantic_attempt(
 
     let mut image_cache: BTreeMap<u64, KrillaImage> = BTreeMap::new();
     let mut tag_tree = TagTree::new().with_lang(resolved_meta.language);
+    let ocr_by_page = ocr_layer::collect_ocr_layer_text_by_page(
+        input.ctx.package,
+        input.origins,
+        input.pages.len(),
+    );
 
-    for (page, page_sem) in input.pages.iter().zip(input.semantics.iter()) {
+    for (page_idx, (page, page_sem)) in input.pages.iter().zip(input.semantics.iter()).enumerate() {
         input.opts.cancel.check()?;
         let (width_f32, height_f32, page_settings) = validate_page_settings(page)?;
         let mut pdf_page = doc.start_page_with(page_settings);
@@ -560,6 +566,18 @@ fn render_semantic_attempt(
                 .with_compliance_profile(input.opts.pdf.compliance_profile);
                 writer.replay_page(&page.commands, tag_session.as_mut())?;
                 attempt_diagnostics.merge(&writer.take_diagnostics());
+            }
+            if let Some(ocr_paras) = ocr_by_page.get(&page_idx) {
+                ocr_layer::emit_ocr_layer_on_page(
+                    &mut surface,
+                    input.fonts,
+                    font_cache,
+                    outlined_fonts,
+                    embed_subset_fonts,
+                    ocr_paras,
+                    height_f32,
+                    &input.opts.cancel,
+                )?;
             }
             surface.finish();
         }

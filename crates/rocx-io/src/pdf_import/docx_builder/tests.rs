@@ -30,10 +30,12 @@ fn terminal_hyphen_retains_a_paragraph_gap() {
         bold: false,
         italic: false,
         underline: false,
+        hidden: false,
         color: Rgba8::BLACK,
     };
     let para = DocParagraph {
         heading_level: None,
+        is_ocr_layer: false,
         runs: vec![run],
         align: None,
         indent_left_pt: 0.0,
@@ -60,10 +62,12 @@ fn narrow_cells_fit_short_labels_across_color_runs() {
         bold: false,
         italic: false,
         underline: false,
+        hidden: false,
         color: Rgba8::BLACK,
     };
     let para = DocParagraph {
         heading_level: None,
+        is_ocr_layer: false,
         runs: vec![
             run.clone(),
             DocRun {
@@ -115,6 +119,7 @@ fn multi_paragraph_table_rows_keep_their_cell_reading_order_on_reflow() {
     use crate::pdf_import::structure::{DocTable, DocTableCell, DocTableRow};
     let para = DocParagraph {
         heading_level: None,
+        is_ocr_layer: false,
         runs: vec![],
         align: None,
         indent_left_pt: 0.0,
@@ -156,6 +161,7 @@ fn sanitizes_control_characters_in_font_family_and_basefont() {
         margins_pt: None,
         blocks: vec![DocBlock::Paragraph(DocParagraph {
             heading_level: None,
+            is_ocr_layer: false,
             runs: vec![DocRun {
                 text: "Hello".to_owned(),
                 font_family: "Evil\x01Font\x0B".to_owned(),
@@ -163,6 +169,7 @@ fn sanitizes_control_characters_in_font_family_and_basefont() {
                 bold: false,
                 italic: false,
                 underline: false,
+                hidden: false,
                 color: Rgba8::BLACK,
             }],
             align: None,
@@ -237,12 +244,15 @@ fn scales_page_margins_proportionally_on_narrow_or_short_pages() {
 
 #[test]
 fn emits_spacing_indent_tabs_underline_and_borders_in_ooxml_order() {
-    use crate::pdf_import::structure::{DocBorder, DocPageMargins, DocTable, DocTableCell, DocTableRow};
+    use crate::pdf_import::structure::{
+        DocBorder, DocPageMargins, DocTable, DocTableCell, DocTableRow,
+    };
 
     let opts = ImportOptions::default();
     let mut state = super::DocxBuildState::new(&opts, &[]);
     let para = DocParagraph {
         heading_level: None,
+        is_ocr_layer: false,
         runs: vec![
             DocRun {
                 text: "1.\tFirst item ".to_owned(),
@@ -251,6 +261,7 @@ fn emits_spacing_indent_tabs_underline_and_borders_in_ooxml_order() {
                 bold: false,
                 italic: false,
                 underline: false,
+                hidden: false,
                 color: Rgba8::BLACK,
             },
             DocRun {
@@ -260,6 +271,7 @@ fn emits_spacing_indent_tabs_underline_and_borders_in_ooxml_order() {
                 bold: false,
                 italic: false,
                 underline: true,
+                hidden: false,
                 color: Rgba8::rgb(0x05, 0x63, 0xC1),
             },
         ],
@@ -277,11 +289,23 @@ fn emits_spacing_indent_tabs_underline_and_borders_in_ooxml_order() {
         bottom_border: None,
     };
     state.append_paragraph(&para, false).unwrap();
-    assert!(state.body_xml.contains(r#"<w:pBdr><w:top w:val="single" w:sz="4" w:space="4" w:color="000000"/></w:pBdr>"#));
-    assert!(state.body_xml.contains(r#"<w:spacing w:before="40" w:after="2660" w:line="403" w:lineRule="atLeast"/>"#));
-    assert!(state.body_xml.contains(r#"<w:ind w:left="360" w:hanging="360"/>"#));
+    assert!(state.body_xml.contains(
+        r#"<w:pBdr><w:top w:val="single" w:sz="4" w:space="4" w:color="000000"/></w:pBdr>"#
+    ));
+    assert!(state.body_xml.contains(
+        r#"<w:spacing w:before="40" w:after="2660" w:line="403" w:lineRule="atLeast"/>"#
+    ));
+    assert!(
+        state
+            .body_xml
+            .contains(r#"<w:ind w:left="360" w:hanging="360"/>"#)
+    );
     assert!(state.body_xml.contains(r#"<w:jc w:val="both"/>"#));
-    assert!(state.body_xml.contains(r#"<w:t>1.</w:t><w:tab/><w:t xml:space="preserve">First item </w:t>"#));
+    assert!(
+        state
+            .body_xml
+            .contains(r#"<w:t>1.</w:t><w:tab/><w:t xml:space="preserve">First item </w:t>"#)
+    );
     assert!(state.body_xml.contains(r#"<w:u w:val="single"/>"#));
 
     let p_bdr = state.body_xml.find("<w:pBdr>").unwrap();
@@ -302,6 +326,7 @@ fn emits_spacing_indent_tabs_underline_and_borders_in_ooxml_order() {
                     v_merge: None,
                     paragraphs: vec![DocParagraph {
                         heading_level: None,
+                        is_ocr_layer: false,
                         runs: vec![DocRun {
                             text: "Left".to_owned(),
                             font_family: "Calibri".to_owned(),
@@ -309,6 +334,7 @@ fn emits_spacing_indent_tabs_underline_and_borders_in_ooxml_order() {
                             bold: false,
                             italic: false,
                             underline: false,
+                            hidden: false,
                             color: Rgba8::BLACK,
                         }],
                         align: Some("center"),
@@ -349,9 +375,17 @@ fn emits_spacing_indent_tabs_underline_and_borders_in_ooxml_order() {
     };
     let mut t_state = super::DocxBuildState::new(&opts, &[]);
     t_state.append_table(&table, &opts, 595.3).unwrap();
-    assert!(t_state.body_xml.contains(r#"<w:tblInd w:w="200" w:type="dxa"/>"#));
+    assert!(
+        t_state
+            .body_xml
+            .contains(r#"<w:tblInd w:w="200" w:type="dxa"/>"#)
+    );
     assert!(t_state.body_xml.contains(r#"<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="000000"/></w:tcBorders>"#));
-    assert!(t_state.body_xml.contains(r#"<w:spacing w:before="80" w:after="0" w:line="240" w:lineRule="auto"/>"#));
+    assert!(
+        t_state
+            .body_xml
+            .contains(r#"<w:spacing w:before="80" w:after="0" w:line="240" w:lineRule="auto"/>"#)
+    );
     assert!(!t_state.body_xml.contains("<w:tblCellMar>"));
 
     let doc_xml = super::build_document_xml_with_margins(
@@ -391,6 +425,7 @@ fn story_ending_table_emits_compact_trailing_paragraph_without_repair_warning() 
                     v_merge: None,
                     paragraphs: vec![DocParagraph {
                         heading_level: None,
+                        is_ocr_layer: false,
                         runs: vec![DocRun {
                             text: "Signature".to_owned(),
                             font_family: "Calibri".to_owned(),
@@ -398,6 +433,7 @@ fn story_ending_table_emits_compact_trailing_paragraph_without_repair_warning() 
                             bold: false,
                             italic: false,
                             underline: false,
+                            hidden: false,
                             color: Rgba8::BLACK,
                         }],
                         align: Some("center"),
@@ -419,7 +455,9 @@ fn story_ending_table_emits_compact_trailing_paragraph_without_repair_warning() 
     };
     let res = build_docx_from_structure(&doc, &ImportOptions::default()).expect("build");
     assert!(
-        !res.warnings.iter().any(|w| w.kind == ImportWarningKind::Repair),
+        !res.warnings
+            .iter()
+            .any(|w| w.kind == ImportWarningKind::Repair),
         "unexpected repair warning: {:?}",
         res.warnings
     );
@@ -431,6 +469,7 @@ fn terminal_hyphen_retains_gap_even_with_explicit_line_spacing() {
     let mut state = super::DocxBuildState::new(&opts, &[]);
     let para = DocParagraph {
         heading_level: None,
+        is_ocr_layer: false,
         runs: vec![DocRun {
             text: "correspond-".to_owned(),
             font_family: "Calibri".to_owned(),
@@ -438,6 +477,7 @@ fn terminal_hyphen_retains_gap_even_with_explicit_line_spacing() {
             bold: false,
             italic: false,
             underline: false,
+            hidden: false,
             color: Rgba8::BLACK,
         }],
         align: None,
@@ -465,9 +505,10 @@ fn terminal_hyphen_retains_gap_even_with_explicit_line_spacing() {
 fn heading_preserves_style_after_spacing_and_emits_suppress_auto_hyphens_for_slash_and_endash() {
     let opts = ImportOptions::default();
     let mut state = super::DocxBuildState::new(&opts, &[]);
-    let make_para = |text: &str, heading_level: Option<u8>, line_spacing_pt: Option<f64>| {
-        DocParagraph {
+    let make_para =
+        |text: &str, heading_level: Option<u8>, line_spacing_pt: Option<f64>| DocParagraph {
             heading_level,
+            is_ocr_layer: false,
             runs: vec![DocRun {
                 text: text.to_owned(),
                 font_family: "Calibri".to_owned(),
@@ -475,6 +516,7 @@ fn heading_preserves_style_after_spacing_and_emits_suppress_auto_hyphens_for_sla
                 bold: false,
                 italic: false,
                 underline: false,
+                hidden: false,
                 color: Rgba8::BLACK,
             }],
             align: None,
@@ -486,8 +528,7 @@ fn heading_preserves_style_after_spacing_and_emits_suppress_auto_hyphens_for_sla
             space_after_pt: 0.0,
             top_border: None,
             bottom_border: None,
-        }
-    };
+        };
     let heading = make_para("Section", Some(3), Some(12.6));
     state.append_paragraph(&heading, false).unwrap();
     assert!(
@@ -511,7 +552,9 @@ fn heading_preserves_style_after_spacing_and_emits_suppress_auto_hyphens_for_sla
     let mut spaced_heading = make_para("p", Some(3), Some(12.0));
     spaced_heading.space_after_pt = 18.0;
     let mut heading_state = super::DocxBuildState::new(&opts, &[]);
-    heading_state.append_paragraph(&spaced_heading, false).unwrap();
+    heading_state
+        .append_paragraph(&spaced_heading, false)
+        .unwrap();
     assert!(
         heading_state.body_xml.contains(r#"w:after="360""#),
         "expected heading with >12pt gap to emit w:after=360: {}",
@@ -526,6 +569,7 @@ fn emits_bidi_and_suppress_auto_hyphens_and_borderless_cell_margins_in_schema_or
     let opts = ImportOptions::default();
     let make_para = |text: &str| DocParagraph {
         heading_level: None,
+        is_ocr_layer: false,
         runs: vec![DocRun {
             text: text.to_owned(),
             font_family: "Calibri".to_owned(),
@@ -533,6 +577,7 @@ fn emits_bidi_and_suppress_auto_hyphens_and_borderless_cell_margins_in_schema_or
             bold: false,
             italic: false,
             underline: false,
+            hidden: false,
             color: Rgba8::BLACK,
         }],
         align: None,
@@ -558,7 +603,9 @@ fn emits_bidi_and_suppress_auto_hyphens_and_borderless_cell_margins_in_schema_or
 
     // 2. LTR paragraph with braces/parens emits <w:suppressAutoHyphens/> and no <w:bidi/>.
     let mut ltr_state = super::DocxBuildState::new(&opts, &[]);
-    ltr_state.append_paragraph(&make_para("\\textcolor{ins}"), false).unwrap();
+    ltr_state
+        .append_paragraph(&make_para("\\textcolor{ins}"), false)
+        .unwrap();
     assert!(ltr_state.body_xml.contains("<w:suppressAutoHyphens/>"));
     assert!(!ltr_state.body_xml.contains("<w:bidi/>"));
 
@@ -622,7 +669,10 @@ fn emits_bidi_and_suppress_auto_hyphens_and_borderless_cell_margins_in_schema_or
     assert!(super::paragraph_needs_boundary_gap(&p_slash, Some(&p_or)));
     assert!(super::paragraph_needs_boundary_gap(&p_log, Some(&p_pdf)));
     assert!(super::paragraph_needs_boundary_gap(&p_cmt, Some(&p_uns)));
-    assert!(!super::paragraph_needs_boundary_gap(&make_para("Hello."), Some(&make_para("World."))));
+    assert!(!super::paragraph_needs_boundary_gap(
+        &make_para("Hello."),
+        Some(&make_para("World."))
+    ));
 
     let mut gap_state = super::DocxBuildState::new(&opts, &[]);
     gap_state.append_paragraph(&p_slash, true).unwrap();

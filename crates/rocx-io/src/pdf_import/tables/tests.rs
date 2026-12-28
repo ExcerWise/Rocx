@@ -165,6 +165,7 @@ fn make_span(text: &str, x0: f64, x1: f64, y: f64, fs: f64, bold: bool) -> Extra
         preceded_by_space: false,
         followed_by_space: false,
         from_actual_text: false,
+        invisible: false,
     }
 }
 

@@ -99,12 +99,23 @@ pub(super) const fn decode_pdf_doc_encoding(code: u8) -> Option<char> {
     }
 }
 
-/// Strips subset prefixes (`ABCDEF+`), control characters, and style suffixes to produce a clean Word family name.
+/// Strips subset prefixes (`ABCDEF+`), leading marker characters, CID/variable suffixes,
+/// control characters, and style suffixes to produce a clean ECMA-376 Word family name (`<= 31` chars).
 #[must_use]
 pub fn normalize_font_family(raw: &str) -> String {
     let scrubbed: String = raw.chars().filter(|c| !c.is_control()).collect();
     let without_subset = strip_subset_prefix(scrubbed.trim());
-    let mut base = without_subset.trim();
+    let mut base = without_subset
+        .trim()
+        .trim_start_matches(['*', '.', ' '])
+        .trim();
+
+    if let Some(axis_pos) = find_variable_axis_suffix(base) {
+        let candidate = base[..axis_pos].trim_end_matches(['-', ',', '_', ' ']);
+        if !candidate.is_empty() {
+            base = candidate;
+        }
+    }
 
     let style_suffixes = [
         "-BoldItalic",
@@ -116,6 +127,20 @@ pub fn normalize_font_family(raw: &str) -> String {
         "-ExtraBold",
         "-SemiBold",
         "-DemiBold",
+        "-ExtraLight",
+        "-UltraLight",
+        "-SemiLight",
+        "-ExtraBlack",
+        "-UltraBlack",
+        "-Hairline",
+        "-Condensed",
+        "-Expanded",
+        "-Narrow",
+        ",ExtraLight",
+        ",UltraLight",
+        ",Thin",
+        ",Light",
+        ",Medium",
         "-Bold",
         ",Bold",
         "-Italic",
@@ -127,9 +152,12 @@ pub fn normalize_font_family(raw: &str) -> String {
         "-Roman",
         "-Medium",
         "-Light",
+        "-Thin",
         "-Book",
         "-Black",
         "-Heavy",
+        "-Demi",
+        "-Semi",
         "BoldItalic",
         "BoldOblique",
         "Bold",
@@ -139,6 +167,30 @@ pub fn normalize_font_family(raw: &str) -> String {
     ];
     loop {
         let mut stripped = false;
+        for cid_suffix in ["-Identity-H", "-Identity-V", "_Identity-H", "_Identity-V"] {
+            if base.len() > cid_suffix.len() && ends_with_ascii_ci(base, cid_suffix) {
+                let candidate =
+                    base[..base.len() - cid_suffix.len()].trim_end_matches(['-', ',', '_', ' ']);
+                if !candidate.is_empty() {
+                    base = candidate;
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if stripped {
+            continue;
+        }
+        if let Some(dash_pos) = base.rfind('-') {
+            let tail = &base[dash_pos + 1..];
+            if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+                let candidate = base[..dash_pos].trim_end_matches(['-', ',', ' ']);
+                if !candidate.is_empty() {
+                    base = candidate;
+                    continue;
+                }
+            }
+        }
         for suffix in ["PSMT", "MT", "PS"] {
             if base.len() > suffix.len() && base.ends_with(suffix) {
                 let candidate = base[..base.len() - suffix.len()].trim_end_matches(['-', ',']);
@@ -164,12 +216,33 @@ pub fn normalize_font_family(raw: &str) -> String {
         }
     }
 
-    let cleaned = base.trim_matches(['-', ',', ' ']);
-    canonical_family_alias(if cleaned.is_empty() {
+    let cleaned = base.trim_matches(['-', ',', ' ', '*', '.']);
+    let aliased = canonical_family_alias(if cleaned.is_empty() {
         without_subset
     } else {
         cleaned
-    })
+    });
+    clamp_ooxml_font_family(&aliased)
+}
+
+fn find_variable_axis_suffix(name: &str) -> Option<usize> {
+    const MARKERS: &[&str] = &["_wdth", "_opsz", "_wght", "_GRAD", "_ital", "_slnt"];
+    MARKERS.iter().filter_map(|m| name.find(m)).min()
+}
+
+/// Clamps a Word `w:rFonts` family name to ECMA-376's 31-character limit on a UTF-8 boundary.
+pub(crate) fn clamp_ooxml_font_family(name: &str) -> String {
+    const MAX_WML_FONT_NAME_CHARS: usize = 31;
+    let trimmed = name.trim();
+    if trimmed.chars().count() <= MAX_WML_FONT_NAME_CHARS {
+        return trimmed.to_owned();
+    }
+    trimmed
+        .chars()
+        .take(MAX_WML_FONT_NAME_CHARS)
+        .collect::<String>()
+        .trim_end_matches(['-', ',', '_', ' '])
+        .to_owned()
 }
 
 /// Infers `(bold, italic)` flags from a PostScript/PDF font name.

@@ -70,7 +70,9 @@ fn mirror_bracket(ch: char) -> char {
 }
 
 fn is_rtl_actual_text_paren_line(spans: &[IndexedSpan<'_>]) -> bool {
-    let mut iter = spans.iter().filter(|item| !item.span.text.trim().is_empty());
+    let mut iter = spans
+        .iter()
+        .filter(|item| !item.span.text.trim().is_empty());
     let Some(first) = iter.next() else {
         return false;
     };
@@ -152,7 +154,9 @@ fn preceding_strong_is_al_units(units: &[VisualUnit<'_>], idx: usize) -> bool {
     false
 }
 
-pub(super) fn build_rtl_runs_from_visual_spans(spans: &[IndexedSpan<'_>]) -> (Vec<DocRun>, Vec<f64>) {
+pub(super) fn build_rtl_runs_from_visual_spans(
+    spans: &[IndexedSpan<'_>],
+) -> (Vec<DocRun>, Vec<f64>) {
     if spans.is_empty() {
         return (Vec::new(), Vec::new());
     }
@@ -621,6 +625,7 @@ fn append_unit_to_runs(
         let style_match = last.bold == unit.span.bold
             && last.italic == unit.span.italic
             && last.underline == unit.underlined
+            && last.hidden == unit.span.invisible
             && last.color == unit.span.color
             && last.font_family == unit.span.font_family
             && (last.font_size_pt - unit.span.font_size_pt).abs() <= 0.4;
@@ -642,6 +647,7 @@ fn append_unit_to_runs(
         bold: unit.span.bold,
         italic: unit.span.italic,
         underline: unit.underlined,
+        hidden: unit.span.invisible,
         color: unit.span.color,
     });
 }

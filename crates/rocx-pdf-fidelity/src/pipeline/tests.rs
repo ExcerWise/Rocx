@@ -37,6 +37,10 @@ fn key_slug_and_io_error_classification_work() {
         PdfSandboxOutcome::UnsupportedOrCorrupt
     );
     assert_eq!(
+        classify_io_error("PDF import error: missing %PDF- header within leading 1024 bytes").0,
+        PdfSandboxOutcome::UnsupportedOrCorrupt
+    );
+    assert_eq!(
         classify_io_error("unexpected internal failure").0,
         PdfSandboxOutcome::CrashOrError
     );

@@ -81,6 +81,8 @@ pub struct ExtractedGlyphSpan {
     pub followed_by_space: bool,
     /// `true` when extracted from a `/Span << /ActualText ... >>` marked-content frame (logical Unicode order).
     pub from_actual_text: bool,
+    /// `true` when drawn with `3 Tr` (`DrawMode::Invisible`) or zero opacity (searchable OCR layer).
+    pub invisible: bool,
 }
 
 /// Axis-aligned horizontal or vertical stroke or thin filled rule in top-down page points.
@@ -374,13 +376,6 @@ impl<'p> PdfExtractDevice<'p> {
         None
     }
 
-    fn consume_invisible_text_op(&mut self, glyph_run: &GlyphRun<'_, '_>) {
-        let run_codes: Vec<u32> = glyph_run.glyphs().iter().map(|g| g.char_code()).collect();
-        if !run_codes.is_empty() {
-            let _ = self.match_text_op_font(&run_codes);
-        }
-    }
-
     fn record_path_budget(&mut self) -> bool {
         self.path_count = self.path_count.saturating_add(1);
         if self.path_count > MAX_PDF_PATHS_PER_PAGE {
@@ -405,11 +400,16 @@ impl<'p> PdfExtractDevice<'p> {
         self.spans.push(span);
     }
 
-    fn append_glyph_run(&mut self, glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) {
+    fn append_glyph_run(
+        &mut self,
+        glyph_run: &GlyphRun<'_, '_>,
+        props: &DrawProps<'_>,
+        invisible: bool,
+    ) {
         let run_codes: Vec<u32> = glyph_run.glyphs().iter().map(|g| g.char_code()).collect();
         let matched_font = self.match_text_op_font(&run_codes).cloned();
         let color = paint_to_rgba(&props.paint, self.current_group_opacity());
-        if color.a == 0 {
+        if !invisible && color.a == 0 {
             return;
         }
 
@@ -420,6 +420,7 @@ impl<'p> PdfExtractDevice<'p> {
                 props,
                 matched_font.as_ref(),
                 color,
+                invisible,
             );
             return;
         }
@@ -476,6 +477,7 @@ impl<'p> PdfExtractDevice<'p> {
                         bold,
                         italic,
                         color,
+                        invisible,
                     },
                 )
             {
@@ -506,6 +508,7 @@ impl<'p> PdfExtractDevice<'p> {
                     preceded_by_space,
                     followed_by_space: false,
                     from_actual_text: false,
+                    invisible,
                 });
             }
         }
@@ -522,6 +525,7 @@ impl<'p> PdfExtractDevice<'p> {
         props: &DrawProps<'_>,
         matched_font: Option<&PdfFontDecoder>,
         color: Rgba8,
+        invisible: bool,
     ) {
         for glyph in glyph_run.glyphs() {
             self.glyph_count = self.glyph_count.saturating_add(1);
@@ -541,7 +545,15 @@ impl<'p> PdfExtractDevice<'p> {
             let bounds = glyph_page_bounds(glyph, full_t, font_size_pt);
             let (font_family, bold, italic) = resolve_glyph_style(glyph, matched_font);
             if let Some(frame) = self.marked_content_stack.get_mut(frame_idx) {
-                frame.record_glyph_box(bounds, font_size_pt, font_family, bold, italic, color);
+                frame.record_glyph_box(marked_content::GlyphBoxMeta {
+                    bounds,
+                    font_size_pt,
+                    font_family,
+                    bold,
+                    italic,
+                    color,
+                    invisible,
+                });
             }
         }
     }
@@ -698,9 +710,11 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
         if self.error.is_some() {
             return;
         }
-        if matches!(draw_mode, DrawMode::Invisible) {
-            self.consume_invisible_text_op(glyph_run);
+        let color = paint_to_rgba(&props.paint, self.current_group_opacity());
+        let is_invisible = matches!(draw_mode, DrawMode::Invisible) || color.a == 0;
+        if is_invisible {
             self.last_fill_sig = None;
+            self.append_glyph_run(glyph_run, &props, true);
             return;
         }
 
@@ -721,7 +735,7 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
             }
         }
 
-        self.append_glyph_run(glyph_run, &props);
+        self.append_glyph_run(glyph_run, &props, false);
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
@@ -848,6 +862,7 @@ struct SpanCandidate<'a> {
     bold: bool,
     italic: bool,
     color: Rgba8,
+    invisible: bool,
 }
 
 #[cfg(test)]

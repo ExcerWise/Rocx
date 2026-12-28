@@ -24,8 +24,11 @@ pub fn import_pdf_to_docx(bytes: &[u8], opts: &ImportOptions) -> Result<ImportRe
     }
 
     // Always pre-guard against `hayro::fallback` / `XRef::repair` O(N^2) and 512x CPU DoS
-    // before entering `hayro_syntax::Pdf::new`.
-    guard_fallback_dos(bytes, &opts.cancel)?;
+    // before entering `hayro_syntax::Pdf::new`, except when strict preflight verified a clean
+    // classic xref chain whose root catalog `hayro::root_xref` loads directly without fallback.
+    if !matches!(xref_status, XrefEncryptCheck::CleanChain { .. }) {
+        guard_fallback_dos(bytes, &opts.cancel)?;
+    }
 
     let pdf_data = Arc::new(bytes.to_vec());
     let pdf = match Pdf::new(Arc::clone(&pdf_data)) {

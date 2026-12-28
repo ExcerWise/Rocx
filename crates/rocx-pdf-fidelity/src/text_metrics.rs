@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 const MIN_NONEMPTY_BASELINE_CHARS: usize = 5;
 const MAX_LCS_TOKENS: usize = 400;
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Comparison between text extracted directly from the source PDF and Rocx's first import.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FirstImportTextComparison {
@@ -17,6 +21,8 @@ pub struct FirstImportTextComparison {
     pub ordered_match_ratio: f64,
     pub exact_match: bool,
     pub scanned_baseline: bool,
+    #[serde(default)]
+    pub imported_object_markers: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_diff_excerpt: Option<String>,
 }
@@ -28,11 +34,31 @@ pub struct TextRoundtripComparison {
     pub reload_chars: usize,
     pub exact_match: bool,
     pub token_dice: f64,
+    #[serde(default)]
+    pub first_import_object_markers: usize,
+    #[serde(default)]
+    pub reload_object_markers: usize,
+    #[serde(default = "default_true")]
+    pub object_markers_match: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_diff_excerpt: Option<String>,
 }
 
-/// Extracts whitespace-collapsed story text matching `corpus_roundtrip.rs`.
+/// Counts `U+FFFC` (`\u{FFFC}`) inline object/image placeholders in `package`.
+#[must_use]
+pub fn package_object_marker_count(package: &OoxmlPackage) -> usize {
+    let digest = semantic_digest(package);
+    digest
+        .stories
+        .iter()
+        .flat_map(|story| story.paragraphs.iter())
+        .flat_map(|paragraph| paragraph.text.chars())
+        .filter(|&ch| ch == '\u{FFFC}')
+        .count()
+}
+
+/// Extracts whitespace-collapsed story text matching `corpus_roundtrip.rs`, excluding `U+FFFC`
+/// object/image placeholders (tracked separately via [`package_object_marker_count`]).
 #[must_use]
 pub fn normalized_package_text(package: &OoxmlPackage) -> String {
     let digest = semantic_digest(package);
@@ -42,7 +68,8 @@ pub fn normalized_package_text(package: &OoxmlPackage) -> String {
         .flat_map(|story| story.paragraphs.iter())
         .map(|paragraph| paragraph.text.as_str())
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+        .replace('\u{FFFC}', " ");
     normalize_text(&joined)
 }
 
@@ -54,7 +81,9 @@ pub fn compare_first_import_text(
 ) -> FirstImportTextComparison {
     let before = normalize_text(baseline_raw);
     let after = normalized_package_text(package);
-    compare_first_import_normalized(&before, &after)
+    let mut cmp = compare_first_import_normalized(&before, &after);
+    cmp.imported_object_markers = package_object_marker_count(package);
+    cmp
 }
 
 /// Compares normalized source PDF text against normalized first-import text.
@@ -83,6 +112,7 @@ pub fn compare_first_import_normalized(before: &str, after: &str) -> FirstImport
             ordered_match_ratio: token_dice,
             exact_match,
             scanned_baseline: true,
+            imported_object_markers: 0,
             first_diff_excerpt: None,
         };
     }
@@ -101,6 +131,7 @@ pub fn compare_first_import_normalized(before: &str, after: &str) -> FirstImport
         ordered_match_ratio,
         exact_match,
         scanned_baseline: false,
+        imported_object_markers: 0,
         first_diff_excerpt,
     }
 }
@@ -113,7 +144,13 @@ pub fn compare_roundtrip_text(
 ) -> TextRoundtripComparison {
     let before = normalized_package_text(first_import);
     let after = normalized_package_text(reloaded);
-    compare_roundtrip_normalized(&before, &after)
+    let first_import_object_markers = package_object_marker_count(first_import);
+    let reload_object_markers = package_object_marker_count(reloaded);
+    let mut cmp = compare_roundtrip_normalized(&before, &after);
+    cmp.first_import_object_markers = first_import_object_markers;
+    cmp.reload_object_markers = reload_object_markers;
+    cmp.object_markers_match = first_import_object_markers == reload_object_markers;
+    cmp
 }
 
 /// Compares normalized first-import text against normalized reloaded text.
@@ -129,6 +166,9 @@ pub fn compare_roundtrip_normalized(before: &str, after: &str) -> TextRoundtripC
         reload_chars,
         exact_match,
         token_dice,
+        first_import_object_markers: 0,
+        reload_object_markers: 0,
+        object_markers_match: true,
         first_diff_excerpt,
     }
 }

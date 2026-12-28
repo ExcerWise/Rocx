@@ -405,6 +405,7 @@ pub(super) fn classify_io_error(detail: &str) -> (PdfSandboxOutcome, String) {
         || lower.contains("unsupported")
         || lower.contains("unrecognized")
         || lower.contains("zero pages")
+        || lower.contains("missing %pdf-")
     {
         PdfSandboxOutcome::UnsupportedOrCorrupt
     } else {
