@@ -157,3 +157,76 @@ fn regular_vanish_text_without_pdf_ocr_layer_is_not_exported_to_pdf() {
         "PdfOcrLayer text must be exported as searchable overlay: {reloaded_xml}"
     );
 }
+
+#[test]
+fn ocr_layer_preserves_multi_paragraph_order_hyphens_and_non_ascii_words() {
+    let ocr_lines = [
+        "REPU\u{00DF}LIKA E SHQIP\u{00CB}RIS\u{00CB}",
+        "UNIVERSITETI I ARTEVE",
+        "FIRST-LINE COVID-",
+        "SECOND-LINE 19",
+        "THIRD-LINE END",
+    ];
+    let doc = StructuredDocument {
+        page_width_pt: 612.0,
+        page_height_pt: 792.0,
+        margins_pt: None,
+        blocks: ocr_lines
+            .iter()
+            .map(|line| {
+                DocBlock::Paragraph(DocParagraph {
+                    heading_level: None,
+                    is_ocr_layer: true,
+                    runs: vec![DocRun {
+                        text: (*line).to_owned(),
+                        font_family: "Carlito".to_owned(),
+                        font_size_pt: 11.0,
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                        hidden: true,
+                        color: Rgba8::BLACK,
+                    }],
+                    align: None,
+                    indent_left_pt: 0.0,
+                    indent_hanging_pt: 0.0,
+                    indent_first_line_pt: 0.0,
+                    line_spacing_pt: None,
+                    space_before_pt: 0.0,
+                    space_after_pt: 0.0,
+                    top_border: None,
+                    bottom_border: None,
+                })
+            })
+            .collect(),
+        warnings: Vec::new(),
+    };
+    let built = build_docx_from_structure(&doc, &ImportOptions::default()).expect("build docx");
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let ctx = ExportContext {
+        package: &built.package,
+        layout: None,
+        fonts: Some(&fonts),
+    };
+    let (pdf_bytes, _) = export_document_to_pdf(&ctx, &ExportOptions::default()).expect("export");
+    let reloaded = import_pdf_to_docx(&pdf_bytes, &ImportOptions::default()).expect("reload");
+    let paras: Vec<String> = reloaded
+        .package
+        .main_part()
+        .root
+        .children
+        .iter()
+        .filter_map(|n| n.as_element())
+        .find(|e| e.kind == rocx_store::NodeKind::Body)
+        .into_iter()
+        .flat_map(|body| body.children.iter().filter_map(|n| n.as_element()))
+        .filter(|e| e.kind == rocx_store::NodeKind::Paragraph)
+        .map(|p| rocx_store::project_final_paragraph_text(p))
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+
+    assert_eq!(
+        paras, ocr_lines,
+        "OCR paragraphs must preserve exact order, hyphens, and non-ASCII words"
+    );
+}

@@ -517,3 +517,57 @@ fn rtl_or_actual_text_hyphen_span_sets_followed_by_space_without_mutating_text()
     );
     assert_eq!(spans[1].text, "1379");
 }
+
+#[test]
+fn shared_full_bfrange_tounicode_font_decodes_fast_across_pages() {
+    let tounicode = concat!(
+        "/CIDInit /ProcSet findresource begin\n",
+        "12 dict begin begincmap\n",
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+        "1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange\n",
+        "endcmap CMapName currentdict /CMap defineresource pop end end\n",
+    );
+    let cmap_obj = format!(
+        "<< /Length {} >>\nstream\n{tounicode}\nendstream",
+        tounicode.len()
+    );
+    let mut page_stream = String::new();
+    for i in 0..100 {
+        page_stream.push_str(&format!(
+            "BT /F1 10 Tf 1 0 0 1 72 {} Tm [<004100420043>] TJ ET\n",
+            720 - (i % 60) * 10
+        ));
+    }
+    let page_stream_obj = format!(
+        "<< /Length {} >>\nstream\n{page_stream}\nendstream",
+        page_stream.len()
+    );
+    let pdf_bytes = build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 8 0 R >> >> /Contents 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 8 0 R >> >> /Contents 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 8 0 R >> >> /Contents 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 8 0 R >> >> /Contents 7 0 R >>",
+        &page_stream_obj,
+        "<< /Type /Font /Subtype /Type0 /BaseFont /TestFont /Encoding /Identity-H /DescendantFonts [9 0 R] /ToUnicode 10 0 R >>",
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestFont >>",
+        &cmap_obj,
+    ]);
+    let pdf = Pdf::new(pdf_bytes).expect("valid full-bfrange pdf");
+    let start = std::time::Instant::now();
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    let elapsed = start.elapsed();
+    assert_eq!(pages.len(), 4);
+    for page in &pages {
+        assert!(
+            page.spans.iter().any(|s| s.text.contains("ABC")),
+            "expected decoded ABC, got {:?}",
+            page.spans.first()
+        );
+    }
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "shared full-bfrange extraction took too long: {elapsed:?}"
+    );
+}

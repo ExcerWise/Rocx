@@ -543,6 +543,47 @@ fn predecode_budget_shrinks_for_large_raw_media_packages_while_preserving_probes
 }
 
 #[test]
+fn package_wire_size_includes_xml_dom_beyond_raw_parts() {
+    use rocx_contracts::ResourceLimits;
+    use rocx_store::{
+        CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+        OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT, WML_NS, write_zip_deterministic,
+    };
+
+    let ct = format!(
+        r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let mut body = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body>"#);
+    for i in 0..200 {
+        body.push_str(&format!("<w:p><w:r><w:t>paragraph {i}</w:t></w:r></w:p>"));
+    }
+    body.push_str("</w:body></w:document>");
+    let bytes = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        ("word/document.xml".to_owned(), body.as_bytes()),
+    ])
+    .unwrap();
+    let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+    let raw_parts_bytes: usize = pkg
+        .raw_parts()
+        .values()
+        .fold(0usize, |acc, b| acc.saturating_add(b.len()));
+    let wire_bytes = crate::protocol::postcard_serialized_len(&pkg).expect("serialize package");
+    assert!(
+        wire_bytes > raw_parts_bytes,
+        "wire bytes ({wire_bytes}) must exceed raw parts ({raw_parts_bytes})"
+    );
+    let base = super::IPC_PREDECODE_HEADROOM_BYTES - wire_bytes;
+    let headroom_raw = super::effective_predecode_budget_bytes(base + raw_parts_bytes);
+    let headroom_wire = super::effective_predecode_budget_bytes(base + wire_bytes);
+    assert!(headroom_wire < headroom_raw);
+}
+
+#[test]
 fn svg_and_raster_validators_and_byte_estimators_cover_all_variants_and_bounds() {
     use rocx_paint_ir::{
         BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, ClipPathCommand,

@@ -1,6 +1,7 @@
 //! `hayro-interpret::Device` collector for PDF glyphs, axis-aligned rules, and raster images.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::BfString;
@@ -147,7 +148,7 @@ struct TextOpRecord {
 }
 
 struct OcgTracker {
-    inactive_ocgs: BTreeSet<(u32, i32)>,
+    inactive_ocgs: Arc<BTreeSet<(u32, i32)>>,
     visibility_stack: Vec<bool>,
 }
 
@@ -163,7 +164,7 @@ use self::walk_ops::{
 };
 
 struct StreamPrewalk {
-    fonts: Vec<PdfFontDecoder>,
+    fonts: Vec<Arc<PdfFontDecoder>>,
     font_index_by_key: BTreeMap<u128, usize>,
     text_ops: Vec<TextOpRecord>,
     form_invocations: usize,
@@ -172,14 +173,14 @@ struct StreamPrewalk {
 }
 
 impl StreamPrewalk {
-    fn new(xref: &XRef) -> Self {
+    fn new(inactive_ocgs: Arc<BTreeSet<(u32, i32)>>) -> Self {
         Self {
             fonts: Vec::new(),
             font_index_by_key: BTreeMap::new(),
             text_ops: Vec::new(),
             form_invocations: 0,
             op_count: 0,
-            ocg: OcgTracker::from_xref(xref),
+            ocg: OcgTracker::from_inactive(inactive_ocgs),
         }
     }
 
@@ -219,13 +220,25 @@ impl StreamPrewalk {
         Ok(())
     }
 
-    fn resolve_font_idx(&mut self, font_dict: &Dict<'_>) -> usize {
+    fn resolve_font_idx(
+        &mut self,
+        font_dict: &Dict<'_>,
+        doc_fonts: &mut BTreeMap<u128, Arc<PdfFontDecoder>>,
+    ) -> usize {
         let key = font_dict.cache_key();
         if let Some(&idx) = self.font_index_by_key.get(&key) {
             return idx;
         }
+        let decoder = match doc_fonts.get(&key) {
+            Some(cached) => Arc::clone(cached),
+            None => {
+                let parsed = Arc::new(PdfFontDecoder::from_dict(font_dict));
+                doc_fonts.insert(key, Arc::clone(&parsed));
+                parsed
+            }
+        };
         let idx = self.fonts.len();
-        self.fonts.push(PdfFontDecoder::from_dict(font_dict));
+        self.fonts.push(decoder);
         self.font_index_by_key.insert(key, idx);
         idx
     }
@@ -359,7 +372,7 @@ impl<'p> PdfExtractDevice<'p> {
             .fold(1.0_f32, |acc, a| (acc * a).clamp(0.0, 1.0))
     }
 
-    fn match_text_op_font(&mut self, run_codes: &[u32]) -> Option<&PdfFontDecoder> {
+    fn match_text_op_font(&mut self, run_codes: &[u32]) -> Option<usize> {
         let end = self
             .prewalk
             .text_ops
@@ -368,9 +381,7 @@ impl<'p> PdfExtractDevice<'p> {
         for idx in self.op_cursor..end {
             if self.prewalk.text_ops[idx].codes == run_codes {
                 self.op_cursor = idx + 1;
-                return self.prewalk.text_ops[idx]
-                    .font_idx
-                    .and_then(|fi| self.prewalk.fonts.get(fi));
+                return self.prewalk.text_ops[idx].font_idx;
             }
         }
         None
@@ -407,7 +418,11 @@ impl<'p> PdfExtractDevice<'p> {
         invisible: bool,
     ) {
         let run_codes: Vec<u32> = glyph_run.glyphs().iter().map(|g| g.char_code()).collect();
-        let matched_font = self.match_text_op_font(&run_codes).cloned();
+        let prewalk = self.prewalk;
+        let matched_font = self
+            .match_text_op_font(&run_codes)
+            .and_then(|fi| prewalk.fonts.get(fi))
+            .map(Arc::as_ref);
         let color = paint_to_rgba(&props.paint, self.current_group_opacity());
         if !invisible && color.a == 0 {
             return;
@@ -418,7 +433,7 @@ impl<'p> PdfExtractDevice<'p> {
                 frame_idx,
                 glyph_run,
                 props,
-                matched_font.as_ref(),
+                matched_font,
                 color,
                 invisible,
             );
@@ -444,7 +459,7 @@ impl<'p> PdfExtractDevice<'p> {
                 continue;
             }
 
-            let Some(text) = decode_glyph_unicode(glyph, matched_font.as_ref()) else {
+            let Some(text) = decode_glyph_unicode(glyph, matched_font) else {
                 continue;
             };
 
@@ -463,7 +478,7 @@ impl<'p> PdfExtractDevice<'p> {
             }
 
             let preceded_by_space = self.take_pending_space(baseline_y, gx0, font_size_pt);
-            let (font_family, bold, italic) = resolve_glyph_style(glyph, matched_font.as_ref());
+            let (font_family, bold, italic) = resolve_glyph_style(glyph, matched_font);
 
             if let Some(current) = open_span.as_mut()
                 && !preceded_by_space

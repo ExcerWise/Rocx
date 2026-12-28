@@ -151,6 +151,17 @@ pub struct DocTable {
     pub rows: Vec<DocTableRow>,
 }
 
+/// Per-section page geometry for mixed-size / mixed-orientation PDFs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DocSectionProps {
+    /// Page width in points.
+    pub page_width_pt: f64,
+    /// Page height in points.
+    pub page_height_pt: f64,
+    /// Inferred page margins in points when content bounds are available.
+    pub margins_pt: Option<DocPageMargins>,
+}
+
 /// Logical document block emitted by structural reconstruction.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DocBlock {
@@ -160,6 +171,8 @@ pub enum DocBlock {
     Image(DocImage),
     /// Reconstructed table.
     Table(DocTable),
+    /// Section break carrying the geometry of the following section.
+    SectionBreak(DocSectionProps),
 }
 
 /// Reconstructed document model ready for OOXML packaging.
@@ -305,6 +318,9 @@ mod page_blocks;
 use self::page_blocks::assign_box_region;
 pub use self::page_blocks::reconstruct_document;
 pub(super) use self::page_blocks::reconstruct_with_marks;
+pub(crate) use self::page_blocks::{
+    MAX_PDF_SECTIONS, group_page_section_ranges, has_mixed_page_sizes,
+};
 
 mod finalize_paragraph;
 pub(super) use self::finalize_paragraph::append_span_to_runs;

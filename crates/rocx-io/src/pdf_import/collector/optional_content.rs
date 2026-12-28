@@ -1,33 +1,30 @@
+use std::sync::Arc;
+
 use super::{
     Array, BASE_STATE, BTreeSet, D, Dict, Name, OC, OCGS, OCMD, OCPROPERTIES, OFF, ON, Object,
     OcgTracker, P, Resources, TYPE, XRef, apply_ocg_toggle_array,
 };
 
 impl OcgTracker {
-    pub(super) fn from_xref(xref: &XRef) -> Self {
+    pub(super) fn from_inactive(inactive_ocgs: Arc<BTreeSet<(u32, i32)>>) -> Self {
+        Self {
+            inactive_ocgs,
+            visibility_stack: Vec::new(),
+        }
+    }
+
+    pub(super) fn collect_inactive_ocgs(xref: &XRef) -> Arc<BTreeSet<(u32, i32)>> {
         if !xref.has_optional_content_groups() {
-            return Self {
-                inactive_ocgs: BTreeSet::new(),
-                visibility_stack: Vec::new(),
-            };
+            return Arc::new(BTreeSet::new());
         }
         let Some(catalog) = xref.get::<Dict<'_>>(xref.root_id()) else {
-            return Self {
-                inactive_ocgs: BTreeSet::new(),
-                visibility_stack: Vec::new(),
-            };
+            return Arc::new(BTreeSet::new());
         };
         let Some(oc_props) = catalog.get::<Dict<'_>>(OCPROPERTIES) else {
-            return Self {
-                inactive_ocgs: BTreeSet::new(),
-                visibility_stack: Vec::new(),
-            };
+            return Arc::new(BTreeSet::new());
         };
         let Some(config) = oc_props.get::<Dict<'_>>(D) else {
-            return Self {
-                inactive_ocgs: BTreeSet::new(),
-                visibility_stack: Vec::new(),
-            };
+            return Arc::new(BTreeSet::new());
         };
 
         let mut inactive = BTreeSet::new();
@@ -44,10 +41,7 @@ impl OcgTracker {
         apply_ocg_toggle_array(&config, ON, false, &mut inactive);
         apply_ocg_toggle_array(&config, OFF, true, &mut inactive);
 
-        Self {
-            inactive_ocgs: inactive,
-            visibility_stack: Vec::new(),
-        }
+        Arc::new(inactive)
     }
 
     pub(super) fn is_visible(&self) -> bool {

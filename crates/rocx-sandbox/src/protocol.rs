@@ -218,6 +218,10 @@ fn write_frame_header<W: Write>(
     })
 }
 
+pub(crate) fn postcard_serialized_len<T: Serialize>(value: &T) -> Option<usize> {
+    postcard::serialize_with_flavor(value, CountingFlavor::default()).ok()
+}
+
 #[derive(Default)]
 struct CountingFlavor {
     len: usize,

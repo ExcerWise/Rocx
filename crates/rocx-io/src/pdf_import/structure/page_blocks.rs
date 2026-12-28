@@ -12,6 +12,44 @@ use crate::pdf_import::tables::{detect_signature_rule_tables, detect_underline_r
 const DEFAULT_LINE_HEIGHT_FACTOR: f64 = 1.22;
 const MAX_PARAGRAPH_GAP_PT: f64 = 24.0;
 const MAX_SIGNATURE_GAP_PT: f64 = 240.0;
+const SECTION_SIZE_TOL_PT: f64 = 2.0;
+pub(crate) const MAX_PDF_SECTIONS: usize = 1_024;
+
+/// Groups contiguous PDF pages whose width/height stay within [`SECTION_SIZE_TOL_PT`].
+///
+/// Returns `(page_to_section, section_ranges)` where each range indexes `pages`.
+pub(crate) fn group_page_section_ranges(
+    pages: &[ExtractedPage],
+) -> (Vec<usize>, Vec<std::ops::Range<usize>>) {
+    if pages.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut page_to_section = Vec::with_capacity(pages.len());
+    let mut ranges = Vec::new();
+    let mut start = 0usize;
+    let mut ref_w = pages[0].width_pt;
+    let mut ref_h = pages[0].height_pt;
+    for (idx, page) in pages.iter().enumerate() {
+        let differs = (page.width_pt - ref_w).abs() > SECTION_SIZE_TOL_PT
+            || (page.height_pt - ref_h).abs() > SECTION_SIZE_TOL_PT;
+        if idx > 0 && differs && ranges.len() + 1 < MAX_PDF_SECTIONS {
+            ranges.push(start..idx);
+            start = idx;
+            ref_w = page.width_pt;
+            ref_h = page.height_pt;
+        }
+        page_to_section.push(ranges.len());
+    }
+    ranges.push(start..pages.len());
+    (page_to_section, ranges)
+}
+
+pub(crate) fn has_mixed_page_sizes(pages: &[ExtractedPage]) -> bool {
+    pages.windows(2).any(|w| {
+        (w[0].width_pt - w[1].width_pt).abs() > SECTION_SIZE_TOL_PT
+            || (w[0].height_pt - w[1].height_pt).abs() > SECTION_SIZE_TOL_PT
+    })
+}
 
 /// Reconstructs reading-order paragraphs, headings, and image blocks from extracted PDF pages.
 ///
@@ -54,12 +92,45 @@ pub(crate) fn reconstruct_with_marks(
     });
 
     let doc_body_pitch = refine_document_formatting(&mut positioned, body_font_size);
-    let margins_pt = infer_page_margins(pages, body_font_size, doc_body_pitch);
+    let mixed_sizes = has_mixed_page_sizes(pages);
+    let (page_to_section, section_props) = if mixed_sizes {
+        let (map, ranges) = group_page_section_ranges(pages);
+        let props: Vec<super::DocSectionProps> = ranges
+            .into_iter()
+            .map(|r| {
+                let slice = &pages[r];
+                super::DocSectionProps {
+                    page_width_pt: slice[0].width_pt,
+                    page_height_pt: slice[0].height_pt,
+                    margins_pt: infer_page_margins(slice, body_font_size, doc_body_pitch),
+                }
+            })
+            .collect();
+        (map, props)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let margins_pt = if mixed_sizes {
+        section_props.first().and_then(|s| s.margins_pt)
+    } else {
+        infer_page_margins(pages, body_font_size, doc_body_pitch)
+    };
 
     let heading_tiers = collect_heading_tiers(&positioned, body_font_size);
-    let mut blocks = Vec::with_capacity(positioned.len());
+    let mut blocks = Vec::with_capacity(positioned.len() + section_props.len());
+    let mut cur_section = 0usize;
     for item in positioned {
         cancel.check()?;
+        if mixed_sizes && let Some(&target_sec) = page_to_section.get(item.page_index) {
+            for s in (cur_section + 1)..=target_sec {
+                if let Some(&props) = section_props.get(s) {
+                    blocks.push(DocBlock::SectionBreak(props));
+                }
+            }
+            if target_sec > cur_section {
+                cur_section = target_sec;
+            }
+        }
         match item.block {
             PendingBlockKind::Paragraph(para) => {
                 let is_ocr_layer = is_ocr_pending_para(&para);
@@ -89,6 +160,11 @@ pub(crate) fn reconstruct_with_marks(
             PendingBlockKind::Table(table) => {
                 blocks.push(DocBlock::Table(table));
             }
+        }
+    }
+    if mixed_sizes {
+        for &props in section_props.iter().skip(cur_section + 1) {
+            blocks.push(DocBlock::SectionBreak(props));
         }
     }
 

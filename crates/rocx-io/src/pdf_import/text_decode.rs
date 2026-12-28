@@ -261,14 +261,36 @@ impl ToUnicodeMap {
     }
 
     fn insert_bfrange_span(&mut self, lo: u32, hi: u32, base_units: &[u16]) {
-        if hi < lo || base_units.is_empty() {
+        if hi < lo || base_units.is_empty() || self.map.len() >= MAX_TO_UNICODE_ENTRIES {
             return;
         }
         let span = hi.saturating_sub(lo).min(MAX_BF_RANGE_ENTRIES - 1);
+        if base_units.len() == 1 {
+            let base = u32::from(base_units[0]);
+            for step in 0..=span {
+                if self.map.len() >= MAX_TO_UNICODE_ENTRIES {
+                    break;
+                }
+                let next = base.saturating_add(step);
+                if next > u32::from(u16::MAX) {
+                    break;
+                }
+                if next == 0 {
+                    continue;
+                }
+                if let Some(ch) = char::from_u32(next) {
+                    self.map.insert(lo.saturating_add(step), ch.to_string());
+                }
+            }
+            return;
+        }
         let mut units = base_units.to_vec();
         let last_idx = units.len() - 1;
         let base_last = units[last_idx];
         for step in 0..=span {
+            if self.map.len() >= MAX_TO_UNICODE_ENTRIES {
+                break;
+            }
             let Some(next_unit) = u16::try_from(u32::from(base_last).saturating_add(step)).ok()
             else {
                 break;

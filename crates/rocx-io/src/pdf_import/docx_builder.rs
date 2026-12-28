@@ -14,8 +14,8 @@ use rocx_store::{
 };
 
 use crate::pdf_import::structure::{
-    DocBlock, DocBorder, DocImage, DocPageMargins, DocParagraph, DocRun, DocTable, DocTableVMerge,
-    StructuredDocument, is_no_space_boundary, is_rtl_runs,
+    DocBlock, DocBorder, DocImage, DocPageMargins, DocParagraph, DocRun, DocSectionProps, DocTable,
+    DocTableVMerge, StructuredDocument, is_no_space_boundary, is_rtl_runs,
 };
 use crate::{FormatId, ImportOptions, ImportResult, IoError};
 
@@ -83,9 +83,10 @@ impl<'a> DocxBuildState<'a> {
         &mut self,
         para: &DocParagraph,
         needs_boundary_gap: bool,
+        sect_pr_xml: Option<&str>,
     ) -> Result<(), IoError> {
         let mut out = String::new();
-        self.append_paragraph_into(para, &mut out, false, needs_boundary_gap)?;
+        self.append_paragraph_into(para, &mut out, false, needs_boundary_gap, sect_pr_xml)?;
         self.body_xml.push_str(&out);
         Ok(())
     }
@@ -96,8 +97,12 @@ impl<'a> DocxBuildState<'a> {
         out: &mut String,
         in_table: bool,
         needs_boundary_gap: bool,
+        sect_pr_xml: Option<&str>,
     ) -> Result<(), IoError> {
-        let ppr = build_paragraph_properties_xml(para, in_table, needs_boundary_gap);
+        let mut ppr = build_paragraph_properties_xml(para, in_table, needs_boundary_gap);
+        if let Some(sect_pr) = sect_pr_xml {
+            ppr.push_str(sect_pr);
+        }
 
         let mut runs_xml = String::new();
         for run in &para.runs {
@@ -228,6 +233,7 @@ impl<'a> DocxBuildState<'a> {
                             &mut cell_xml,
                             dense || has_cell_borders,
                             gap,
+                            None,
                         )?;
                     }
                     self.body_xml.push_str(&cell_xml);
@@ -240,7 +246,12 @@ impl<'a> DocxBuildState<'a> {
         Ok(())
     }
 
-    fn append_image(&mut self, img: &DocImage) -> Result<(), IoError> {
+    fn append_image(
+        &mut self,
+        img: &DocImage,
+        section: DocSectionProps,
+        sect_pr_xml: Option<&str>,
+    ) -> Result<(), IoError> {
         let new_total = self.total_media_bytes.saturating_add(img.png_bytes.len());
         if new_total > self.limits.max_memory_bytes || new_total > self.limits.max_package_bytes {
             return Err(IoError::LimitExceeded(
@@ -261,17 +272,24 @@ impl<'a> DocxBuildState<'a> {
         self.media.push((part_name, img.png_bytes.clone()));
         self.image_rels.push((rel_id.clone(), rel_target));
 
-        let (cx, cy) = compute_drawing_emu(img);
+        let (cx, cy) = compute_drawing_emu(img, section);
         let esc_name = escape_xml_attr(&file_name)?;
         let esc_rel = escape_xml_attr(&rel_id)?;
+        let ppr = sect_pr_xml
+            .map(|xml| format!("<w:pPr>{xml}</w:pPr>"))
+            .unwrap_or_default();
         let _ = write!(
             self.body_xml,
-            r#"<w:p><w:r><w:drawing xmlns:wp="{WP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:pic="{PIC_NS}"><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{doc_pr_id}" name="{esc_name}"/><a:graphic><a:graphicData uri="{PIC_NS}"><pic:pic><pic:nvPicPr><pic:cNvPr id="{doc_pr_id}" name="{esc_name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{esc_rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+            r#"<w:p>{ppr}<w:r><w:drawing xmlns:wp="{WP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:pic="{PIC_NS}"><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{doc_pr_id}" name="{esc_name}"/><a:graphic><a:graphicData uri="{PIC_NS}"><pic:pic><pic:nvPicPr><pic:cNvPr id="{doc_pr_id}" name="{esc_name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{esc_rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
         );
         Ok(())
     }
 
-    fn build_zip_bytes(&self, doc: &StructuredDocument) -> Result<Vec<u8>, IoError> {
+    fn build_zip_bytes(
+        &self,
+        trailing_section: DocSectionProps,
+        emit_next_page_type: bool,
+    ) -> Result<Vec<u8>, IoError> {
         let has_images = !self.media.is_empty();
         let content_types_xml = build_content_types_xml(has_images);
         let root_rels_xml = build_root_rels_xml();
@@ -281,12 +299,8 @@ impl<'a> DocxBuildState<'a> {
         } else {
             self.body_xml.as_str()
         };
-        let document_xml = build_document_xml_with_margins(
-            body,
-            doc.page_width_pt,
-            doc.page_height_pt,
-            doc.margins_pt,
-        );
+        let document_xml =
+            build_document_xml_for_section(body, trailing_section, emit_next_page_type);
         let styles_xml = build_styles_xml();
         let settings_xml = build_settings_xml();
 
@@ -329,20 +343,72 @@ pub fn build_docx_from_structure(
     opts.cancel.check()?;
     let mut state = DocxBuildState::new(opts, &doc.warnings);
 
-    for (idx, block) in doc.blocks.iter().enumerate() {
+    let mut active_section = DocSectionProps {
+        page_width_pt: doc.page_width_pt,
+        page_height_pt: doc.page_height_pt,
+        margins_pt: doc.margins_pt,
+    };
+    let mut emitted_sections = 0usize;
+    let mut idx = 0usize;
+    while idx < doc.blocks.len() {
         opts.cancel.check()?;
-        match block {
+        match &doc.blocks[idx] {
             DocBlock::Paragraph(para) => {
                 let next_para = match doc.blocks.get(idx + 1) {
                     Some(DocBlock::Paragraph(next)) => Some(next),
                     _ => None,
                 };
                 let gap = paragraph_needs_boundary_gap(para, next_para);
-                state.append_paragraph(para, gap)?;
+                if let Some(DocBlock::SectionBreak(next_sec)) = doc.blocks.get(idx + 1) {
+                    let sect_pr = build_sect_pr_xml(
+                        active_section.page_width_pt,
+                        active_section.page_height_pt,
+                        active_section.margins_pt,
+                        emitted_sections > 0,
+                    );
+                    state.append_paragraph(para, gap, Some(&sect_pr))?;
+                    emitted_sections += 1;
+                    active_section = *next_sec;
+                    idx += 2;
+                    continue;
+                }
+                state.append_paragraph(para, gap, None)?;
             }
-            DocBlock::Image(img) => state.append_image(img)?,
-            DocBlock::Table(table) => state.append_table(table, opts, doc.page_width_pt)?,
+            DocBlock::Image(img) => {
+                if let Some(DocBlock::SectionBreak(next_sec)) = doc.blocks.get(idx + 1) {
+                    let sect_pr = build_sect_pr_xml(
+                        active_section.page_width_pt,
+                        active_section.page_height_pt,
+                        active_section.margins_pt,
+                        emitted_sections > 0,
+                    );
+                    state.append_image(img, active_section, Some(&sect_pr))?;
+                    emitted_sections += 1;
+                    active_section = *next_sec;
+                    idx += 2;
+                    continue;
+                }
+                state.append_image(img, active_section, None)?;
+            }
+            DocBlock::Table(table) => {
+                state.append_table(table, opts, active_section.page_width_pt)?;
+            }
+            DocBlock::SectionBreak(next_sec) => {
+                let sect_pr = build_sect_pr_xml(
+                    active_section.page_width_pt,
+                    active_section.page_height_pt,
+                    active_section.margins_pt,
+                    emitted_sections > 0,
+                );
+                let _ = write!(
+                    state.body_xml,
+                    r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>{sect_pr}</w:pPr></w:p>"#
+                );
+                emitted_sections += 1;
+                active_section = *next_sec;
+            }
         }
+        idx += 1;
     }
     if matches!(doc.blocks.last(), Some(DocBlock::Table(_))) {
         state.body_xml.push_str(
@@ -351,7 +417,7 @@ pub fn build_docx_from_structure(
     }
 
     opts.cancel.check()?;
-    let zip_bytes = state.build_zip_bytes(doc)?;
+    let zip_bytes = state.build_zip_bytes(active_section, emitted_sections > 0)?;
     opts.cancel.check()?;
 
     let (package, pkg_warnings) = match OoxmlPackage::from_bytes(&zip_bytes, &opts.limits) {
@@ -639,7 +705,7 @@ const fn is_non_black_color(color: Rgba8) -> bool {
     color.r != 0 || color.g != 0 || color.b != 0
 }
 
-fn compute_drawing_emu(img: &DocImage) -> (i64, i64) {
+fn compute_drawing_emu(img: &DocImage, section: DocSectionProps) -> (i64, i64) {
     let raw_w = if img.width_pt.is_finite() && img.width_pt > 0.5 {
         img.width_pt * EMU_PER_PT
     } else {
@@ -652,10 +718,15 @@ fn compute_drawing_emu(img: &DocImage) -> (i64, i64) {
     };
     let mut w = raw_w.round().max(1.0) as i64;
     let mut h = raw_h.round().max(1.0) as i64;
+    let (max_w, max_h) = if section.page_width_pt > section.page_height_pt {
+        (MAX_INLINE_HEIGHT_EMU, MAX_INLINE_WIDTH_EMU)
+    } else {
+        (MAX_INLINE_WIDTH_EMU, MAX_INLINE_HEIGHT_EMU)
+    };
 
-    if w > MAX_INLINE_WIDTH_EMU || h > MAX_INLINE_HEIGHT_EMU {
-        let scale_w = MAX_INLINE_WIDTH_EMU as f64 / w as f64;
-        let scale_h = MAX_INLINE_HEIGHT_EMU as f64 / h as f64;
+    if w > max_w || h > max_h {
+        let scale_w = max_w as f64 / w as f64;
+        let scale_h = max_h as f64 / h as f64;
         let scale = scale_w.min(scale_h);
         w = ((w as f64) * scale).round().max(1.0) as i64;
         h = ((h as f64) * scale).round().max(1.0) as i64;
@@ -782,11 +853,45 @@ fn build_document_xml(body_xml: &str, page_width_pt: f64, page_height_pt: f64) -
     build_document_xml_with_margins(body_xml, page_width_pt, page_height_pt, None)
 }
 
+#[cfg(test)]
 fn build_document_xml_with_margins(
     body_xml: &str,
     page_width_pt: f64,
     page_height_pt: f64,
     margins: Option<DocPageMargins>,
+) -> String {
+    build_document_xml_for_section(
+        body_xml,
+        DocSectionProps {
+            page_width_pt,
+            page_height_pt,
+            margins_pt: margins,
+        },
+        false,
+    )
+}
+
+fn build_document_xml_for_section(
+    body_xml: &str,
+    section: DocSectionProps,
+    emit_next_page_type: bool,
+) -> String {
+    let sect_pr = build_sect_pr_xml(
+        section.page_width_pt,
+        section.page_height_pt,
+        section.margins_pt,
+        emit_next_page_type,
+    );
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}"><w:body>{body_xml}{sect_pr}</w:body></w:document>"#
+    )
+}
+
+fn build_sect_pr_xml(
+    page_width_pt: f64,
+    page_height_pt: f64,
+    margins: Option<DocPageMargins>,
+    emit_next_page_type: bool,
 ) -> String {
     let pg_w = page_width_twips(page_width_pt);
     let pg_h = (page_height_pt * TWIPS_PER_PT)
@@ -809,8 +914,18 @@ fn build_document_xml_with_margins(
         }
     };
     let mar_hf = (mar_top.min(mar_bottom) / 2).min(720);
+    let type_xml = if emit_next_page_type {
+        r#"<w:type w:val="nextPage"/>"#
+    } else {
+        ""
+    };
+    let orient_attr = if pg_w > pg_h {
+        r#" w:orient="landscape""#
+    } else {
+        ""
+    };
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}"><w:body>{body_xml}<w:sectPr><w:pgSz w:w="{pg_w}" w:h="{pg_h}"/><w:pgMar w:top="{mar_top}" w:right="{mar_right}" w:bottom="{mar_bottom}" w:left="{mar_left}" w:header="{mar_hf}" w:footer="{mar_hf}" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+        r#"<w:sectPr>{type_xml}<w:pgSz w:w="{pg_w}" w:h="{pg_h}"{orient_attr}/><w:pgMar w:top="{mar_top}" w:right="{mar_right}" w:bottom="{mar_bottom}" w:left="{mar_left}" w:header="{mar_hf}" w:footer="{mar_hf}" w:gutter="0"/></w:sectPr>"#
     )
 }
 

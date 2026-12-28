@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::PageMarks;
 use super::{
     ANNOTATION_HIDDEN, ANNOTATION_NO_VIEW, ANNOTS, AP, AS, AXIS_TOLERANCE_PT, ActiveForms, Affine,
@@ -6,7 +8,7 @@ use super::{
     ExtractedGlyphSpan, ExtractedPage, ExtractedRule, F, FillRunSignature, FilterType, Glyph,
     GlyphRun, ImageData, ImageEncoder, ImportOptions, InterpreterCache, InterpreterSettings,
     IoError, LumaData, MAX_PDF_FORM_DEPTH, MAX_PDF_STATE_DEPTH, MAX_RULE_THICKNESS_PT,
-    MIN_RULE_LENGTH_PT, N, Name, Object, Page, Paint, PathEl, Pdf, PdfExtractDevice,
+    MIN_RULE_LENGTH_PT, N, Name, Object, OcgTracker, Page, Paint, PathEl, Pdf, PdfExtractDevice,
     PdfFontDecoder, PdfRect, PngEncoder, Point, RECT, RESOURCES, Rect, Resources, Rgba8,
     SPACE_GAP_RATIO, SUBTYPE, Shape, SpanCandidate, Stream, StreamPrewalk, TypedInstruction,
     TypedIter, infer_style_from_font_name, interpret_page, normalize_font_family,
@@ -67,12 +69,23 @@ pub(crate) fn extract_pdf_pages_with_dropped_images(
         dropped_images: 0,
     };
 
+    let inactive_ocgs = OcgTracker::collect_inactive_ocgs(pdf.xref());
+    let mut doc_fonts: BTreeMap<u128, Arc<PdfFontDecoder>> = BTreeMap::new();
     let mut marks = Vec::with_capacity(pages.len());
     let mut extracted = Vec::with_capacity(pages.len());
     for (page_index, page) in pages.iter().enumerate() {
         opts.cancel.check()?;
-        let (page_out, page_marks) =
-            extract_single_page(page_index, page, pdf, &cache, &settings, opts, &mut budgets)?;
+        let (page_out, page_marks) = extract_single_page(
+            page_index,
+            page,
+            pdf,
+            &cache,
+            &settings,
+            opts,
+            &mut budgets,
+            &inactive_ocgs,
+            &mut doc_fonts,
+        )?;
         extracted.push(page_out);
         marks.push(page_marks);
     }
@@ -80,6 +93,7 @@ pub(crate) fn extract_pdf_pages_with_dropped_images(
     Ok((extracted, budgets.dropped_images, marks))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn extract_single_page<'a>(
     page_index: usize,
     page: &Page<'a>,
@@ -88,8 +102,10 @@ pub(super) fn extract_single_page<'a>(
     settings: &InterpreterSettings,
     opts: &ImportOptions,
     budgets: &mut CollectorBudgets,
+    inactive_ocgs: &Arc<BTreeSet<(u32, i32)>>,
+    doc_fonts: &mut BTreeMap<u128, Arc<PdfFontDecoder>>,
 ) -> Result<(ExtractedPage, PageMarks), IoError> {
-    let prewalk = prewalk_page_streams(page, opts)?;
+    let prewalk = prewalk_page_streams(page, opts, inactive_ocgs, doc_fonts)?;
     opts.cancel.check()?;
 
     let (width_f32, height_f32) = page.render_dimensions();
@@ -136,8 +152,10 @@ pub(super) fn extract_single_page<'a>(
 pub(super) fn prewalk_page_streams(
     page: &Page<'_>,
     opts: &ImportOptions,
+    inactive_ocgs: &Arc<BTreeSet<(u32, i32)>>,
+    doc_fonts: &mut BTreeMap<u128, Arc<PdfFontDecoder>>,
 ) -> Result<StreamPrewalk, IoError> {
-    let mut prewalk = StreamPrewalk::new(page.xref());
+    let mut prewalk = StreamPrewalk::new(Arc::clone(inactive_ocgs));
     let mut active_forms = ActiveForms::default();
     let resources = page.resources();
 
@@ -145,6 +163,7 @@ pub(super) fn prewalk_page_streams(
         page.typed_operations(),
         resources,
         &mut prewalk,
+        doc_fonts,
         &mut active_forms,
         None,
         opts,
@@ -170,6 +189,7 @@ pub(super) fn prewalk_page_streams(
                         &ap_stream,
                         resources,
                         &mut prewalk,
+                        doc_fonts,
                         &mut active_forms,
                         None,
                         opts,
@@ -200,6 +220,7 @@ pub(super) fn walk_ops<'a>(
     mut ops: TypedIter<'_>,
     resources: &Resources<'a>,
     prewalk: &mut StreamPrewalk,
+    doc_fonts: &mut BTreeMap<u128, Arc<PdfFontDecoder>>,
     active_forms: &mut ActiveForms,
     inherited_font: Option<usize>,
     opts: &ImportOptions,
@@ -232,7 +253,7 @@ pub(super) fn walk_ops<'a>(
                 } else {
                     let resolved = resources
                         .get_font(tf.0)
-                        .map(|dict| prewalk.resolve_font_idx(&dict));
+                        .map(|dict| prewalk.resolve_font_idx(&dict, doc_fonts));
                     font_cache.insert(key.to_vec(), resolved);
                     resolved
                 };
@@ -299,6 +320,7 @@ pub(super) fn walk_ops<'a>(
                             &stream,
                             resources,
                             prewalk,
+                            doc_fonts,
                             active_forms,
                             cur_font,
                             opts,
@@ -320,6 +342,7 @@ pub(super) fn enter_form_stream<'a>(
     stream: &Stream<'a>,
     parent_resources: &Resources<'a>,
     prewalk: &mut StreamPrewalk,
+    doc_fonts: &mut BTreeMap<u128, Arc<PdfFontDecoder>>,
     active_forms: &mut ActiveForms,
     inherited_font: Option<usize>,
     opts: &ImportOptions,
@@ -354,6 +377,7 @@ pub(super) fn enter_form_stream<'a>(
         TypedIter::new(decoded.as_ref()),
         res_ref,
         prewalk,
+        doc_fonts,
         active_forms,
         inherited_font,
         opts,

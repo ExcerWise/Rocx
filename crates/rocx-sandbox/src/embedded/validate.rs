@@ -528,7 +528,10 @@ pub fn sanitize_embedded_elements(
         .raw_parts()
         .values()
         .fold(0usize, |acc, b| acc.saturating_add(b.len()));
-    let predecode_budget = effective_predecode_budget_bytes(raw_package_bytes);
+    let package_wire_bytes = crate::protocol::postcard_serialized_len(pkg)
+        .unwrap_or(raw_package_bytes)
+        .max(raw_package_bytes);
+    let predecode_budget = effective_predecode_budget_bytes(package_wire_bytes);
 
     for (part_id, bytes) in pkg.raw_parts() {
         let key = part_name_key(part_id.as_str());

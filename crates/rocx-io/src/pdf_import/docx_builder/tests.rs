@@ -47,7 +47,7 @@ fn terminal_hyphen_retains_a_paragraph_gap() {
         top_border: None,
         bottom_border: None,
     };
-    state.append_paragraph(&para, true).unwrap();
+    state.append_paragraph(&para, true, None).unwrap();
     assert!(state.body_xml.contains("<w:suppressAutoHyphens/>"));
     assert!(state.body_xml.contains(r#"<w:spacing w:after="320"/>"#));
 }
@@ -288,7 +288,7 @@ fn emits_spacing_indent_tabs_underline_and_borders_in_ooxml_order() {
         }),
         bottom_border: None,
     };
-    state.append_paragraph(&para, false).unwrap();
+    state.append_paragraph(&para, false, None).unwrap();
     assert!(state.body_xml.contains(
         r#"<w:pBdr><w:top w:val="single" w:sz="4" w:space="4" w:color="000000"/></w:pBdr>"#
     ));
@@ -490,7 +490,7 @@ fn terminal_hyphen_retains_gap_even_with_explicit_line_spacing() {
         top_border: None,
         bottom_border: None,
     };
-    state.append_paragraph(&para, true).unwrap();
+    state.append_paragraph(&para, true, None).unwrap();
     assert!(state.body_xml.contains("<w:suppressAutoHyphens/>"));
     assert!(
         state
@@ -530,7 +530,7 @@ fn heading_preserves_style_after_spacing_and_emits_suppress_auto_hyphens_for_sla
             bottom_border: None,
         };
     let heading = make_para("Section", Some(3), Some(12.6));
-    state.append_paragraph(&heading, false).unwrap();
+    state.append_paragraph(&heading, false, None).unwrap();
     assert!(
         !state.body_xml.contains(r#"w:after="0""#),
         "heading must not override Heading3 w:after: {}",
@@ -539,13 +539,13 @@ fn heading_preserves_style_after_spacing_and_emits_suppress_auto_hyphens_for_sla
 
     let mut slash_state = super::DocxBuildState::new(&opts, &[]);
     slash_state
-        .append_paragraph(&make_para("subsistence/personal", None, None), false)
+        .append_paragraph(&make_para("subsistence/personal", None, None), false, None)
         .unwrap();
     assert!(slash_state.body_xml.contains("<w:suppressAutoHyphens/>"));
 
     let mut dash_state = super::DocxBuildState::new(&opts, &[]);
     dash_state
-        .append_paragraph(&make_para("3001\u{2013}3013", None, None), false)
+        .append_paragraph(&make_para("3001\u{2013}3013", None, None), false, None)
         .unwrap();
     assert!(dash_state.body_xml.contains("<w:suppressAutoHyphens/>"));
 
@@ -553,7 +553,7 @@ fn heading_preserves_style_after_spacing_and_emits_suppress_auto_hyphens_for_sla
     spaced_heading.space_after_pt = 18.0;
     let mut heading_state = super::DocxBuildState::new(&opts, &[]);
     heading_state
-        .append_paragraph(&spaced_heading, false)
+        .append_paragraph(&spaced_heading, false, None)
         .unwrap();
     assert!(
         heading_state.body_xml.contains(r#"w:after="360""#),
@@ -595,7 +595,7 @@ fn emits_bidi_and_suppress_auto_hyphens_and_borderless_cell_margins_in_schema_or
     let mut rtl_state = super::DocxBuildState::new(&opts, &[]);
     let mut rtl_para = make_para("\u{0633}\u{0644}\u{0627}\u{0645} (1)");
     rtl_para.space_after_pt = 6.0;
-    rtl_state.append_paragraph(&rtl_para, false).unwrap();
+    rtl_state.append_paragraph(&rtl_para, false, None).unwrap();
     let sup_pos = rtl_state.body_xml.find("<w:suppressAutoHyphens/>").unwrap();
     let bidi_pos = rtl_state.body_xml.find("<w:bidi/>").unwrap();
     let spacing_pos = rtl_state.body_xml.find("<w:spacing").unwrap();
@@ -604,7 +604,7 @@ fn emits_bidi_and_suppress_auto_hyphens_and_borderless_cell_margins_in_schema_or
     // 2. LTR paragraph with braces/parens emits <w:suppressAutoHyphens/> and no <w:bidi/>.
     let mut ltr_state = super::DocxBuildState::new(&opts, &[]);
     ltr_state
-        .append_paragraph(&make_para("\\textcolor{ins}"), false)
+        .append_paragraph(&make_para("\\textcolor{ins}"), false, None)
         .unwrap();
     assert!(ltr_state.body_xml.contains("<w:suppressAutoHyphens/>"));
     assert!(!ltr_state.body_xml.contains("<w:bidi/>"));
@@ -675,7 +675,7 @@ fn emits_bidi_and_suppress_auto_hyphens_and_borderless_cell_margins_in_schema_or
     ));
 
     let mut gap_state = super::DocxBuildState::new(&opts, &[]);
-    gap_state.append_paragraph(&p_slash, true).unwrap();
+    gap_state.append_paragraph(&p_slash, true, None).unwrap();
     assert!(gap_state.body_xml.contains(r#"w:after="320""#));
 
     // 4. Ruled and signature-border tables omit <w:tblCellMar>.
@@ -693,4 +693,99 @@ fn emits_bidi_and_suppress_auto_hyphens_and_borderless_cell_margins_in_schema_or
     let mut sig_state = super::DocxBuildState::new(&opts, &[]);
     sig_state.append_table(&sig, &opts, 612.0).unwrap();
     assert!(!sig_state.body_xml.contains("<w:tblCellMar>"));
+}
+
+#[test]
+fn mixed_size_and_orientation_pdf_round_trips_per_section_page_sizes() {
+    use hayro_syntax::Pdf;
+    use rocx_fonts::{DiscoveryMode, FontRegistry};
+
+    use crate::pdf_export::export_document_to_pdf;
+    use crate::{ExportContext, ExportOptions};
+
+    let p1 = "BT /F1 12 Tf 72 720 Td (Portrait One) Tj ET";
+    let p2 = "BT /F1 12 Tf 72 540 Td (Landscape Two) Tj ET";
+    let p3 = "BT /F1 12 Tf 72 760 Td (A4 Three) Tj ET";
+    let s1 = format!("<< /Length {} >>\nstream\n{p1}\nendstream", p1.len());
+    let s2 = format!("<< /Length {} >>\nstream\n{p2}\nendstream", p2.len());
+    let s3 = format!("<< /Length {} >>\nstream\n{p3}\nendstream", p3.len());
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 9 0 R >> >> /Contents 6 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Resources << /Font << /F1 9 0 R >> >> /Contents 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 9 0 R >> >> /Contents 8 0 R >>",
+        &s1,
+        &s2,
+        &s3,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ];
+    let mut pdf_bytes = Vec::from(b"%PDF-1.7\n".as_slice());
+    let mut offsets = Vec::with_capacity(objs.len());
+    for (i, body) in objs.iter().enumerate() {
+        offsets.push(pdf_bytes.len());
+        pdf_bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf_bytes.len();
+    pdf_bytes.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes(),
+    );
+    for off in offsets {
+        pdf_bytes.extend_from_slice(format!("{off:010} 00000 n\r\n").as_bytes());
+    }
+    pdf_bytes.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+
+    let imported =
+        import_pdf_to_docx(&pdf_bytes, &ImportOptions::default()).expect("import mixed-size pdf");
+    imported
+        .package
+        .validate_invariants()
+        .expect("valid mixed-size OPC invariants");
+    let doc_xml =
+        String::from_utf8(rocx_store::serialize_ooxml_part(imported.package.main_part()).unwrap())
+            .unwrap();
+    assert_eq!(doc_xml.matches("<w:sectPr>").count(), 3, "{doc_xml}");
+    assert!(
+        doc_xml.contains(r#"<w:pgSz w:w="12240" w:h="15840"/>"#),
+        "{doc_xml}"
+    );
+    assert!(
+        doc_xml.contains(
+            r#"<w:type w:val="nextPage"/><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>"#
+        ),
+        "{doc_xml}"
+    );
+    assert!(
+        doc_xml.contains(r#"<w:type w:val="nextPage"/><w:pgSz w:w="11900" w:h="16840"/>"#),
+        "{doc_xml}"
+    );
+
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let ctx = ExportContext {
+        package: &imported.package,
+        layout: None,
+        fonts: Some(&fonts),
+    };
+    let (exported, _) =
+        export_document_to_pdf(&ctx, &ExportOptions::default()).expect("export mixed-size pdf");
+    let parsed = Pdf::new(exported).expect("re-parse exported pdf");
+    let dims: Vec<(f32, f32)> = parsed
+        .pages()
+        .iter()
+        .map(|p| p.render_dimensions())
+        .collect();
+    let expected = [(612.0_f32, 792.0_f32), (792.0, 612.0), (595.0, 842.0)];
+    assert_eq!(dims.len(), expected.len(), "dims={dims:?}");
+    for (i, ((gw, gh), (ew, eh))) in dims.iter().zip(expected).enumerate() {
+        assert!(
+            (gw - ew).abs() <= 2.0 && (gh - eh).abs() <= 2.0,
+            "page {i}: got {gw}x{gh}, expected {ew}x{eh}"
+        );
+    }
 }

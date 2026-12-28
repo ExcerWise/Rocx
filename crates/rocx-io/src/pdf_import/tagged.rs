@@ -10,8 +10,9 @@ use rocx_paint_ir::Rgba8;
 
 use super::collector::ExtractedPage;
 use super::structure::{
-    DocBlock, DocImage, DocParagraph, DocTable, DocTableCell, DocTableRow, StructuredDocument,
-    append_span_to_runs, empty_doc_paragraph,
+    DocBlock, DocImage, DocParagraph, DocSectionProps, DocTable, DocTableCell, DocTableRow,
+    MAX_PDF_SECTIONS, StructuredDocument, append_span_to_runs, empty_doc_paragraph,
+    group_page_section_ranges, has_mixed_page_sizes,
 };
 use crate::CancellationToken;
 use crate::limits::MAX_PDF_TABLE_GRID;
@@ -89,6 +90,10 @@ impl PageMarks {
 struct Reader<'a> {
     pdf: &'a Pdf,
     marks: BTreeMap<ObjectIdentifier, (ExtractedPage, PageMarks)>,
+    page_sections: BTreeMap<ObjectIdentifier, (usize, DocSectionProps)>,
+    active_section: usize,
+    pending_section: Option<(usize, DocSectionProps)>,
+    section_breaks_emitted: usize,
     cancel: &'a CancellationToken,
     remaining: usize,
     visited: BTreeSet<ObjectIdentifier>,
@@ -101,6 +106,21 @@ struct Reader<'a> {
     cell_right: f64,
 }
 
+impl Reader<'_> {
+    fn flush_pending_section(&mut self) {
+        if let Some((sec_idx, props)) = self.pending_section.take()
+            && sec_idx != self.active_section
+            && self.section_breaks_emitted + 1 < MAX_PDF_SECTIONS
+        {
+            if !self.blocks.is_empty() {
+                self.blocks.push(DocBlock::SectionBreak(props));
+                self.section_breaks_emitted += 1;
+            }
+            self.active_section = sec_idx;
+        }
+    }
+}
+
 /// Only commit a fully mapped tree. Unsupported roles, malformed references
 /// and partial tagging fall back to the existing geometric reconstruction.
 pub(super) fn read_blocks(
@@ -111,24 +131,41 @@ pub(super) fn read_blocks(
 ) -> Option<Vec<DocBlock>> {
     let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id())?;
     let root = catalog.get::<Dict<'_>>(b"StructTreeRoot")?;
+    let mut page_sections = BTreeMap::new();
+    let mixed_sizes = has_mixed_page_sizes(&pages);
+    let (page_to_section, section_ranges) = if mixed_sizes {
+        group_page_section_ranges(&pages)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let mut by_page = BTreeMap::new();
-    for ((page, extracted), mark) in pdf.pages().iter().zip(pages).zip(marks) {
+    for (idx, ((page, extracted), mark)) in pdf.pages().iter().zip(pages).zip(marks).enumerate() {
         if mark.invalid
             || mark.active
             || mark.covered != extracted.spans.len() + extracted.images.len()
         {
             return None;
         }
-        if by_page
-            .insert(page.raw().obj_id()?, (extracted, mark))
-            .is_some()
-        {
+        let obj_id = page.raw().obj_id()?;
+        if mixed_sizes && let Some(&sec_idx) = page_to_section.get(idx) {
+            let props = section_ranges.get(sec_idx).map(|_| DocSectionProps {
+                page_width_pt: extracted.width_pt,
+                page_height_pt: extracted.height_pt,
+                margins_pt: None,
+            })?;
+            page_sections.insert(obj_id, (sec_idx, props));
+        }
+        if by_page.insert(obj_id, (extracted, mark)).is_some() {
             return None;
         }
     }
     let mut reader = Reader {
         pdf,
         marks: by_page,
+        page_sections,
+        active_section: 0,
+        pending_section: None,
+        section_breaks_emitted: 0,
         cancel,
         remaining: MAX_STRUCTURE_NODES,
         visited: BTreeSet::new(),
@@ -163,13 +200,45 @@ pub(super) fn apply_reading_order(doc: &mut StructuredDocument, mut blocks: Vec<
             std::mem::swap(table, grid);
         }
     }
-    for (logical, geometric) in blocks.iter_mut().zip(&mut doc.blocks) {
+    let logical_iter = blocks
+        .iter_mut()
+        .filter(|b| !matches!(b, DocBlock::SectionBreak(_)));
+    let geometric_iter = doc
+        .blocks
+        .iter_mut()
+        .filter(|b| !matches!(b, DocBlock::SectionBreak(_)));
+    for (logical, geometric) in logical_iter.zip(geometric_iter) {
         if let (DocBlock::Paragraph(para), DocBlock::Paragraph(layout)) = (logical, geometric)
             && paragraph_text(para) == paragraph_text(layout)
         {
             layout.heading_level = para.heading_level;
             std::mem::swap(&mut layout.runs, &mut para.runs);
             std::mem::swap(para, layout);
+        }
+    }
+    // Preserve geometric per-section margins when section breaks match in count and size.
+    let geo_breaks: Vec<DocSectionProps> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            DocBlock::SectionBreak(props) => Some(*props),
+            _ => None,
+        })
+        .collect();
+    let log_breaks: Vec<&mut DocSectionProps> = blocks
+        .iter_mut()
+        .filter_map(|b| match b {
+            DocBlock::SectionBreak(props) => Some(props),
+            _ => None,
+        })
+        .collect();
+    if geo_breaks.len() == log_breaks.len() {
+        for (log_p, geo_p) in log_breaks.into_iter().zip(geo_breaks) {
+            if (log_p.page_width_pt - geo_p.page_width_pt).abs() <= 2.0
+                && (log_p.page_height_pt - geo_p.page_height_pt).abs() <= 2.0
+            {
+                log_p.margins_pt = geo_p.margins_pt;
+            }
         }
     }
     doc.blocks = blocks;
@@ -293,6 +362,7 @@ impl Reader<'_> {
                     if let Some(cell) = &mut self.cell {
                         cell.paragraphs.push(paragraph);
                     } else {
+                        self.flush_pending_section();
                         self.blocks.push(DocBlock::Paragraph(paragraph));
                     }
                 }
@@ -326,6 +396,7 @@ impl Reader<'_> {
                 if table.rows.is_empty() {
                     return None;
                 }
+                self.flush_pending_section();
                 self.blocks.push(DocBlock::Table(table));
             }
             _ => {}
@@ -334,13 +405,20 @@ impl Reader<'_> {
     }
 
     fn content(&mut self, id: ObjectIdentifier, mcid: u32) -> Option<()> {
+        if let Some(&(sec_idx, props)) = self.page_sections.get(&id)
+            && sec_idx != self.active_section
+            && self.pending_section.is_none()
+        {
+            self.pending_section = Some((sec_idx, props));
+        }
         let (page, marks) = self.marks.get_mut(&id)?;
         let range = marks.content.remove(&mcid)?;
+        let mut pending_images = Vec::new();
         for item in &marks.items[range] {
             match *item {
                 Item::Image(i) => {
                     let img = &mut page.images[i];
-                    self.blocks.push(DocBlock::Image(DocImage {
+                    pending_images.push(DocBlock::Image(DocImage {
                         width_pt: (img.x1 - img.x0).max(1.0),
                         height_pt: (img.y1 - img.y0).max(1.0),
                         width_px: img.width_px,
@@ -376,6 +454,10 @@ impl Reader<'_> {
                     }
                 }
             }
+        }
+        for image_block in pending_images {
+            self.flush_pending_section();
+            self.blocks.push(image_block);
         }
         Some(())
     }

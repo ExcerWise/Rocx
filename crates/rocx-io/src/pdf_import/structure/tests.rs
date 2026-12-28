@@ -176,7 +176,7 @@ fn preserves_two_column_reading_order_and_reconstructs_word_spaces() {
                     .collect::<Vec<_>>()
                     .join(""),
             ),
-            DocBlock::Image(_) | DocBlock::Table(_) => None,
+            DocBlock::Image(_) | DocBlock::Table(_) | DocBlock::SectionBreak(_) => None,
         })
         .collect();
 
@@ -186,7 +186,9 @@ fn preserves_two_column_reading_order_and_reconstructs_word_spaces() {
     );
     match &doc.blocks[0] {
         DocBlock::Paragraph(p) => assert_eq!(p.heading_level, Some(1)),
-        DocBlock::Image(_) | DocBlock::Table(_) => panic!("expected heading paragraph"),
+        DocBlock::Image(_) | DocBlock::Table(_) | DocBlock::SectionBreak(_) => {
+            panic!("expected heading paragraph")
+        }
     }
 }
 
@@ -226,14 +228,16 @@ fn preserves_double_spaced_two_column_order_under_full_width_heading() {
                     .collect::<Vec<_>>()
                     .join(""),
             ),
-            DocBlock::Image(_) | DocBlock::Table(_) => None,
+            DocBlock::Image(_) | DocBlock::Table(_) | DocBlock::SectionBreak(_) => None,
         })
         .collect();
 
     assert_eq!(texts, vec!["Full Heading", "L1 L2 L3", "R1 R2 R3"]);
     match &doc.blocks[0] {
         DocBlock::Paragraph(p) => assert_eq!(p.heading_level, Some(1)),
-        DocBlock::Image(_) | DocBlock::Table(_) => panic!("expected heading paragraph"),
+        DocBlock::Image(_) | DocBlock::Table(_) | DocBlock::SectionBreak(_) => {
+            panic!("expected heading paragraph")
+        }
     }
 }
 
@@ -270,6 +274,7 @@ fn assign_box_region_places_image_after_intervening_stacked_region() {
             DocBlock::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
             DocBlock::Image(_) => "<IMG>".to_owned(),
             DocBlock::Table(_) => "<TBL>".to_owned(),
+            DocBlock::SectionBreak(_) => "<SECT>".to_owned(),
         })
         .collect();
     assert_eq!(

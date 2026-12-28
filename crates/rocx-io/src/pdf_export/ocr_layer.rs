@@ -23,7 +23,8 @@ use crate::pdf_export::fonts::{
 use crate::pdf_export::semantic::ParagraphOriginIndex;
 
 const OCR_STYLE_ID: &str = "PdfOcrLayer";
-const OCR_FONT_SIZE_PT: f32 = 8.0;
+const OCR_FONT_SIZE_PT: f32 = 4.0;
+const OCR_LINE_STEP_PT: f32 = 9.0;
 
 /// Collects text of `PdfOcrLayer`-styled paragraphs mapped to their nearest PDF page index.
 ///
@@ -117,7 +118,7 @@ pub(crate) fn emit_ocr_layer_on_page(
     outlined_fonts: &BTreeSet<FontKey>,
     embed_subset_fonts: bool,
     paragraphs: &[String],
-    page_height_f32: f32,
+    _page_height_f32: f32,
     cancel: &CancellationToken,
 ) -> Result<(), IoError> {
     if !embed_subset_fonts || paragraphs.is_empty() {
@@ -134,7 +135,9 @@ pub(crate) fn emit_ocr_layer_on_page(
         font_size_pt: f64::from(OCR_FONT_SIZE_PT),
         ..ShapingOptions::default()
     };
-    let mut baseline_y = (page_height_f32 - OCR_FONT_SIZE_PT).max(OCR_FONT_SIZE_PT);
+    // Krilla uses top-down Y coordinates; step monotonically downward by >2.2 * font_size_pt
+    // so consecutive OCR paragraphs preserve reading order and never merge or wrap-reverse.
+    let mut baseline_y = OCR_LINE_STEP_PT;
     let mut emitted_glyphs = 0usize;
     let mut cid_ctx = CidEmbedContext {
         font_cache,
@@ -154,7 +157,7 @@ pub(crate) fn emit_ocr_layer_on_page(
                 continue;
             };
             if run_text.trim().is_empty() {
-                cursor_x += 2.0;
+                cursor_x += OCR_FONT_SIZE_PT * 0.5;
                 continue;
             }
             let is_rtl = (sr.bidi_level % 2) == 1;
@@ -163,6 +166,9 @@ pub(crate) fn emit_ocr_layer_on_page(
                 continue;
             };
             let utf16_to_byte = build_utf16_to_byte_map(run_text);
+            let cluster_spans =
+                build_run_cluster_spans(&shaped.glyphs, &utf16_to_byte, run_text.len());
+            let mut seen_clusters = BTreeSet::new();
             let mut local_x = cursor_x;
             for span in &shaped.font_spans {
                 let slice = &shaped.glyphs[span.glyph_start..span.glyph_end];
@@ -172,7 +178,7 @@ pub(crate) fn emit_ocr_layer_on_page(
                 if emitted_glyphs.saturating_add(slice.len()) > MAX_PDF_GLYPHS_PER_PAGE {
                     break;
                 }
-                let ranges = build_cluster_byte_ranges(slice, &utf16_to_byte, run_text.len());
+                let ranges = ranges_for_glyph_slice(slice, &cluster_spans, &mut seen_clusters);
                 let mut glyphs = Vec::with_capacity(slice.len());
                 for g in slice {
                     let gx = local_x + g.x_offset_pt as f32;
@@ -203,23 +209,20 @@ pub(crate) fn emit_ocr_layer_on_page(
                 let _ = try_draw_invisible_searchable_cid(surface, fonts, &mut cid_ctx, &input);
                 emitted_glyphs = emitted_glyphs.saturating_add(glyphs.len());
             }
-            cursor_x = local_x + 2.0;
+            cursor_x = local_x;
         }
-        baseline_y -= OCR_FONT_SIZE_PT;
-        if baseline_y < OCR_FONT_SIZE_PT {
-            baseline_y = (page_height_f32 - OCR_FONT_SIZE_PT).max(OCR_FONT_SIZE_PT);
-        }
+        baseline_y += OCR_LINE_STEP_PT;
     }
 
     Ok(())
 }
 
-fn build_cluster_byte_ranges(
-    slice: &[ShapedGlyph],
+fn build_run_cluster_spans(
+    all_glyphs: &[ShapedGlyph],
     utf16_to_byte: &[usize],
     text_len: usize,
-) -> Vec<Range<usize>> {
-    let mut unique_clusters: Vec<u32> = slice.iter().map(|g| g.cluster_utf16).collect();
+) -> BTreeMap<u32, Range<usize>> {
+    let mut unique_clusters: Vec<u32> = all_glyphs.iter().map(|g| g.cluster_utf16).collect();
     unique_clusters.sort_unstable();
     unique_clusters.dedup();
 
@@ -234,7 +237,14 @@ fn build_cluster_byte_ranges(
         cluster_spans.insert(cluster, start.min(end)..start.max(end));
     }
 
-    let mut seen_clusters = BTreeSet::new();
+    cluster_spans
+}
+
+fn ranges_for_glyph_slice(
+    slice: &[ShapedGlyph],
+    cluster_spans: &BTreeMap<u32, Range<usize>>,
+    seen_clusters: &mut BTreeSet<u32>,
+) -> Vec<Range<usize>> {
     slice
         .iter()
         .map(|g| {

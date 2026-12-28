@@ -12,7 +12,7 @@ pub use rocx_sandbox::{handle_import_with_registry, handle_import_with_registry_
 
 const EXIT_CONFINEMENT_FAILED: u8 = 78;
 const EXIT_PROTOCOL_ERROR: u8 = 79;
-const MAX_WORKER_IPC_BYTES: usize = 512 * 1024 * 1024;
+const MAX_WORKER_IPC_BYTES: usize = 1024 * 1024 * 1024;
 
 /// Parses `--max-memory` and `--max-cpu` worker resource limits from command-line arguments.
 #[must_use]
