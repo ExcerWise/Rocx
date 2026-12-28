@@ -666,3 +666,63 @@ fn scaled_raster_dimensions_and_decode_cover_luma_rgb_and_rgba() {
     assert_eq!(rgba_scaled.rgba8.len(), 32 * 16 * 4);
     assert_eq!(&rgba_scaled.rgba8[0..4], &[200, 100, 50, 128]);
 }
+
+#[test]
+fn bilinear_downscale_interpolates_luma_rgb_and_rgba_gradients() {
+    use image::{DynamicImage, GrayImage, Rgb, RgbImage, RgbaImage};
+
+    use crate::decode_raster_image_scaled;
+
+    // Luma8 horizontal gradient (0.5 < scale = 0.75 < 1.0 uses bilinear_downsample_luma8_to_rgba8).
+    let mut luma = GrayImage::new(40, 24);
+    for (x, _y, px) in luma.enumerate_pixels_mut() {
+        px.0[0] = ((x * 255) / 39) as u8;
+    }
+    let mut luma_png = Vec::new();
+    DynamicImage::ImageLuma8(luma)
+        .write_to(&mut Cursor::new(&mut luma_png), ImageFormat::Png)
+        .expect("encode luma png");
+    let luma_out = decode_raster_image_scaled(&luma_png, 0.75).expect("decode luma bilinear");
+    assert_eq!((luma_out.width_px, luma_out.height_px), (30, 18));
+    assert_eq!(luma_out.rgba8.len(), 30 * 18 * 4);
+    let left_v = luma_out.rgba8[0];
+    let mid_v = luma_out.rgba8[15 * 4];
+    let right_v = luma_out.rgba8[29 * 4];
+    assert!(
+        left_v < mid_v && mid_v < right_v,
+        "expected monotonic luma gradient: {left_v} < {mid_v} < {right_v}"
+    );
+    assert_eq!(luma_out.rgba8[3], 255);
+
+    // RGB8 horizontal gradient (0.75 uses bilinear_downsample_rgb8_to_rgba8).
+    let mut rgb = RgbImage::new(40, 24);
+    for (x, _y, px) in rgb.enumerate_pixels_mut() {
+        let v = ((x * 255) / 39) as u8;
+        *px = Rgb([v, 255 - v, 128]);
+    }
+    let mut rgb_png = Vec::new();
+    DynamicImage::ImageRgb8(rgb)
+        .write_to(&mut Cursor::new(&mut rgb_png), ImageFormat::Png)
+        .expect("encode rgb png");
+    let rgb_out = decode_raster_image_scaled(&rgb_png, 0.75).expect("decode rgb bilinear");
+    assert_eq!((rgb_out.width_px, rgb_out.height_px), (30, 18));
+    assert!(
+        rgb_out.rgba8[0] < rgb_out.rgba8[15 * 4] && rgb_out.rgba8[15 * 4] < rgb_out.rgba8[29 * 4]
+    );
+    assert!(
+        rgb_out.rgba8[1] > rgb_out.rgba8[15 * 4 + 1]
+            && rgb_out.rgba8[15 * 4 + 1] > rgb_out.rgba8[29 * 4 + 1]
+    );
+    assert_eq!(rgb_out.rgba8[15 * 4 + 2], 128);
+    assert_eq!(rgb_out.rgba8[15 * 4 + 3], 255);
+
+    // RGBA8 solid with partial alpha (0.75 uses bilinear_downsample_rgba8).
+    let rgba = RgbaImage::from_pixel(40, 24, Rgba([40, 180, 90, 160]));
+    let mut rgba_png = Vec::new();
+    DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut Cursor::new(&mut rgba_png), ImageFormat::Png)
+        .expect("encode rgba png");
+    let rgba_out = decode_raster_image_scaled(&rgba_png, 0.75).expect("decode rgba bilinear");
+    assert_eq!((rgba_out.width_px, rgba_out.height_px), (30, 18));
+    assert_eq!(&rgba_out.rgba8[0..4], &[40, 180, 90, 160]);
+}

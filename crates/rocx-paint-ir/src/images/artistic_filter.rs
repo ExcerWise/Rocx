@@ -144,10 +144,7 @@ pub fn decode_raster_image_scaled(
     } else if tw.saturating_mul(2) <= width_px && th.saturating_mul(2) <= height_px {
         box_downsample_dynamic_to_rgba8(dyn_img, tw, th)
     } else {
-        dyn_img
-            .resize_exact(tw, th, ResizeFilter::Triangle)
-            .into_rgba8()
-            .into_raw()
+        bilinear_downsample_dynamic_to_rgba8(dyn_img, tw, th)
     };
     let expected_len = usize::try_from(u64::from(tw) * u64::from(th) * 4)
         .map_err(|_| PaintError::ImageLimitExceeded("pixel buffer size overflow".to_owned()))?;
@@ -183,16 +180,13 @@ fn downscale_decoded_raster(
             th as usize,
         )
     } else {
-        let Some(buf) = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(
-            img.width_px,
-            img.height_px,
-            img.rgba8.to_vec(),
-        ) else {
-            return Err(PaintError::InvalidRasterImage(
-                "decoded RGBA8 buffer length mismatch".to_owned(),
-            ));
-        };
-        resize(&buf, tw, th, ResizeFilter::Triangle).into_raw()
+        bilinear_downsample_rgba8(
+            img.rgba8.as_ref(),
+            img.width_px as usize,
+            img.height_px as usize,
+            tw as usize,
+            th as usize,
+        )
     };
     let id = compute_raster_id(tw, th, &raw);
     Ok(RasterImageData {
@@ -214,6 +208,175 @@ fn compute_axis_ranges(src: usize, dst: usize) -> Vec<(usize, usize)> {
         ranges.push((start, end));
     }
     ranges
+}
+
+fn compute_bilinear_taps(src: usize, dst: usize) -> Vec<(usize, usize, u32)> {
+    let max_idx = src.saturating_sub(1);
+    let mut taps = Vec::with_capacity(dst);
+    for i in 0..dst {
+        let fx = if dst <= 1 {
+            0.0
+        } else {
+            ((i as f64 + 0.5) * (src as f64) / (dst as f64) - 0.5).clamp(0.0, max_idx as f64)
+        };
+        let i0 = (fx.floor() as usize).min(max_idx);
+        let i1 = (i0 + 1).min(max_idx);
+        let w = ((fx - i0 as f64) * 256.0).round().clamp(0.0, 256.0) as u32;
+        taps.push((i0, i1, w));
+    }
+    taps
+}
+
+fn bilinear_channel(c00: u8, c10: u8, c01: u8, c11: u8, wx: u32, wy: u32) -> u8 {
+    let wx0 = 256 - wx;
+    let wy0 = 256 - wy;
+    let sum = u32::from(c00) * wx0 * wy0
+        + u32::from(c10) * wx * wy0
+        + u32::from(c01) * wx0 * wy
+        + u32::from(c11) * wx * wy;
+    ((sum + 32_768) >> 16) as u8
+}
+
+fn bilinear_downsample_dynamic_to_rgba8(dyn_img: image::DynamicImage, tw: u32, th: u32) -> Vec<u8> {
+    let dst_w = tw as usize;
+    let dst_h = th as usize;
+    match dyn_img {
+        image::DynamicImage::ImageLuma8(luma) => {
+            let (sw, sh) = (luma.width() as usize, luma.height() as usize);
+            bilinear_downsample_luma8_to_rgba8(luma.as_raw(), sw, sh, dst_w, dst_h)
+        }
+        image::DynamicImage::ImageRgb8(rgb) => {
+            let (sw, sh) = (rgb.width() as usize, rgb.height() as usize);
+            bilinear_downsample_rgb8_to_rgba8(rgb.as_raw(), sw, sh, dst_w, dst_h)
+        }
+        image::DynamicImage::ImageRgba8(rgba) => {
+            let (sw, sh) = (rgba.width() as usize, rgba.height() as usize);
+            bilinear_downsample_rgba8(rgba.as_raw(), sw, sh, dst_w, dst_h)
+        }
+        other => {
+            let rgba = other.into_rgba8();
+            let (sw, sh) = (rgba.width() as usize, rgba.height() as usize);
+            bilinear_downsample_rgba8(rgba.as_raw(), sw, sh, dst_w, dst_h)
+        }
+    }
+}
+
+fn bilinear_downsample_luma8_to_rgba8(
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    dw: usize,
+    dh: usize,
+) -> Vec<u8> {
+    let xt = compute_bilinear_taps(sw, dw);
+    let yt = compute_bilinear_taps(sh, dh);
+    let mut out = vec![255_u8; dw.saturating_mul(dh).saturating_mul(4)];
+    for (dy, &(y0, y1, wy)) in yt.iter().enumerate() {
+        let row0 = y0 * sw;
+        let row1 = y1 * sw;
+        let row_dst = dy * dw * 4;
+        for (dx, &(x0, x1, wx)) in xt.iter().enumerate() {
+            let v = bilinear_channel(
+                src[row0 + x0],
+                src[row0 + x1],
+                src[row1 + x0],
+                src[row1 + x1],
+                wx,
+                wy,
+            );
+            let p = row_dst + dx * 4;
+            out[p] = v;
+            out[p + 1] = v;
+            out[p + 2] = v;
+        }
+    }
+    out
+}
+
+fn bilinear_downsample_rgb8_to_rgba8(
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    dw: usize,
+    dh: usize,
+) -> Vec<u8> {
+    let xt = compute_bilinear_taps(sw, dw);
+    let yt = compute_bilinear_taps(sh, dh);
+    let mut out = vec![255_u8; dw.saturating_mul(dh).saturating_mul(4)];
+    for (dy, &(y0, y1, wy)) in yt.iter().enumerate() {
+        let row0 = y0 * sw * 3;
+        let row1 = y1 * sw * 3;
+        let row_dst = dy * dw * 4;
+        for (dx, &(x0, x1, wx)) in xt.iter().enumerate() {
+            let i00 = row0 + x0 * 3;
+            let i10 = row0 + x1 * 3;
+            let i01 = row1 + x0 * 3;
+            let i11 = row1 + x1 * 3;
+            let p = row_dst + dx * 4;
+            out[p] = bilinear_channel(src[i00], src[i10], src[i01], src[i11], wx, wy);
+            out[p + 1] = bilinear_channel(
+                src[i00 + 1],
+                src[i10 + 1],
+                src[i01 + 1],
+                src[i11 + 1],
+                wx,
+                wy,
+            );
+            out[p + 2] = bilinear_channel(
+                src[i00 + 2],
+                src[i10 + 2],
+                src[i01 + 2],
+                src[i11 + 2],
+                wx,
+                wy,
+            );
+        }
+    }
+    out
+}
+
+fn bilinear_downsample_rgba8(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
+    let xt = compute_bilinear_taps(sw, dw);
+    let yt = compute_bilinear_taps(sh, dh);
+    let mut out = vec![0_u8; dw.saturating_mul(dh).saturating_mul(4)];
+    for (dy, &(y0, y1, wy)) in yt.iter().enumerate() {
+        let row0 = y0 * sw * 4;
+        let row1 = y1 * sw * 4;
+        let row_dst = dy * dw * 4;
+        for (dx, &(x0, x1, wx)) in xt.iter().enumerate() {
+            let i00 = row0 + x0 * 4;
+            let i10 = row0 + x1 * 4;
+            let i01 = row1 + x0 * 4;
+            let i11 = row1 + x1 * 4;
+            let p = row_dst + dx * 4;
+            out[p] = bilinear_channel(src[i00], src[i10], src[i01], src[i11], wx, wy);
+            out[p + 1] = bilinear_channel(
+                src[i00 + 1],
+                src[i10 + 1],
+                src[i01 + 1],
+                src[i11 + 1],
+                wx,
+                wy,
+            );
+            out[p + 2] = bilinear_channel(
+                src[i00 + 2],
+                src[i10 + 2],
+                src[i01 + 2],
+                src[i11 + 2],
+                wx,
+                wy,
+            );
+            out[p + 3] = bilinear_channel(
+                src[i00 + 3],
+                src[i10 + 3],
+                src[i01 + 3],
+                src[i11 + 3],
+                wx,
+                wy,
+            );
+        }
+    }
+    out
 }
 
 fn box_downsample_dynamic_to_rgba8(dyn_img: image::DynamicImage, tw: u32, th: u32) -> Vec<u8> {

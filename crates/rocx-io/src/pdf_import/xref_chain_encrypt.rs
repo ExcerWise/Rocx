@@ -5,8 +5,8 @@ use super::{
     MAX_FAILED_FALLBACK_DICT_TOTAL_BYTES, MAX_FALLBACK_DICT_BYTES, MAX_FALLBACK_DICT_FAILURES,
     MAX_PDF_BYTES, MAX_PDF_IMAGES, MAX_PDF_PAGES, MAX_XREF_CHAIN_HOPS, Name, PAGES,
     PDF_HEADER_SEARCH_LIMIT, PREV, Pdf, ROOT, SIZE, TYPE, WRONG_PASSWORD_PROBE_A,
-    WRONG_PASSWORD_PROBE_B, XREF_STM, XrefEncryptCheck, build_docx_from_structure,
-    extract_pdf_pages_with_dropped_images, reconstruct_with_marks,
+    WRONG_PASSWORD_PROBE_B, XREF_STM, XrefEncryptCheck, extract_pdf_pages_with_dropped_images,
+    reconstruct_with_marks,
 };
 
 /// Decodes PDF `bytes` structurally into a canonical OOXML package without OCR.
@@ -76,7 +76,10 @@ pub fn import_pdf_to_docx(bytes: &[u8], opts: &ImportOptions) -> Result<ImportRe
     if let Some(blocks) = super::tagged::read_blocks(&pdf, extracted_pages, marks, &opts.cancel) {
         super::tagged::apply_reading_order(&mut structured, blocks);
     }
-    let mut result = build_docx_from_structure(&structured, opts)?;
+    let valid_eof = has_valid_eof(bytes);
+    drop(pdf);
+    drop(pdf_data);
+    let mut result = super::docx_builder::build_docx_from_owned_structure(structured, opts)?;
     if dropped_images > 0 && result.warnings.len() < opts.limits.max_warnings {
         result.warnings.push(ImportWarning {
             kind: ImportWarningKind::Loss,
@@ -86,7 +89,7 @@ pub fn import_pdf_to_docx(bytes: &[u8], opts: &ImportOptions) -> Result<ImportRe
             ),
         });
     }
-    if !has_valid_eof(bytes) && result.warnings.len() < opts.limits.max_warnings {
+    if !valid_eof && result.warnings.len() < opts.limits.max_warnings {
         result.warnings.push(ImportWarning {
             kind: ImportWarningKind::Repair,
             part: None,

@@ -41,6 +41,7 @@ fn import_document_with_registry(
             ..ImportOptions::default()
         };
         let mut imported = registry.import_bytes(&params.format, &params.raw_bytes, &opts)?;
+        drop(params.raw_bytes);
         let sanitized = sanitize_embedded_elements(
             &mut imported.package,
             params.skip_embedded_media,

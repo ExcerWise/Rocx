@@ -301,23 +301,25 @@ impl<'a> DocxBuildState<'a> {
         Ok(())
     }
 
-    fn build_zip_bytes(
-        &self,
+    fn into_zip_bytes(
+        mut self,
         trailing_section: DocSectionProps,
         emit_next_page_type: bool,
-    ) -> Result<Vec<u8>, IoError> {
+    ) -> Result<(Vec<u8>, Vec<ImportWarning>), IoError> {
         let has_png = self.media.iter().any(|(name, _)| name.ends_with(".png"));
         let has_jpg = self.media.iter().any(|(name, _)| name.ends_with(".jpg"));
         let content_types_xml = build_content_types_xml(has_png, has_jpg);
         let root_rels_xml = build_root_rels_xml();
         let doc_rels_xml = build_doc_rels_xml(&self.image_rels)?;
-        let body = if self.body_xml.is_empty() {
+        let body_xml = std::mem::take(&mut self.body_xml);
+        let body = if body_xml.is_empty() {
             "<w:p/>"
         } else {
-            self.body_xml.as_str()
+            body_xml.as_str()
         };
         let document_xml =
             build_document_xml_for_section(body, trailing_section, emit_next_page_type);
+        drop(body_xml);
         let styles_xml = build_styles_xml();
         let settings_xml = build_settings_xml();
 
@@ -335,15 +337,18 @@ impl<'a> DocxBuildState<'a> {
         parts.insert("word/styles.xml".to_owned(), styles_xml.into_bytes());
         parts.insert("word/settings.xml".to_owned(), settings_xml.into_bytes());
 
-        for (part_name, bytes) in &self.media {
-            parts.insert(part_name.clone(), bytes.clone());
+        for (part_name, bytes) in std::mem::take(&mut self.media) {
+            parts.insert(part_name, bytes);
         }
 
         let entries: Vec<(String, &[u8])> = parts
             .iter()
             .map(|(name, bytes)| (name.clone(), bytes.as_slice()))
             .collect();
-        Ok(write_zip_deterministic(&entries)?)
+        let zip_bytes = write_zip_deterministic(&entries)?;
+        drop(entries);
+        drop(parts);
+        Ok((zip_bytes, self.warnings.into_warnings()))
     }
 }
 
@@ -357,6 +362,54 @@ pub fn build_docx_from_structure(
     doc: &StructuredDocument,
     opts: &ImportOptions,
 ) -> Result<ImportResult, IoError> {
+    let (zip_bytes, warnings) = build_docx_zip_from_structure(doc, opts)?;
+    finalize_docx_from_zip(zip_bytes, warnings, opts)
+}
+
+pub(crate) fn build_docx_from_owned_structure(
+    doc: StructuredDocument,
+    opts: &ImportOptions,
+) -> Result<ImportResult, IoError> {
+    let (zip_bytes, warnings) = build_docx_zip_from_structure(&doc, opts)?;
+    drop(doc);
+    finalize_docx_from_zip(zip_bytes, warnings, opts)
+}
+
+fn finalize_docx_from_zip(
+    zip_bytes: Vec<u8>,
+    warnings: Vec<ImportWarning>,
+    opts: &ImportOptions,
+) -> Result<ImportResult, IoError> {
+    opts.cancel.check()?;
+    let (package, pkg_warnings) = match OoxmlPackage::from_bytes(&zip_bytes, &opts.limits) {
+        Ok(ok) => ok,
+        Err(StoreError::Contract(EngineError::ResourceLimitExceeded(msg))) => {
+            return Err(IoError::LimitExceeded(msg));
+        }
+        Err(err) => return Err(IoError::Store(err)),
+    };
+    drop(zip_bytes);
+
+    let mut collector = WarningCollector::new(opts.limits.max_warnings);
+    for warning in warnings {
+        collector.push(warning);
+    }
+    for warning in pkg_warnings {
+        collector.push(warning);
+    }
+
+    Ok(ImportResult {
+        package,
+        format: FormatId::Pdf,
+        warnings: collector.into_warnings(),
+        lossy_source: true,
+    })
+}
+
+fn build_docx_zip_from_structure(
+    doc: &StructuredDocument,
+    opts: &ImportOptions,
+) -> Result<(Vec<u8>, Vec<ImportWarning>), IoError> {
     opts.cancel.check()?;
     let mut state = DocxBuildState::new(opts, &doc.warnings);
 
@@ -434,27 +487,7 @@ pub fn build_docx_from_structure(
     }
 
     opts.cancel.check()?;
-    let zip_bytes = state.build_zip_bytes(active_section, emitted_sections > 0)?;
-    opts.cancel.check()?;
-
-    let (package, pkg_warnings) = match OoxmlPackage::from_bytes(&zip_bytes, &opts.limits) {
-        Ok(ok) => ok,
-        Err(StoreError::Contract(EngineError::ResourceLimitExceeded(msg))) => {
-            return Err(IoError::LimitExceeded(msg));
-        }
-        Err(err) => return Err(IoError::Store(err)),
-    };
-
-    for warning in pkg_warnings {
-        state.warnings.push(warning);
-    }
-
-    Ok(ImportResult {
-        package,
-        format: FormatId::Pdf,
-        warnings: state.warnings.into_warnings(),
-        lossy_source: true,
-    })
+    state.into_zip_bytes(active_section, emitted_sections > 0)
 }
 
 fn build_table_borders_xml(ruled: bool, color: Rgba8) -> String {
