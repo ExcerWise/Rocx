@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 pub use images::{
     CompressedImageResult, ImageCompressionOptions, MAX_RASTER_PIXELS, apply_image_effects,
-    compress_raster_image, decode_raster_image, hash_image_effects, translate_svg_intrinsic,
+    compress_raster_image, decode_raster_image, decode_raster_image_scaled, hash_image_effects,
+    scaled_raster_dimensions, translate_svg_intrinsic,
 };
 pub use kurbo;
 use kurbo::Shape as _;

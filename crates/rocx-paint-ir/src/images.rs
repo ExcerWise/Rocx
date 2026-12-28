@@ -39,7 +39,9 @@ use self::artistic_filter::{
     apply_artistic_filter, apply_bounded_blur, apply_pixel_color_mode, build_gamma_lut,
     decode_jxl_image, hsl_to_rgb, rgb_to_hsl, validate_raster_dimensions,
 };
-pub use self::artistic_filter::{decode_raster_image, hash_image_effects};
+pub use self::artistic_filter::{
+    decode_raster_image, decode_raster_image_scaled, hash_image_effects, scaled_raster_dimensions,
+};
 
 mod image_effects;
 use self::image_effects::emit_svg_tree_fitted;

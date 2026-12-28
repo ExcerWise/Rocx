@@ -517,8 +517,12 @@ fn render_semantic_attempt(
 
     let mut image_cache: BTreeMap<u64, KrillaImage> = BTreeMap::new();
     let mut tag_tree = TagTree::new().with_lang(resolved_meta.language);
-    let ocr_by_page =
-        ocr_layer::collect_ocr_layer_text_by_page(input.ctx.package, input.origins, input.layout);
+    let ocr_by_page = ocr_layer::collect_ocr_layer_text_by_page(
+        input.ctx.package,
+        input.origins,
+        input.layout,
+        input.semantics,
+    );
 
     for (page_idx, (page, page_sem)) in input.pages.iter().zip(input.semantics.iter()).enumerate() {
         input.opts.cancel.check()?;

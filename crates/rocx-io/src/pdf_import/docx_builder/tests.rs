@@ -826,3 +826,62 @@ fn jpeg_bytes_emit_jpg_extension_and_jpeg_content_type() {
         Some("image/jpeg")
     );
 }
+
+#[test]
+fn duplicate_images_reuse_single_media_part_and_rel_with_distinct_doc_pr_ids() {
+    use crate::pdf_import::structure::DocImage;
+
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([10, 20, 30])))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode png");
+    let doc = StructuredDocument {
+        page_width_pt: 612.0,
+        page_height_pt: 792.0,
+        margins_pt: None,
+        blocks: vec![
+            DocBlock::Image(DocImage {
+                width_pt: 100.0,
+                height_pt: 100.0,
+                width_px: 4,
+                height_px: 4,
+                png_bytes: png.clone(),
+            }),
+            DocBlock::Image(DocImage {
+                width_pt: 50.0,
+                height_pt: 50.0,
+                width_px: 4,
+                height_px: 4,
+                png_bytes: png,
+            }),
+        ],
+        warnings: Vec::new(),
+    };
+    let built = build_docx_from_structure(&doc, &ImportOptions::default()).expect("build docx");
+    built
+        .package
+        .validate_invariants()
+        .expect("valid deduplicated OPC invariants");
+    let media_parts: Vec<_> = built
+        .package
+        .raw_parts()
+        .keys()
+        .filter(|id| id.as_str().starts_with("word/media/"))
+        .collect();
+    assert_eq!(
+        media_parts.len(),
+        1,
+        "expected 1 media part: {media_parts:?}"
+    );
+    let doc_xml =
+        String::from_utf8(rocx_store::serialize_ooxml_part(built.package.main_part()).unwrap())
+            .unwrap();
+    assert_eq!(doc_xml.matches(r#"r:embed="rId3""#).count(), 2, "{doc_xml}");
+    assert!(doc_xml.contains(r#"wp:docPr id="1""#), "{doc_xml}");
+    assert!(doc_xml.contains(r#"wp:docPr id="2""#), "{doc_xml}");
+    assert!(
+        doc_xml.contains(r#"cx="1270000" cy="1270000""#),
+        "{doc_xml}"
+    );
+    assert!(doc_xml.contains(r#"cx="635000" cy="635000""#), "{doc_xml}");
+}

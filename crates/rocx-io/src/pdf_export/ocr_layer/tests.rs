@@ -563,3 +563,93 @@ fn multi_page_paragraph_ocr_stays_after_final_page_fragment() {
         "OCR after multi-page paragraph must follow its last fragment: {xml}"
     );
 }
+
+#[test]
+fn ocr_after_unemitted_non_ocr_paragraph_stays_before_following_visible_paragraph() {
+    use rocx_contracts::{NodeId, PartId};
+    use rocx_fonts::CachedBorrowedTextMeasurer;
+    use rocx_layout::{LayoutOptions, layout_document_full};
+    use rocx_paint_ir::{PagePdfSemantics, PdfBlockRole, PdfSemanticNode};
+    use rocx_store::NodeKind;
+
+    let make_para = |text: &str, is_ocr_layer: bool| {
+        DocBlock::Paragraph(DocParagraph {
+            heading_level: None,
+            is_ocr_layer,
+            runs: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![DocRun {
+                    text: text.to_owned(),
+                    font_family: "Carlito".to_owned(),
+                    font_size_pt: 12.0,
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                    hidden: is_ocr_layer,
+                    color: Rgba8::BLACK,
+                }]
+            },
+            align: None,
+            indent_left_pt: 0.0,
+            indent_hanging_pt: 0.0,
+            indent_first_line_pt: 0.0,
+            line_spacing_pt: None,
+            space_before_pt: 0.0,
+            space_after_pt: 0.0,
+            top_border: None,
+            bottom_border: None,
+        })
+    };
+    let doc = StructuredDocument {
+        page_width_pt: 612.0,
+        page_height_pt: 792.0,
+        margins_pt: None,
+        blocks: vec![
+            make_para("", false),
+            make_para("LeadingOcrToken", true),
+            make_para("VisibleAfterOcr", false),
+        ],
+        warnings: Vec::new(),
+    };
+    let built = build_docx_from_structure(&doc, &ImportOptions::default()).expect("build");
+    let body = super::find_body_element(&built.package.main_part().root);
+    let para_ids: Vec<u64> = body
+        .children
+        .iter()
+        .filter_map(|c| c.as_element())
+        .filter(|e| e.kind == NodeKind::Paragraph)
+        .map(|e| e.id.0)
+        .collect();
+    assert_eq!(para_ids.len(), 3);
+    let visible_id = para_ids[2];
+
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let measurer = CachedBorrowedTextMeasurer::new(&fonts);
+    let layout = layout_document_full(&built.package, &measurer, None, &LayoutOptions::default())
+        .expect("layout");
+    let origins = crate::pdf_export::semantic::index_paragraph_origins(&layout);
+    let semantics = vec![PagePdfSemantics {
+        blocks: vec![PdfSemanticNode {
+            source: Some((
+                PartId::new("word/document.xml").unwrap(),
+                NodeId(visible_id),
+            )),
+            role: PdfBlockRole::Paragraph,
+            start_cmd: 0,
+            end_cmd: 1,
+            alt_text: None,
+            children: Vec::new(),
+        }],
+        ..PagePdfSemantics::default()
+    }];
+    let by_page =
+        super::collect_ocr_layer_text_by_page(&built.package, &origins, &layout, &semantics);
+    let entries = by_page.get(&0).expect("page 0 ocr entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].text, "LeadingOcrToken");
+    assert_eq!(
+        entries[0].after_block_id, None,
+        "OCR after an un-emitted paragraph must not anchor to a nonexistent tag group"
+    );
+}

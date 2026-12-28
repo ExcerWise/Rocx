@@ -1075,3 +1075,150 @@ fn sanitize_embedded_fonts_av_svg_external_refs_and_ole_edge_cases() {
     let _ = super::sanitize_embedded_elements(&mut skip_pkg, true, &mut skip_warnings);
     assert!(skip_pkg.raw_part(&bad_av_id).is_none());
 }
+
+fn encode_solid_rgb_bmp(w: u32, h: u32, bgr: [u8; 3]) -> Vec<u8> {
+    let row_bytes = (w as usize) * 3;
+    let row_stride = (row_bytes + 3) & !3;
+    let pixel_bytes = row_stride * (h as usize);
+    let file_size = 54 + pixel_bytes;
+    let mut out = Vec::with_capacity(file_size);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&(file_size as u32).to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&54_u32.to_le_bytes());
+    out.extend_from_slice(&40_u32.to_le_bytes());
+    out.extend_from_slice(&w.to_le_bytes());
+    out.extend_from_slice(&h.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&24_u16.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    out.extend_from_slice(&2835_u32.to_le_bytes());
+    out.extend_from_slice(&2835_u32.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    let mut row = Vec::with_capacity(row_stride);
+    for _ in 0..w {
+        row.extend_from_slice(&bgr);
+    }
+    row.resize(row_stride, 0);
+    for _ in 0..h {
+        out.extend_from_slice(&row);
+    }
+    out
+}
+
+#[test]
+fn adaptive_raster_scale_plan_fits_multiple_images_and_keeps_unscaled_probes() {
+    use rocx_contracts::{ImportWarningKind, ResourceLimits};
+    use rocx_layout::ProbedMediaInfo;
+    use rocx_paint_ir::PredecodedMediaEntry;
+    use rocx_store::{
+        CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+        OoxmlPackage, REL_TYPE_IMAGE, REL_TYPE_OFFICE_DOCUMENT, RELS_NS, WML_NS,
+        write_zip_deterministic,
+    };
+
+    let bmp_a = encode_solid_rgb_bmp(200, 200, [200, 120, 40]);
+    let bmp_b = encode_solid_rgb_bmp(200, 200, [40, 80, 200]);
+    let ct = format!(
+        r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="bmp" ContentType="image/bmp"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_IMAGE}" Target="media/a.bmp"/><Relationship Id="rId2" Type="{REL_TYPE_IMAGE}" Target="media/b.bmp"/></Relationships>"#
+    );
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}"><w:body><w:p/></w:body></w:document>"#
+    );
+    let bytes = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
+        ("word/document.xml".to_owned(), doc.as_bytes()),
+        ("word/media/a.bmp".to_owned(), &bmp_a),
+        ("word/media/b.bmp".to_owned(), &bmp_b),
+    ])
+    .unwrap();
+    let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+    let mut image_keys = std::collections::BTreeSet::new();
+    image_keys.insert("word/media/a.bmp".to_owned());
+    image_keys.insert("word/media/b.bmp".to_owned());
+    let empty = std::collections::BTreeSet::new();
+    let font_refs = std::collections::BTreeMap::new();
+
+    // Each image is 200*200*4 = 160,000 bytes (320,000 total). Budget 160,000 must trigger scaling.
+    let budget = 160_000_usize;
+    let plan =
+        super::compute_raster_display_scale(&pkg, &font_refs, &image_keys, &empty, &empty, budget);
+    assert!(
+        plan.scale < 0.999,
+        "expected adaptive downscale, got {plan:?}"
+    );
+
+    let mut out = super::SanitizedEmbeddedArtifacts::default();
+    let mut cached = 0usize;
+    let mut skipped = 0usize;
+    let mut warnings = Vec::new();
+    for (part_name, data) in [("word/media/a.bmp", &bmp_a), ("word/media/b.bmp", &bmp_b)] {
+        let part_id = PartId::new(part_name).unwrap();
+        super::sanitize_image_or_svg_with_plan(
+            &part_id,
+            Some("image/bmp"),
+            data,
+            &mut out,
+            &mut cached,
+            budget,
+            plan,
+            &mut skipped,
+            &mut warnings,
+        );
+        assert_eq!(
+            out.preprobed_media.get(&part_id),
+            Some(&ProbedMediaInfo::Raster {
+                width_px: 200,
+                height_px: 200,
+                dpi: out.preprobed_media.get(&part_id).and_then(|p| match p {
+                    ProbedMediaInfo::Raster { dpi, .. } => *dpi,
+                    ProbedMediaInfo::Svg { .. } => None,
+                }),
+            }),
+            "preprobed_media must keep unscaled dimensions for {part_name}"
+        );
+        match out.predecoded_media.get(&part_id) {
+            Some(PredecodedMediaEntry::Raster { raster, .. }) => {
+                assert!(raster.width_px < 200 && raster.height_px < 200);
+            }
+            other => panic!("expected scaled raster for {part_name}, got {other:?}"),
+        }
+    }
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(skipped, 0, "all images must fit when adaptively scaled");
+    assert!(cached <= budget);
+
+    // Corrupt raster still emits UnreadablePart warning even with zero remaining budget.
+    let bad_id = PartId::new("word/media/corrupt.png").unwrap();
+    let mut bad_out = super::SanitizedEmbeddedArtifacts::default();
+    let mut bad_cached = 0usize;
+    let mut bad_skipped = 0usize;
+    let mut bad_warnings = Vec::new();
+    super::sanitize_image_or_svg_with_plan(
+        &bad_id,
+        Some("image/png"),
+        b"\x89PNG\r\n\x1a\ncorrupt",
+        &mut bad_out,
+        &mut bad_cached,
+        0,
+        super::RasterScalePlan::NATIVE,
+        &mut bad_skipped,
+        &mut bad_warnings,
+    );
+    assert_eq!(bad_skipped, 0);
+    assert_eq!(bad_warnings.len(), 1);
+    assert_eq!(bad_warnings[0].kind, ImportWarningKind::UnreadablePart);
+}

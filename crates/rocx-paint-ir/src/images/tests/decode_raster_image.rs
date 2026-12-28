@@ -614,3 +614,55 @@ fn svg_clip_preserves_compound_donut_hole_and_isolates_nested_sub_clip_paths() {
     let outer_sub = &clips[2];
     assert_ne!(outer_sub.path.winding(kurbo::Point::new(60.0, 60.0)), 0);
 }
+
+#[test]
+fn scaled_raster_dimensions_and_decode_cover_luma_rgb_and_rgba() {
+    use image::{DynamicImage, GrayImage, Rgb, RgbImage, RgbaImage};
+
+    use crate::{decode_raster_image_scaled, scaled_raster_dimensions};
+
+    assert_eq!(scaled_raster_dimensions(400, 300, 1.0), (400, 300));
+    assert_eq!(scaled_raster_dimensions(400, 300, f64::NAN), (400, 300));
+    assert_eq!(scaled_raster_dimensions(400, 300, 0.25), (100, 75));
+    assert_eq!(scaled_raster_dimensions(100, 100, 0.05), (16, 16));
+    assert_eq!(scaled_raster_dimensions(8, 6, 0.1), (8, 6));
+
+    // Luma8 checkerboard (>=2x downscale uses box_downsample_luma8_to_rgba8).
+    let mut gray = GrayImage::new(64, 64);
+    for (x, y, px) in gray.enumerate_pixels_mut() {
+        px.0[0] = if (x + y) % 2 == 0 { 0 } else { 255 };
+    }
+    let mut gray_png = Vec::new();
+    DynamicImage::ImageLuma8(gray)
+        .write_to(&mut Cursor::new(&mut gray_png), ImageFormat::Png)
+        .expect("encode gray png");
+    let gray_scaled = decode_raster_image_scaled(&gray_png, 0.25).expect("decode scaled gray");
+    assert_eq!((gray_scaled.width_px, gray_scaled.height_px), (16, 16));
+    assert_eq!(gray_scaled.rgba8.len(), 16 * 16 * 4);
+    assert!((126..=129).contains(&gray_scaled.rgba8[0]));
+    assert_eq!(gray_scaled.rgba8[0], gray_scaled.rgba8[1]);
+    assert_eq!(gray_scaled.rgba8[1], gray_scaled.rgba8[2]);
+    assert_eq!(gray_scaled.rgba8[3], 255);
+
+    // RGB8 gentle downscale (0.5 < scale < 1.0 uses Triangle resize path).
+    let rgb = RgbImage::from_pixel(40, 40, Rgb([30, 90, 210]));
+    let mut rgb_png = Vec::new();
+    DynamicImage::ImageRgb8(rgb)
+        .write_to(&mut Cursor::new(&mut rgb_png), ImageFormat::Png)
+        .expect("encode rgb png");
+    let rgb_scaled = decode_raster_image_scaled(&rgb_png, 0.75).expect("decode scaled rgb");
+    assert_eq!((rgb_scaled.width_px, rgb_scaled.height_px), (30, 30));
+    assert_eq!(rgb_scaled.rgba8.len(), 30 * 30 * 4);
+    assert_eq!(&rgb_scaled.rgba8[0..4], &[30, 90, 210, 255]);
+
+    // RGBA8 >=2x downscale uses box_downsample_rgba8.
+    let rgba = RgbaImage::from_pixel(64, 32, Rgba([200, 100, 50, 128]));
+    let mut rgba_png = Vec::new();
+    DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut Cursor::new(&mut rgba_png), ImageFormat::Png)
+        .expect("encode rgba png");
+    let rgba_scaled = decode_raster_image_scaled(&rgba_png, 0.5).expect("decode scaled rgba");
+    assert_eq!((rgba_scaled.width_px, rgba_scaled.height_px), (32, 16));
+    assert_eq!(rgba_scaled.rgba8.len(), 32 * 16 * 4);
+    assert_eq!(&rgba_scaled.rgba8[0..4], &[200, 100, 50, 128]);
+}

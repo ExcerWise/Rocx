@@ -67,6 +67,8 @@ pub(crate) fn extract_pdf_pages_with_dropped_images(
         global_image_count: 0,
         total_media_bytes: 0,
         dropped_images: 0,
+        doc_images: BTreeMap::new(),
+        doc_image_cache_bytes: 0,
     };
 
     let inactive_ocgs = OcgTracker::collect_inactive_ocgs(pdf.xref());
@@ -122,6 +124,8 @@ pub(super) fn extract_single_page<'a>(
         budgets.total_text_bytes,
         budgets.global_image_count,
         budgets.total_media_bytes,
+        &mut budgets.doc_images,
+        &mut budgets.doc_image_cache_bytes,
     );
 
     device.marks.remaining_items = budgets.remaining_mark_items;

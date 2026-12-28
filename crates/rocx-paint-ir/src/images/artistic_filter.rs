@@ -68,6 +68,267 @@ pub fn decode_raster_image(bytes: &[u8]) -> Result<RasterImageData, PaintError> 
     })
 }
 
+/// Computes bounded display dimensions for `max_scale`, preserving at least `16px` per axis (or the original dimension if smaller).
+#[must_use]
+pub fn scaled_raster_dimensions(width_px: u32, height_px: u32, max_scale: f64) -> (u32, u32) {
+    if !max_scale.is_finite() || max_scale >= 0.999 {
+        return (width_px, height_px);
+    }
+    let scale = max_scale.clamp(0.05, 1.0);
+    let min_w = width_px.clamp(1, 16);
+    let min_h = height_px.clamp(1, 16);
+    let tw = ((f64::from(width_px) * scale).round() as u32).clamp(min_w, width_px.max(1));
+    let th = ((f64::from(height_px) * scale).round() as u32).clamp(min_h, height_px.max(1));
+    (tw, th)
+}
+
+/// Decodes `bytes` into bounded `RGBA8` [`RasterImageData`], downscaling native channels before hashing when `max_scale < 0.999`.
+pub fn decode_raster_image_scaled(
+    bytes: &[u8],
+    max_scale: f64,
+) -> Result<RasterImageData, PaintError> {
+    if !max_scale.is_finite() || max_scale >= 0.999 {
+        return decode_raster_image(bytes);
+    }
+    if bytes.is_empty() {
+        return Err(PaintError::InvalidRasterImage(
+            "empty image buffer".to_owned(),
+        ));
+    }
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(PaintError::ImageLimitExceeded(format!(
+            "encoded byte size {} exceeds {MAX_IMAGE_BYTES}",
+            bytes.len()
+        )));
+    }
+    if is_jxl_signature(bytes) {
+        let img = decode_jxl_image(bytes)?;
+        return downscale_decoded_raster(img, max_scale);
+    }
+    if crate::metafile::is_wmf_signature(bytes) || crate::metafile::is_emf_signature(bytes) {
+        let img = crate::metafile::decode_metafile_to_raster(bytes)?;
+        return downscale_decoded_raster(img, max_scale);
+    }
+
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|err| PaintError::InvalidRasterImage(err.to_string()))?;
+    let format = reader.format().ok_or_else(|| {
+        PaintError::UnsupportedImageFormat("unable to identify raster image format".to_owned())
+    })?;
+    validate_supported_raster_format(format)?;
+
+    let mut bounded_reader = reader;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION_PX);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION_PX);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC_BYTES);
+    bounded_reader.limits(limits);
+
+    let decoder = bounded_reader
+        .into_decoder()
+        .map_err(|err| PaintError::InvalidRasterImage(err.to_string()))?;
+    let (width_px, height_px) = decoder.dimensions();
+    validate_raster_dimensions(width_px, height_px)?;
+
+    let dyn_img = image::DynamicImage::from_decoder(decoder)
+        .map_err(|err| PaintError::InvalidRasterImage(err.to_string()))?;
+    if dyn_img.width() != width_px || dyn_img.height() != height_px {
+        return Err(PaintError::InvalidRasterImage(
+            "decoded dimensions did not match header dimensions".to_owned(),
+        ));
+    }
+    let (tw, th) = scaled_raster_dimensions(width_px, height_px, max_scale);
+    let raw = if (tw, th) == (width_px, height_px) {
+        dyn_img.into_rgba8().into_raw()
+    } else if tw.saturating_mul(2) <= width_px && th.saturating_mul(2) <= height_px {
+        box_downsample_dynamic_to_rgba8(dyn_img, tw, th)
+    } else {
+        dyn_img
+            .resize_exact(tw, th, ResizeFilter::Triangle)
+            .into_rgba8()
+            .into_raw()
+    };
+    let expected_len = usize::try_from(u64::from(tw) * u64::from(th) * 4)
+        .map_err(|_| PaintError::ImageLimitExceeded("pixel buffer size overflow".to_owned()))?;
+    if raw.len() != expected_len {
+        return Err(PaintError::InvalidRasterImage(
+            "decoded RGBA8 buffer length mismatch".to_owned(),
+        ));
+    }
+
+    let id = compute_raster_id(tw, th, &raw);
+    Ok(RasterImageData {
+        id,
+        width_px: tw,
+        height_px: th,
+        rgba8: Arc::from(raw),
+    })
+}
+
+fn downscale_decoded_raster(
+    img: RasterImageData,
+    max_scale: f64,
+) -> Result<RasterImageData, PaintError> {
+    let (tw, th) = scaled_raster_dimensions(img.width_px, img.height_px, max_scale);
+    if (tw, th) == (img.width_px, img.height_px) {
+        return Ok(img);
+    }
+    let raw = if tw.saturating_mul(2) <= img.width_px && th.saturating_mul(2) <= img.height_px {
+        box_downsample_rgba8(
+            img.rgba8.as_ref(),
+            img.width_px as usize,
+            img.height_px as usize,
+            tw as usize,
+            th as usize,
+        )
+    } else {
+        let Some(buf) = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(
+            img.width_px,
+            img.height_px,
+            img.rgba8.to_vec(),
+        ) else {
+            return Err(PaintError::InvalidRasterImage(
+                "decoded RGBA8 buffer length mismatch".to_owned(),
+            ));
+        };
+        resize(&buf, tw, th, ResizeFilter::Triangle).into_raw()
+    };
+    let id = compute_raster_id(tw, th, &raw);
+    Ok(RasterImageData {
+        id,
+        width_px: tw,
+        height_px: th,
+        rgba8: Arc::from(raw),
+    })
+}
+
+fn compute_axis_ranges(src: usize, dst: usize) -> Vec<(usize, usize)> {
+    let src_u64 = src as u64;
+    let dst_u64 = dst.max(1) as u64;
+    let mut ranges = Vec::with_capacity(dst);
+    for i in 0..dst {
+        let start = ((i as u64).saturating_mul(src_u64) / dst_u64) as usize;
+        let raw_end = (((i + 1) as u64).saturating_mul(src_u64) / dst_u64) as usize;
+        let end = raw_end.max(start.saturating_add(1)).min(src);
+        ranges.push((start, end));
+    }
+    ranges
+}
+
+fn box_downsample_dynamic_to_rgba8(dyn_img: image::DynamicImage, tw: u32, th: u32) -> Vec<u8> {
+    let dst_w = tw as usize;
+    let dst_h = th as usize;
+    match dyn_img {
+        image::DynamicImage::ImageLuma8(luma) => {
+            let (sw, sh) = (luma.width() as usize, luma.height() as usize);
+            box_downsample_luma8_to_rgba8(luma.as_raw(), sw, sh, dst_w, dst_h)
+        }
+        image::DynamicImage::ImageRgb8(rgb) => {
+            let (sw, sh) = (rgb.width() as usize, rgb.height() as usize);
+            box_downsample_rgb8_to_rgba8(rgb.as_raw(), sw, sh, dst_w, dst_h)
+        }
+        image::DynamicImage::ImageRgba8(rgba) => {
+            let (sw, sh) = (rgba.width() as usize, rgba.height() as usize);
+            box_downsample_rgba8(rgba.as_raw(), sw, sh, dst_w, dst_h)
+        }
+        other => {
+            let rgba = other.into_rgba8();
+            let (sw, sh) = (rgba.width() as usize, rgba.height() as usize);
+            box_downsample_rgba8(rgba.as_raw(), sw, sh, dst_w, dst_h)
+        }
+    }
+}
+
+fn box_downsample_luma8_to_rgba8(
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    dw: usize,
+    dh: usize,
+) -> Vec<u8> {
+    let x_ranges = compute_axis_ranges(sw, dw);
+    let y_ranges = compute_axis_ranges(sh, dh);
+    let mut out = vec![255_u8; dw.saturating_mul(dh).saturating_mul(4)];
+    for (dy, &(y0, y1)) in y_ranges.iter().enumerate() {
+        let row_dst = dy * dw * 4;
+        for (dx, &(x0, x1)) in x_ranges.iter().enumerate() {
+            let mut sum = 0_u64;
+            for sy in y0..y1 {
+                let row = sy * sw;
+                for sx in x0..x1 {
+                    sum += u64::from(src[row + sx]);
+                }
+            }
+            let count = ((y1 - y0) * (x1 - x0)) as u64;
+            let avg = ((sum + count / 2) / count) as u8;
+            let p = row_dst + dx * 4;
+            out[p] = avg;
+            out[p + 1] = avg;
+            out[p + 2] = avg;
+        }
+    }
+    out
+}
+
+fn box_downsample_rgb8_to_rgba8(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
+    let x_ranges = compute_axis_ranges(sw, dw);
+    let y_ranges = compute_axis_ranges(sh, dh);
+    let mut out = vec![255_u8; dw.saturating_mul(dh).saturating_mul(4)];
+    for (dy, &(y0, y1)) in y_ranges.iter().enumerate() {
+        let row_dst = dy * dw * 4;
+        for (dx, &(x0, x1)) in x_ranges.iter().enumerate() {
+            let (mut sr, mut sg, mut sb) = (0_u64, 0_u64, 0_u64);
+            for sy in y0..y1 {
+                let row = sy * sw * 3;
+                for sx in x0..x1 {
+                    let i = row + sx * 3;
+                    sr += u64::from(src[i]);
+                    sg += u64::from(src[i + 1]);
+                    sb += u64::from(src[i + 2]);
+                }
+            }
+            let count = ((y1 - y0) * (x1 - x0)) as u64;
+            let half = count / 2;
+            let p = row_dst + dx * 4;
+            out[p] = ((sr + half) / count) as u8;
+            out[p + 1] = ((sg + half) / count) as u8;
+            out[p + 2] = ((sb + half) / count) as u8;
+        }
+    }
+    out
+}
+
+fn box_downsample_rgba8(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
+    let x_ranges = compute_axis_ranges(sw, dw);
+    let y_ranges = compute_axis_ranges(sh, dh);
+    let mut out = vec![0_u8; dw.saturating_mul(dh).saturating_mul(4)];
+    for (dy, &(y0, y1)) in y_ranges.iter().enumerate() {
+        let row_dst = dy * dw * 4;
+        for (dx, &(x0, x1)) in x_ranges.iter().enumerate() {
+            let (mut sr, mut sg, mut sb, mut sa) = (0_u64, 0_u64, 0_u64, 0_u64);
+            for sy in y0..y1 {
+                let row = sy * sw * 4;
+                for sx in x0..x1 {
+                    let i = row + sx * 4;
+                    sr += u64::from(src[i]);
+                    sg += u64::from(src[i + 1]);
+                    sb += u64::from(src[i + 2]);
+                    sa += u64::from(src[i + 3]);
+                }
+            }
+            let count = ((y1 - y0) * (x1 - x0)) as u64;
+            let half = count / 2;
+            let p = row_dst + dx * 4;
+            out[p] = ((sr + half) / count) as u8;
+            out[p + 1] = ((sg + half) / count) as u8;
+            out[p + 2] = ((sb + half) / count) as u8;
+            out[p + 3] = ((sa + half) / count) as u8;
+        }
+    }
+    out
+}
+
 pub(super) fn decode_jxl_image(bytes: &[u8]) -> Result<RasterImageData, PaintError> {
     let sample_limit = usize::try_from(MAX_RASTER_PIXELS.saturating_mul(8)).unwrap_or(usize::MAX);
     let mut options = jxl::api::JxlDecoderOptions::default();

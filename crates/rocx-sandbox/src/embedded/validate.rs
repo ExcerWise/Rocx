@@ -9,10 +9,10 @@ use super::{
     PaintBrush, PaintGradientStop, PartId, PredecodedMediaCache, PredecodedMediaEntry,
     ProbedMediaInfo, REL_TYPE_AUDIO, REL_TYPE_IMAGE, REL_TYPE_MEDIA, REL_TYPE_OLE_OBJECT,
     REL_TYPE_PACKAGE, REL_TYPE_VIDEO, RasterImageData, SanitizedEmbeddedArtifacts, SvgStackKind,
-    TargetMode, ValidatedEmbeddedFont, XmlNamespace, decode_raster_image, deobfuscate_odttf,
-    has_executable_magic_bytes, kurbo, part_name_key, probe_raster_dpi, probe_svg_dimensions,
-    remove_part, translate_svg_intrinsic, validate_media_filename_and_bytes,
-    validate_ole_filename_and_bytes,
+    TargetMode, ValidatedEmbeddedFont, XmlNamespace, decode_raster_image_scaled, deobfuscate_odttf,
+    has_executable_magic_bytes, kurbo, part_name_key, probe_raster_dimensions, probe_raster_dpi,
+    probe_svg_dimensions, remove_part, scaled_raster_dimensions, translate_svg_intrinsic,
+    validate_media_filename_and_bytes, validate_ole_filename_and_bytes,
 };
 
 pub(super) fn estimate_brush_bytes(brush: &PaintBrush) -> usize {
@@ -452,6 +452,100 @@ pub(crate) fn validate_predecoded_media_cache(cache: &PredecodedMediaCache) -> R
     Ok(())
 }
 
+const SMALL_RASTER_UNSCALED_BYTES: u64 = 65_536;
+
+/// Adaptive display-cache downscale plan derived from a header-only pass over package rasters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RasterScalePlan {
+    pub(super) scale: f64,
+    pub(super) min_bytes_to_scale: u64,
+}
+
+impl RasterScalePlan {
+    pub(super) const NATIVE: Self = Self {
+        scale: 1.0,
+        min_bytes_to_scale: u64::MAX,
+    };
+
+    pub(super) fn scale_for(self, width_px: u32, height_px: u32) -> f64 {
+        if self.scale >= 0.999 {
+            return 1.0;
+        }
+        let rgba_bytes = u64::from(width_px)
+            .saturating_mul(u64::from(height_px))
+            .saturating_mul(4);
+        if rgba_bytes > self.min_bytes_to_scale {
+            self.scale
+        } else {
+            1.0
+        }
+    }
+}
+
+pub(super) fn compute_raster_display_scale(
+    pkg: &OoxmlPackage,
+    font_refs: &BTreeMap<String, FontPartRef>,
+    image_keys: &BTreeSet<String>,
+    ole_keys: &BTreeSet<String>,
+    av_keys: &BTreeSet<String>,
+    predecode_budget: usize,
+) -> RasterScalePlan {
+    if predecode_budget == 0 {
+        return RasterScalePlan::NATIVE;
+    }
+    let mut total_bytes = 0_u64;
+    let mut small_bytes = 0_u64;
+    let mut large_bytes = 0_u64;
+    for (part_id, bytes) in pkg.raw_parts() {
+        let key = part_name_key(part_id.as_str());
+        if font_refs.contains_key(&key)
+            || is_font_extension(part_id.as_str())
+            || ole_keys.contains(&key)
+            || is_ole_part_path(part_id.as_str())
+            || av_keys.contains(&key)
+            || is_av_extension(part_id.as_str())
+        {
+            continue;
+        }
+        let ct = pkg.content_types().resolve(part_id.as_str());
+        if !(image_keys.contains(&key) || is_image_part(part_id, ct, bytes)) {
+            continue;
+        }
+        if is_svg_part(part_id.as_str(), ct, bytes) {
+            continue;
+        }
+        let Some((w, h)) = probe_raster_dimensions(bytes) else {
+            continue;
+        };
+        let rgba_bytes = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
+        total_bytes = total_bytes.saturating_add(rgba_bytes);
+        if rgba_bytes <= SMALL_RASTER_UNSCALED_BYTES {
+            small_bytes = small_bytes.saturating_add(rgba_bytes);
+        } else {
+            large_bytes = large_bytes.saturating_add(rgba_bytes);
+        }
+    }
+    if total_bytes <= predecode_budget as u64 {
+        return RasterScalePlan::NATIVE;
+    }
+    let target = (predecode_budget as f64) * 0.85;
+    if large_bytes > 0 && (small_bytes as f64) < target * 0.5 {
+        let scale = ((target - small_bytes as f64).max(1.0) / large_bytes as f64)
+            .sqrt()
+            .clamp(0.05, 1.0);
+        RasterScalePlan {
+            scale,
+            min_bytes_to_scale: SMALL_RASTER_UNSCALED_BYTES,
+        }
+    } else {
+        let scale = (target / total_bytes.max(1) as f64).sqrt().clamp(0.05, 1.0);
+        RasterScalePlan {
+            scale,
+            min_bytes_to_scale: 0,
+        }
+    }
+}
+
 pub(super) fn effective_predecode_budget_bytes(raw_package_bytes: usize) -> usize {
     MAX_PREDECODED_MEDIA_BYTES.min(IPC_PREDECODE_HEADROOM_BYTES.saturating_sub(raw_package_bytes))
 }
@@ -532,6 +626,14 @@ pub fn sanitize_embedded_elements(
         .unwrap_or(raw_package_bytes)
         .max(raw_package_bytes);
     let predecode_budget = effective_predecode_budget_bytes(package_wire_bytes);
+    let scale_plan = compute_raster_display_scale(
+        pkg,
+        &font_refs,
+        &image_keys,
+        &ole_keys,
+        &av_keys,
+        predecode_budget,
+    );
 
     for (part_id, bytes) in pkg.raw_parts() {
         let key = part_name_key(part_id.as_str());
@@ -572,13 +674,14 @@ pub fn sanitize_embedded_elements(
             continue;
         }
         if image_keys.contains(&key) || is_image_part(part_id, ct.as_deref(), bytes) {
-            sanitize_image_or_svg_with_budget(
+            sanitize_image_or_svg_with_plan(
                 part_id,
                 ct.as_deref(),
                 bytes,
                 &mut out,
                 &mut cached_media_bytes,
                 predecode_budget,
+                scale_plan,
                 &mut skipped_predecode_count,
                 warnings,
             );
@@ -642,6 +745,7 @@ pub(super) fn sanitize_image_or_svg(
     );
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sanitize_image_or_svg_with_budget(
     part_id: &PartId,
@@ -650,6 +754,31 @@ pub(super) fn sanitize_image_or_svg_with_budget(
     out: &mut SanitizedEmbeddedArtifacts,
     cached_media_bytes: &mut usize,
     predecode_budget: usize,
+    skipped_predecode_count: &mut usize,
+    warnings: &mut Vec<ImportWarning>,
+) {
+    sanitize_image_or_svg_with_plan(
+        part_id,
+        content_type,
+        bytes,
+        out,
+        cached_media_bytes,
+        predecode_budget,
+        RasterScalePlan::NATIVE,
+        skipped_predecode_count,
+        warnings,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sanitize_image_or_svg_with_plan(
+    part_id: &PartId,
+    content_type: Option<&str>,
+    bytes: &[u8],
+    out: &mut SanitizedEmbeddedArtifacts,
+    cached_media_bytes: &mut usize,
+    predecode_budget: usize,
+    scale_plan: RasterScalePlan,
     skipped_predecode_count: &mut usize,
     warnings: &mut Vec<ImportWarning>,
 ) {
@@ -719,14 +848,43 @@ pub(super) fn sanitize_image_or_svg_with_budget(
         return;
     }
 
-    match decode_raster_image(bytes) {
-        Ok(raster) => {
+    let probed_dims = probe_raster_dimensions(bytes);
+    let scale = if let Some((orig_w, orig_h)) = probed_dims {
+        let scale = scale_plan.scale_for(orig_w, orig_h);
+        let (tw, th) = scaled_raster_dimensions(orig_w, orig_h, scale);
+        let est_bytes = usize::try_from(
+            u64::from(tw)
+                .saturating_mul(u64::from(th))
+                .saturating_mul(4),
+        )
+        .unwrap_or(usize::MAX);
+        if cached_media_bytes.saturating_add(est_bytes) > predecode_budget {
             let dpi = Some(probe_raster_dpi(bytes));
             out.preprobed_media.insert(
                 part_id.clone(),
                 ProbedMediaInfo::Raster {
-                    width_px: raster.width_px,
-                    height_px: raster.height_px,
+                    width_px: orig_w,
+                    height_px: orig_h,
+                    dpi,
+                },
+            );
+            *skipped_predecode_count = skipped_predecode_count.saturating_add(1);
+            return;
+        }
+        scale
+    } else {
+        1.0
+    };
+
+    match decode_raster_image_scaled(bytes, scale) {
+        Ok(raster) => {
+            let dpi = Some(probe_raster_dpi(bytes));
+            let (orig_w, orig_h) = probed_dims.unwrap_or((raster.width_px, raster.height_px));
+            out.preprobed_media.insert(
+                part_id.clone(),
+                ProbedMediaInfo::Raster {
+                    width_px: orig_w,
+                    height_px: orig_h,
                     dpi,
                 },
             );

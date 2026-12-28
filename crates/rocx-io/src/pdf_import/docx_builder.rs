@@ -12,6 +12,7 @@ use rocx_store::{
     REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, RELS_NS, StoreError, WML_NS,
     WP_NS, WarningCollector, escape_xml, escape_xml_attr, write_zip_deterministic,
 };
+use sha2::{Digest, Sha256};
 
 use crate::pdf_import::structure::{
     DocBlock, DocBorder, DocImage, DocPageMargins, DocParagraph, DocRun, DocSectionProps, DocTable,
@@ -30,6 +31,7 @@ struct DocxBuildState<'a> {
     body_xml: String,
     media: Vec<(String, Vec<u8>)>,
     image_rels: Vec<(String, String)>,
+    image_dedup: BTreeMap<[u8; 32], (String, String)>,
     total_media_bytes: usize,
     emitted_chars: usize,
     next_rel_id: u32,
@@ -48,6 +50,7 @@ impl<'a> DocxBuildState<'a> {
             body_xml: String::new(),
             media: Vec::new(),
             image_rels: Vec::new(),
+            image_dedup: BTreeMap::new(),
             total_media_bytes: 0,
             emitted_chars: 0,
             // rId1 = styles.xml, rId2 = settings.xml
@@ -253,30 +256,39 @@ impl<'a> DocxBuildState<'a> {
         section: DocSectionProps,
         sect_pr_xml: Option<&str>,
     ) -> Result<(), IoError> {
-        let new_total = self.total_media_bytes.saturating_add(img.png_bytes.len());
-        if new_total > self.limits.max_memory_bytes || new_total > self.limits.max_package_bytes {
-            return Err(IoError::LimitExceeded(
-                "PDF embedded media exceeds package/memory budget".to_owned(),
-            ));
-        }
-        self.total_media_bytes = new_total;
-
-        let idx = self.media.len().saturating_add(1);
-        let ext = if is_jpeg_bytes(&img.png_bytes) {
-            "jpg"
+        let digest: [u8; 32] = Sha256::digest(&img.png_bytes).into();
+        let (file_name, rel_id) = if let Some(existing) = self.image_dedup.get(&digest).cloned() {
+            existing
         } else {
-            "png"
+            let new_total = self.total_media_bytes.saturating_add(img.png_bytes.len());
+            if new_total > self.limits.max_memory_bytes || new_total > self.limits.max_package_bytes
+            {
+                return Err(IoError::LimitExceeded(
+                    "PDF embedded media exceeds package/memory budget".to_owned(),
+                ));
+            }
+            self.total_media_bytes = new_total;
+
+            let idx = self.media.len().saturating_add(1);
+            let ext = if is_jpeg_bytes(&img.png_bytes) {
+                "jpg"
+            } else {
+                "png"
+            };
+            let file_name = format!("pdf_img_{idx:03}.{ext}");
+            let part_name = format!("word/media/{file_name}");
+            let rel_target = format!("media/{file_name}");
+            let rel_id = format!("rId{}", self.next_rel_id);
+            self.next_rel_id = self.next_rel_id.saturating_add(1);
+
+            self.media.push((part_name, img.png_bytes.clone()));
+            self.image_rels.push((rel_id.clone(), rel_target));
+            self.image_dedup
+                .insert(digest, (file_name.clone(), rel_id.clone()));
+            (file_name, rel_id)
         };
-        let file_name = format!("pdf_img_{idx:03}.{ext}");
-        let part_name = format!("word/media/{file_name}");
-        let rel_target = format!("media/{file_name}");
-        let rel_id = format!("rId{}", self.next_rel_id);
-        self.next_rel_id = self.next_rel_id.saturating_add(1);
         let doc_pr_id = self.next_doc_pr_id;
         self.next_doc_pr_id = self.next_doc_pr_id.saturating_add(1);
-
-        self.media.push((part_name, img.png_bytes.clone()));
-        self.image_rels.push((rel_id.clone(), rel_target));
 
         let (cx, cy) = compute_drawing_emu(img, section);
         let esc_name = escape_xml_attr(&file_name)?;

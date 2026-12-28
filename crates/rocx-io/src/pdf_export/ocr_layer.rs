@@ -11,7 +11,7 @@ use rocx_fonts::{
     shape_run,
 };
 use rocx_layout::{BlockBox, DocumentLayout};
-use rocx_paint_ir::{GlyphRunSemantics, PositionedGlyph, Rgba8};
+use rocx_paint_ir::{GlyphRunSemantics, PagePdfSemantics, PdfBlockRole, PositionedGlyph, Rgba8};
 use rocx_store::{
     NodeKind, OoxmlElement, OoxmlPackage, XmlNamespace, project_final_paragraph_text,
 };
@@ -43,6 +43,7 @@ pub(crate) fn collect_ocr_layer_text_by_page(
     package: &OoxmlPackage,
     origins: &ParagraphOriginIndex,
     layout: &DocumentLayout,
+    semantics: &[PagePdfSemantics],
 ) -> BTreeMap<usize, Vec<OcrPageEntry>> {
     let page_count = layout.pages.len();
     let mut out: BTreeMap<usize, Vec<OcrPageEntry>> = BTreeMap::new();
@@ -50,6 +51,7 @@ pub(crate) fn collect_ocr_layer_text_by_page(
         return out;
     }
 
+    let emitted_doc_blocks = collect_emitted_doc_blocks(semantics);
     let mut block_last_page: BTreeMap<u64, usize> = BTreeMap::new();
     for &(page_idx, para_id) in origins.keys() {
         block_last_page.insert(para_id, page_idx);
@@ -71,9 +73,15 @@ pub(crate) fn collect_ocr_layer_text_by_page(
                 if target_page != current_page {
                     current_page = target_page;
                     last_visible_anchor = None;
+                    last_block_id = None;
                 }
             }
-            last_block_id = Some((current_page, elem.id.0));
+            if emitted_doc_blocks
+                .get(current_page)
+                .is_some_and(|set| set.contains(&elem.id.0))
+            {
+                last_block_id = Some((current_page, elem.id.0));
+            }
             if let Some(&(ax, ay)) = block_bottoms.get(&(current_page, elem.id.0)) {
                 last_visible_anchor = Some((current_page, ax, ay));
             }
@@ -91,7 +99,12 @@ pub(crate) fn collect_ocr_layer_text_by_page(
             }
         }
         if !has_ocr_layer_style(elem) {
-            last_block_id = Some((current_page, elem.id.0));
+            if emitted_doc_blocks
+                .get(current_page)
+                .is_some_and(|set| set.contains(&elem.id.0))
+            {
+                last_block_id = Some((current_page, elem.id.0));
+            }
             if !project_final_paragraph_text(elem).trim().is_empty()
                 && let Some(&(ax, ay)) = block_bottoms.get(&(current_page, elem.id.0))
             {
@@ -122,6 +135,31 @@ pub(crate) fn collect_ocr_layer_text_by_page(
     }
 
     out
+}
+
+fn collect_emitted_doc_blocks(semantics: &[PagePdfSemantics]) -> Vec<BTreeSet<u64>> {
+    semantics
+        .iter()
+        .map(|page_sem| {
+            let mut ids = BTreeSet::new();
+            for block in &page_sem.blocks {
+                if block.role == PdfBlockRole::Artifact {
+                    continue;
+                }
+                let has_content = block.start_cmd < block.end_cmd
+                    || (block.role == PdfBlockRole::Table && !block.children.is_empty());
+                if !has_content {
+                    continue;
+                }
+                if let Some((part, id)) = &block.source
+                    && part.as_str() == "word/document.xml"
+                {
+                    ids.insert(id.0);
+                }
+            }
+            ids
+        })
+        .collect()
 }
 
 fn index_block_bottoms(

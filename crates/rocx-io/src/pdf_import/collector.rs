@@ -49,6 +49,8 @@ const MAX_PREWALK_OPS_PER_PAGE: usize = 1_000_000;
 const MAX_PREWALK_TEXT_OPS_PER_PAGE: usize = MAX_PDF_GLYPHS_PER_PAGE * 2;
 const MAX_MARKED_CONTENT_DEPTH: usize = 1_024;
 const MAX_RECENT_GLYPH_PATHS: usize = 512;
+const MAX_CACHED_PDF_XOBJECT_IMAGES: usize = 256;
+const MAX_CACHED_PDF_XOBJECT_BYTES: usize = 32 * 1024 * 1024;
 const ANNOTATION_HIDDEN: u32 = 1 << 1;
 const ANNOTATION_NO_VIEW: u32 = 1 << 5;
 
@@ -264,6 +266,8 @@ struct CollectorBudgets {
     global_image_count: usize,
     total_media_bytes: usize,
     dropped_images: usize,
+    doc_images: BTreeMap<u128, (u32, u32, Arc<[u8]>)>,
+    doc_image_cache_bytes: usize,
 }
 
 #[derive(Default)]
@@ -293,6 +297,8 @@ struct PdfExtractDevice<'p> {
     global_image_count: usize,
     total_media_bytes: usize,
     dropped_images: usize,
+    doc_images: &'p mut BTreeMap<u128, (u32, u32, Arc<[u8]>)>,
+    doc_image_cache_bytes: &'p mut usize,
     pending_space: Option<(i8, f64, f64, f64)>,
     marked_content_stack: Vec<MarkedContentFrame>,
     marked_content_overflow: usize,
@@ -307,6 +313,7 @@ struct PdfExtractDevice<'p> {
 }
 
 impl<'p> PdfExtractDevice<'p> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         page_index: usize,
         prewalk: &'p StreamPrewalk,
@@ -314,6 +321,8 @@ impl<'p> PdfExtractDevice<'p> {
         total_text_bytes: usize,
         global_image_count: usize,
         total_media_bytes: usize,
+        doc_images: &'p mut BTreeMap<u128, (u32, u32, Arc<[u8]>)>,
+        doc_image_cache_bytes: &'p mut usize,
     ) -> Self {
         Self {
             page_index,
@@ -326,6 +335,8 @@ impl<'p> PdfExtractDevice<'p> {
             global_image_count,
             total_media_bytes,
             dropped_images: 0,
+            doc_images,
+            doc_image_cache_bytes,
             pending_space: None,
             marked_content_stack: Vec::new(),
             marked_content_overflow: 0,
@@ -848,9 +859,21 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
 
         match image {
             Image::Raster(raster) => {
-                if self.current_group_opacity() >= 0.999 {
+                let opaque_group = self.current_group_opacity() >= 0.999;
+                let cache_key = opaque_group.then(|| raster.stream().cache_key());
+                if let Some(key) = cache_key
+                    && let Some(&(w, h, ref bytes)) = self.doc_images.get(&key)
+                {
+                    let cloned = bytes.to_vec();
+                    self.record_encoded_image(page_rect, w, h, cloned);
+                    return;
+                }
+                if opaque_group {
                     let rem_bytes = self.max_media_bytes.saturating_sub(self.total_media_bytes);
                     if let Some((w, h, jpeg)) = try_passthrough_pdf_jpeg(&raster, rem_bytes) {
+                        if let Some(key) = cache_key {
+                            self.cache_xobject_image(key, w, h, &jpeg);
+                        }
                         self.record_encoded_image(page_rect, w, h, jpeg);
                         return;
                     }
@@ -881,6 +904,9 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
                     return;
                 }
                 if let Some((w, h, encoded)) = decoded_result {
+                    if let Some(key) = cache_key {
+                        self.cache_xobject_image(key, w, h, &encoded);
+                    }
                     self.record_encoded_image(page_rect, w, h, encoded);
                 }
             }
@@ -920,6 +946,18 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
 }
 
 impl PdfExtractDevice<'_> {
+    fn cache_xobject_image(&mut self, key: u128, w: u32, h: u32, encoded: &[u8]) {
+        if self.doc_images.len() >= MAX_CACHED_PDF_XOBJECT_IMAGES {
+            return;
+        }
+        let next_bytes = self.doc_image_cache_bytes.saturating_add(encoded.len());
+        if next_bytes > MAX_CACHED_PDF_XOBJECT_BYTES {
+            return;
+        }
+        self.doc_images.insert(key, (w, h, Arc::from(encoded)));
+        *self.doc_image_cache_bytes = next_bytes;
+    }
+
     fn match_outlined_glyph_overlay(
         &self,
         glyph_run: &GlyphRun<'_, '_>,
