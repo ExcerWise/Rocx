@@ -12,6 +12,8 @@ fn make_span(text: &str, x0: f64, x1: f64, y: f64, fs: f64, bold: bool) -> Extra
         x1,
         y1: y + fs * 0.2,
         baseline_y: y,
+        baseline_x: x0,
+        vertical_dir: 0,
         font_size_pt: fs,
         font_family: "Carlito".to_owned(),
         bold,
@@ -1700,4 +1702,70 @@ fn infer_page_margins_keeps_85pt_a4_and_clamps_full_bleed_images() {
         (m_bleed.left - 18.0).abs() <= 0.1 && (m_bleed.top - 18.0).abs() <= 0.1,
         "full-bleed image must clamp to min margin: {m_bleed:?}"
     );
+}
+
+#[test]
+fn rotated_vertical_down_and_persian_up_reconstruct_cleanly() {
+    let make_vert = |text: &str, x0: f64, y0: f64, y1: f64, dir: i8| ExtractedGlyphSpan {
+        text: text.to_owned(),
+        x0,
+        y0,
+        x1: x0 + 9.0,
+        y1,
+        baseline_y: if dir == 1 { y1 } else { y0 },
+        baseline_x: x0 + 7.0,
+        vertical_dir: dir,
+        font_size_pt: 10.0,
+        font_family: "Carlito".to_owned(),
+        bold: false,
+        italic: false,
+        color: Rgba8::BLACK,
+        preceded_by_space: false,
+        followed_by_space: false,
+        from_actual_text: false,
+        invisible: false,
+    };
+
+    // Horizontal line at y=200 plus 90° CCW bottom-to-top Persian spans and 90° CW top-to-bottom label.
+    let page = ExtractedPage {
+        page_index: 0,
+        width_pt: 612.0,
+        height_pt: 792.0,
+        spans: vec![
+            make_span("Hello world", 72.0, 200.0, 200.0, 11.0, false),
+            make_vert("ا", 14.0, 203.0, 210.0, 1),
+            make_vert("ب", 14.0, 195.0, 202.0, 1),
+            make_vert("Top", 590.0, 100.0, 120.0, -1),
+            make_vert("Bot", 590.0, 130.0, 150.0, -1),
+        ],
+        rules: Vec::new(),
+        images: Vec::new(),
+    };
+    let doc = reconstruct_document(&[page], &CancellationToken::new()).expect("reconstruct");
+    let texts: Vec<String> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            DocBlock::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "Hello world"),
+        "horizontal line must not be shredded: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "با"),
+        "90 deg CCW Persian margin spans must reorder logically: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Top Bot"),
+        "90 deg CW vertical spans must read top-to-bottom: {texts:?}"
+    );
+}
+
+#[test]
+fn query_question_mark_before_ampersand_joins_without_space() {
+    assert!(super::is_no_space_boundary("PortalAction?", "&MODE=MAIN"));
+    assert!(!super::is_no_space_boundary("Why?", "&more"));
 }

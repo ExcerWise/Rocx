@@ -196,7 +196,11 @@ fn parse_iso_datetime(raw: &str) -> Option<DateTime> {
             trimmed[17..19].parse::<u8>(),
         )
     {
-        dt = dt.hour(hour).minute(minute).second(second).utc_offset_hour(0);
+        dt = dt
+            .hour(hour)
+            .minute(minute)
+            .second(second)
+            .utc_offset_hour(0);
     }
     Some(dt)
 }
@@ -551,11 +555,31 @@ impl<'a> PageTagSession<'a> {
     }
 
     /// Finalizes all open scopes and attaches any unattached link groups cleanly to `tag_tree`.
-    pub(crate) fn finish_into(mut self, tag_tree: &mut TagTree) {
+    #[cfg(test)]
+    pub(crate) fn finish_into(self, tag_tree: &mut TagTree) {
+        self.finish_into_with_ocr(tag_tree, Vec::new());
+    }
+
+    /// Finalizes all open scopes, splices tagged `PdfOcrLayer` groups at their logical block
+    /// positions, and pushes resulting groups into `tag_tree`.
+    pub(crate) fn finish_into_with_ocr(
+        mut self,
+        tag_tree: &mut TagTree,
+        ocr_groups: Vec<(Option<u64>, TagGroup)>,
+    ) {
         while self.stack.pop().is_some_and(|scope| {
             self.finalize_scope(scope);
             true
         }) {}
+        for block in &self.blocks[self.top_idx..] {
+            if block.start_cmd == block.end_cmd
+                && let Some(placeholder) = build_empty_table_placeholder(block)
+            {
+                self.root_groups.push(placeholder);
+            }
+        }
+        self.top_idx = self.blocks.len();
+        self.splice_ocr_groups(ocr_groups);
         for mut slot in self.link_slots {
             if let Some(link_group) = slot.group.take() {
                 self.root_groups.push(link_group);
@@ -565,6 +589,30 @@ impl<'a> PageTagSession<'a> {
             if !group.children.is_empty() {
                 tag_tree.push(group);
             }
+        }
+    }
+
+    fn splice_ocr_groups(&mut self, ocr_groups: Vec<(Option<u64>, TagGroup)>) {
+        if ocr_groups.is_empty() {
+            return;
+        }
+        let mut last_inserted_for: Option<(Option<u64>, usize)> = None;
+        for (after_block_id, ocr_group) in ocr_groups {
+            let insert_idx = if let Some((prev_anchor, prev_idx)) = last_inserted_for
+                && prev_anchor == after_block_id
+            {
+                (prev_idx + 1).min(self.root_groups.len())
+            } else if let Some(target_id) = after_block_id {
+                let target_bytes = doc_tag_id(target_id);
+                self.root_groups
+                    .iter()
+                    .rposition(|g| g.tag.id() == Some(&target_bytes))
+                    .map_or(self.root_groups.len(), |pos| pos + 1)
+            } else {
+                0
+            };
+            self.root_groups.insert(insert_idx, ocr_group);
+            last_inserted_for = Some((after_block_id, insert_idx));
         }
     }
 
@@ -584,6 +632,12 @@ impl<'a> PageTagSession<'a> {
                 while parent.next_child_idx < parent.node.children.len()
                     && parent.node.children[parent.next_child_idx].end_cmd <= cmd_idx
                 {
+                    let skipped = &parent.node.children[parent.next_child_idx];
+                    if skipped.start_cmd == skipped.end_cmd
+                        && let Some(placeholder) = build_empty_table_placeholder(skipped)
+                    {
+                        parent.group.push(placeholder);
+                    }
                     parent.next_child_idx += 1;
                 }
                 let child = parent.node.children.get(parent.next_child_idx);
@@ -600,6 +654,12 @@ impl<'a> PageTagSession<'a> {
                 while self.top_idx < self.blocks.len()
                     && self.blocks[self.top_idx].end_cmd <= cmd_idx
                 {
+                    let skipped = &self.blocks[self.top_idx];
+                    if skipped.start_cmd == skipped.end_cmd
+                        && let Some(placeholder) = build_empty_table_placeholder(skipped)
+                    {
+                        self.root_groups.push(placeholder);
+                    }
                     self.top_idx += 1;
                 }
                 let block = self.blocks.get(self.top_idx);
@@ -695,6 +755,13 @@ impl<'a> PageTagSession<'a> {
     }
 
     fn finalize_scope(&mut self, mut scope: ActiveTagScope<'_>) {
+        for skipped in &scope.node.children[scope.next_child_idx..] {
+            if skipped.start_cmd == skipped.end_cmd
+                && let Some(placeholder) = build_empty_table_placeholder(skipped)
+            {
+                scope.group.push(placeholder);
+            }
+        }
         if let Some(link_idx) = scope.active_link_idx.take()
             && let Some(link_group) = self.link_slots[link_idx].group.take()
         {
@@ -739,7 +806,7 @@ pub(super) fn join_fragments(nodes: &mut Vec<Node>) {
         }
         false
     });
-    for node in nodes {
+    for node in nodes.iter_mut() {
         if let Node::Group(group) = node {
             group.tag.set_id(None);
             if matches!(group.tag, TagKind::Table(_)) {
@@ -747,6 +814,45 @@ pub(super) fn join_fragments(nodes: &mut Vec<Node>) {
             }
             join_fragments(&mut group.children);
         }
+    }
+    nodes.retain(|node| !matches!(node, Node::Group(group) if group.children.is_empty()));
+}
+
+fn doc_tag_id(node_id: u64) -> krilla::tagging::TagId {
+    "word/document.xml"
+        .bytes()
+        .chain(node_id.to_be_bytes())
+        .into()
+}
+
+fn build_empty_table_placeholder(node: &PdfSemanticNode) -> Option<TagGroup> {
+    if node.start_cmd != node.end_cmd {
+        return None;
+    }
+    match node.role {
+        PdfBlockRole::TableCell { .. } => {
+            let (part, id) = node.source.as_ref()?;
+            let mut tag = tag_kind_for_node_with_title(node, None);
+            tag.set_id(Some(part.as_str().bytes().chain(id.0.to_be_bytes()).into()));
+            Some(TagGroup::new(tag))
+        }
+        PdfBlockRole::TableRow | PdfBlockRole::Table => {
+            let children: Vec<Node> = node
+                .children
+                .iter()
+                .filter_map(build_empty_table_placeholder)
+                .map(Node::Group)
+                .collect();
+            if children.is_empty() {
+                return None;
+            }
+            let mut tag = tag_kind_for_node_with_title(node, None);
+            if let Some((part, id)) = &node.source {
+                tag.set_id(Some(part.as_str().bytes().chain(id.0.to_be_bytes()).into()));
+            }
+            Some(TagGroup::with_children(tag, children))
+        }
+        _ => None,
     }
 }
 
@@ -860,6 +966,23 @@ fn has_non_monotonic_ranges(ranges: &[Range<usize>]) -> bool {
     false
 }
 
+fn has_multi_char_rtl_glyph(sem: &GlyphRunSemantics) -> bool {
+    sem.glyph_byte_ranges.iter().any(|r| {
+        sem.text.get(r.clone()).is_some_and(|slice| {
+            slice
+                .chars()
+                .filter(|&c| {
+                    matches!(
+                        unicode_bidi::bidi_class(c),
+                        unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
+                    )
+                })
+                .nth(1)
+                .is_some()
+        })
+    })
+}
+
 fn command_needs_actual_text(
     cmd: &DisplayCommand,
     sem: &GlyphRunSemantics,
@@ -883,6 +1006,7 @@ fn command_needs_actual_text(
                 || glyphs.iter().any(|g| g.glyph_id == 0)
                 || !crate::pdf_export::fonts::has_valid_utf8_ranges(sem, glyphs.len())
                 || has_non_monotonic_ranges(&sem.glyph_byte_ranges)
+                || has_multi_char_rtl_glyph(sem)
                 || has_special_actual_text_chars(&sem.text)
         }
         DisplayCommand::StrokeGlyphRun(run) => {
@@ -894,6 +1018,7 @@ fn command_needs_actual_text(
                 || run.glyphs.iter().any(|g| g.glyph_id == 0)
                 || !crate::pdf_export::fonts::has_valid_utf8_ranges(sem, run.glyphs.len())
                 || has_non_monotonic_ranges(&sem.glyph_byte_ranges)
+                || has_multi_char_rtl_glyph(sem)
                 || has_special_actual_text_chars(&sem.text)
         }
         DisplayCommand::FillPath { .. }

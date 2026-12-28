@@ -543,6 +543,7 @@ fn render_semantic_attempt(
                 .with_require_heading_title(is_ua1)
         });
 
+        let mut ocr_tag_groups = Vec::new();
         {
             let mut surface = pdf_page.surface();
             {
@@ -566,12 +567,13 @@ fn render_semantic_attempt(
             }
             if let Some(ocr_paras) = ocr_by_page.get(&page_idx) {
                 let page_has_visible_text = !page_sem.run_texts.is_empty();
-                ocr_layer::emit_ocr_layer_on_page(
+                ocr_tag_groups = ocr_layer::emit_ocr_layer_on_page(
                     &mut surface,
                     input.fonts,
                     font_cache,
                     outlined_fonts,
                     embed_subset_fonts,
+                    enable_tagging,
                     ocr_paras,
                     page_has_visible_text,
                     &input.opts.cancel,
@@ -582,7 +584,7 @@ fn render_semantic_attempt(
         pdf_page.finish();
 
         if let Some(session) = tag_session {
-            session.finish_into(&mut tag_tree);
+            session.finish_into_with_ocr(&mut tag_tree, ocr_tag_groups);
         }
     }
 

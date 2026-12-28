@@ -157,6 +157,8 @@ fn make_span(text: &str, x0: f64, x1: f64, y: f64, fs: f64, bold: bool) -> Extra
         x1,
         y1: y + fs * 0.2,
         baseline_y: y,
+        baseline_x: x0,
+        vertical_dir: 0,
         font_size_pt: fs,
         font_family: "Carlito".to_owned(),
         bold,

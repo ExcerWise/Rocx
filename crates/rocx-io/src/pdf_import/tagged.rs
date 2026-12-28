@@ -376,8 +376,12 @@ impl Reader<'_> {
     fn end(&mut self, role: &[u8]) -> Option<()> {
         match role {
             b"P" | [b'H', b'1'..=b'6'] => {
-                let paragraph = self.paragraph.take()?;
+                let mut paragraph = self.paragraph.take()?;
                 if !paragraph.runs.is_empty() {
+                    paragraph.is_ocr_layer = paragraph.runs.iter().all(|r| r.hidden);
+                    if paragraph.is_ocr_layer {
+                        paragraph.heading_level = None;
+                    }
                     if let Some(cell) = &mut self.cell {
                         cell.paragraphs.push(paragraph);
                     } else {

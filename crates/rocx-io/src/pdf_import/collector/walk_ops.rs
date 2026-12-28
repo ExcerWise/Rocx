@@ -478,11 +478,35 @@ fn normalize_single_glyph_rtl_ligature(text: String) -> String {
     out
 }
 
+pub(super) fn classify_vertical_dir(coeffs: [f64; 6]) -> i8 {
+    if coeffs[1].abs() > coeffs[0].abs() * 2.0 && coeffs[1].abs() > 1e-6 {
+        if coeffs[1] < 0.0 { 1 } else { -1 }
+    } else {
+        0
+    }
+}
+
+pub(super) fn space_coords(
+    vertical_dir: i8,
+    gx0: f64,
+    gy0: f64,
+    gy1: f64,
+    baseline_x: f64,
+    baseline_y: f64,
+) -> (f64, f64) {
+    match vertical_dir {
+        0 => (baseline_y, gx0),
+        1 => (baseline_x, -gy1),
+        _ => (baseline_x, gy0),
+    }
+}
+
 pub(super) fn glyph_page_bounds(
     glyph: &Glyph<'_>,
     full_t: Affine,
     font_size_pt: f64,
-) -> (f64, f64, f64, f64, f64) {
+    vertical_dir: i8,
+) -> (f64, f64, f64, f64, f64, f64) {
     let origin = full_t * Point::ZERO;
     let adv_raw = match glyph {
         Glyph::Outline(og) => og.advance_width(),
@@ -499,16 +523,25 @@ pub(super) fn glyph_page_bounds(
 
     let x0 = origin.x.min(end_origin.x).min(top_left.x).min(bot_right.x);
     let x1 = origin.x.max(end_origin.x).max(top_left.x).max(bot_right.x);
-    let y0 = top_left
-        .y
-        .min(bot_right.y)
-        .min(origin.y - 0.8 * font_size_pt);
-    let y1 = top_left
-        .y
-        .max(bot_right.y)
-        .max(origin.y + 0.2 * font_size_pt);
+    let (y0, y1) = if vertical_dir == 0 {
+        (
+            top_left
+                .y
+                .min(bot_right.y)
+                .min(origin.y - 0.8 * font_size_pt),
+            top_left
+                .y
+                .max(bot_right.y)
+                .max(origin.y + 0.2 * font_size_pt),
+        )
+    } else {
+        (
+            origin.y.min(end_origin.y).min(top_left.y).min(bot_right.y),
+            origin.y.max(end_origin.y).max(top_left.y).max(bot_right.y),
+        )
+    };
 
-    (x0, y0, x1.max(x0), y1.max(y0), origin.y)
+    (x0, y0, x1.max(x0), y1.max(y0), origin.x, origin.y)
 }
 
 pub(super) fn resolve_glyph_style(
@@ -542,7 +575,8 @@ pub(super) fn resolve_glyph_style(
 }
 
 pub(super) fn can_merge_into_span(current: &ExtractedGlyphSpan, next: &SpanCandidate<'_>) -> bool {
-    if current.bold != next.bold
+    if current.vertical_dir != next.vertical_dir
+        || current.bold != next.bold
         || current.italic != next.italic
         || current.invisible != next.invisible
         || current.color != next.color
@@ -551,12 +585,38 @@ pub(super) fn can_merge_into_span(current: &ExtractedGlyphSpan, next: &SpanCandi
     {
         return false;
     }
-    if (next.baseline_y - current.baseline_y).abs() > BASELINE_SPAN_RATIO * next.font_size_pt {
-        return false;
+    match next.vertical_dir {
+        0 => {
+            if (next.baseline_y - current.baseline_y).abs()
+                > BASELINE_SPAN_RATIO * next.font_size_pt
+            {
+                return false;
+            }
+            let gap = next.gx0 - current.x1;
+            gap <= SPACE_GAP_RATIO * next.font_size_pt
+                && next.gx0 >= current.x0 - BACKWARD_SPAN_RATIO * next.font_size_pt
+        }
+        1 => {
+            if (next.baseline_x - current.baseline_x).abs()
+                > BASELINE_SPAN_RATIO * next.font_size_pt
+            {
+                return false;
+            }
+            let gap = current.y0 - next.gy1;
+            gap <= SPACE_GAP_RATIO * next.font_size_pt
+                && next.gy1 <= current.y1 + BACKWARD_SPAN_RATIO * next.font_size_pt
+        }
+        _ => {
+            if (next.baseline_x - current.baseline_x).abs()
+                > BASELINE_SPAN_RATIO * next.font_size_pt
+            {
+                return false;
+            }
+            let gap = next.gy0 - current.y1;
+            gap <= SPACE_GAP_RATIO * next.font_size_pt
+                && next.gy0 >= current.y0 - BACKWARD_SPAN_RATIO * next.font_size_pt
+        }
     }
-    let gap = next.gx0 - current.x1;
-    gap <= SPACE_GAP_RATIO * next.font_size_pt
-        && next.gx0 >= current.x0 - BACKWARD_SPAN_RATIO * next.font_size_pt
 }
 
 pub(super) fn paint_to_rgba(paint: &Paint<'_>, group_opacity: f32) -> Rgba8 {

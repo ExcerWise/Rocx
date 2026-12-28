@@ -67,6 +67,10 @@ pub struct ExtractedGlyphSpan {
     pub y1: f64,
     /// Baseline vertical coordinate in top-down page points.
     pub baseline_y: f64,
+    /// Baseline horizontal coordinate in top-down page points.
+    pub baseline_x: f64,
+    /// Text advance orientation (`0` = horizontal, `1` = 90° CCW bottom-to-top, `-1` = 90° CW top-to-bottom).
+    pub vertical_dir: i8,
     /// Effective font size in page points.
     pub font_size_pt: f64,
     /// Normalized font family name (subset tags and style suffixes stripped).
@@ -166,9 +170,10 @@ use self::walk_ops::encode_raster_png;
 pub use self::walk_ops::extract_pdf_pages;
 pub(crate) use self::walk_ops::extract_pdf_pages_with_dropped_images;
 use self::walk_ops::{
-    apply_ocg_toggle_array, build_fill_signature, can_merge_into_span, decode_glyph_unicode,
-    encode_stencil_png, extract_rules_from_path, extract_rules_from_rect, glyph_page_bounds,
-    is_axis_aligned_rect_path, is_near_white, paint_to_rgba, resolve_glyph_style,
+    apply_ocg_toggle_array, build_fill_signature, can_merge_into_span, classify_vertical_dir,
+    decode_glyph_unicode, encode_stencil_png, extract_rules_from_path, extract_rules_from_rect,
+    glyph_page_bounds, is_axis_aligned_rect_path, is_near_white, paint_to_rgba,
+    resolve_glyph_style, space_coords,
 };
 
 struct StreamPrewalk {
@@ -288,7 +293,7 @@ struct PdfExtractDevice<'p> {
     global_image_count: usize,
     total_media_bytes: usize,
     dropped_images: usize,
-    pending_space: Option<(f64, f64, f64)>,
+    pending_space: Option<(i8, f64, f64, f64)>,
     marked_content_stack: Vec<MarkedContentFrame>,
     marked_content_overflow: usize,
     marks: PageMarks,
@@ -341,38 +346,55 @@ impl<'p> PdfExtractDevice<'p> {
             .position(|frame| frame.actual_text.is_some())
     }
 
-    fn set_pending_space(&mut self, baseline_y: f64, x0: f64, font_size_pt: f64) {
+    fn set_pending_space(&mut self, vertical_dir: i8, base: f64, adv: f64, font_size_pt: f64) {
         // A space at a soft wrap belongs to the logical text even if the
         // next glyph is on a different baseline.
         self.marks.space();
         // Keep an explicit space after a hyphen when the next word wraps.
         // Otherwise reconstruction treats the hyphen as part of a compound.
-        if let Some(last) = self.spans.last_mut()
-            && (last.baseline_y - baseline_y).abs() <= BASELINE_SPAN_RATIO * font_size_pt
-            && (last.x1 - x0).abs() <= 0.35 * font_size_pt
-        {
-            last.followed_by_space = true;
-            if !last.from_actual_text
-                && last.text.ends_with(['-', '\u{2013}'])
-                && !last.text.chars().any(|c| {
-                    matches!(
-                        unicode_bidi::bidi_class(c),
-                        unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
-                    )
-                })
+        if let Some(last) = self.spans.last_mut() {
+            let (last_base, last_end_adv) = match vertical_dir {
+                0 => (last.baseline_y, last.x1),
+                1 => (last.baseline_x, -last.y0),
+                _ => (last.baseline_x, last.y1),
+            };
+            if last.vertical_dir == vertical_dir
+                && (last_base - base).abs() <= BASELINE_SPAN_RATIO * font_size_pt
+                && (last_end_adv - adv).abs() <= 0.35 * font_size_pt
             {
-                last.text.push(' ');
+                last.followed_by_space = true;
+                if vertical_dir == 0
+                    && !last.from_actual_text
+                    && last.text.ends_with(['-', '\u{2013}'])
+                    && !last.text.chars().any(|c| {
+                        matches!(
+                            unicode_bidi::bidi_class(c),
+                            unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
+                        )
+                    })
+                {
+                    last.text.push(' ');
+                }
             }
         }
-        self.pending_space = Some((baseline_y, x0, font_size_pt));
+        self.pending_space = Some((vertical_dir, base, adv, font_size_pt));
     }
 
-    fn take_pending_space(&mut self, baseline_y: f64, gx0: f64, font_size_pt: f64) -> bool {
-        let Some((sp_base, sp_x0, sp_fs)) = self.pending_space.take() else {
+    fn take_pending_space(
+        &mut self,
+        vertical_dir: i8,
+        base: f64,
+        adv: f64,
+        font_size_pt: f64,
+    ) -> bool {
+        let Some((sp_dir, sp_base, sp_adv, sp_fs)) = self.pending_space.take() else {
             return false;
         };
+        if sp_dir != vertical_dir {
+            return false;
+        }
         let max_fs = sp_fs.max(font_size_pt).max(1.0);
-        (baseline_y - sp_base).abs() <= BASELINE_SPAN_RATIO * max_fs && gx0 >= sp_x0 - 0.25 * max_fs
+        (base - sp_base).abs() <= BASELINE_SPAN_RATIO * max_fs && adv >= sp_adv - 0.25 * max_fs
     }
 
     fn current_group_opacity(&self) -> f32 {
@@ -475,8 +497,11 @@ impl<'p> PdfExtractDevice<'p> {
                 continue;
             };
 
-            let bounds = glyph_page_bounds(glyph, full_t, font_size_pt);
-            let (gx0, gy0, gx1, gy1, baseline_y) = bounds;
+            let vertical_dir = classify_vertical_dir(coeffs);
+            let bounds = glyph_page_bounds(glyph, full_t, font_size_pt, vertical_dir);
+            let (gx0, gy0, gx1, gy1, baseline_x, baseline_y) = bounds;
+            let (sp_base, sp_adv) =
+                space_coords(vertical_dir, gx0, gy0, gy1, baseline_x, baseline_y);
 
             if text.chars().all(char::is_whitespace) {
                 if let Some(done) = open_span.take() {
@@ -485,11 +510,12 @@ impl<'p> PdfExtractDevice<'p> {
                         return;
                     }
                 }
-                self.set_pending_space(baseline_y, gx0, font_size_pt);
+                self.set_pending_space(vertical_dir, sp_base, sp_adv, font_size_pt);
                 continue;
             }
 
-            let preceded_by_space = self.take_pending_space(baseline_y, gx0, font_size_pt);
+            let preceded_by_space =
+                self.take_pending_space(vertical_dir, sp_base, sp_adv, font_size_pt);
             let (font_family, bold, italic) = resolve_glyph_style(glyph, matched_font);
 
             if let Some(current) = open_span.as_mut()
@@ -498,7 +524,11 @@ impl<'p> PdfExtractDevice<'p> {
                     current,
                     &SpanCandidate {
                         gx0,
+                        gy0,
+                        gy1,
+                        baseline_x,
                         baseline_y,
+                        vertical_dir,
                         font_size_pt,
                         font_family: &font_family,
                         bold,
@@ -527,6 +557,8 @@ impl<'p> PdfExtractDevice<'p> {
                     x1: gx1,
                     y1: gy1,
                     baseline_y,
+                    baseline_x,
+                    vertical_dir,
                     font_size_pt,
                     font_family,
                     bold,
@@ -569,11 +601,13 @@ impl<'p> PdfExtractDevice<'p> {
             if !font_size_pt.is_finite() || font_size_pt <= 0.1 {
                 continue;
             }
-            let bounds = glyph_page_bounds(glyph, full_t, font_size_pt);
+            let vertical_dir = classify_vertical_dir(coeffs);
+            let bounds = glyph_page_bounds(glyph, full_t, font_size_pt, vertical_dir);
             let (font_family, bold, italic) = resolve_glyph_style(glyph, matched_font);
             if let Some(frame) = self.marked_content_stack.get_mut(frame_idx) {
                 frame.record_glyph_box(marked_content::GlyphBoxMeta {
                     bounds,
+                    vertical_dir,
                     font_size_pt,
                     font_family,
                     bold,
@@ -910,7 +944,9 @@ impl PdfExtractDevice<'_> {
             if !font_size_pt.is_finite() || font_size_pt <= 0.1 {
                 continue;
             }
-            let (gx0, gy0, gx1, gy1, _) = glyph_page_bounds(glyph, full_t, font_size_pt);
+            let vertical_dir = classify_vertical_dir(coeffs);
+            let (gx0, gy0, gx1, gy1, _, _) =
+                glyph_page_bounds(glyph, full_t, font_size_pt, vertical_dir);
             if gx1 <= gx0 {
                 continue;
             }
@@ -946,12 +982,25 @@ impl PdfExtractDevice<'_> {
             .as_deref()
             .is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
         if is_ws {
-            if let Some((gx0, _, _, _)) = frame.glyph_bounds {
-                self.set_pending_space(frame.baseline_y, gx0, frame.font_size_pt.max(1.0));
+            if let Some((gx0, gy0, _, gy1)) = frame.glyph_bounds {
+                let (sp_base, sp_adv) = space_coords(
+                    frame.vertical_dir,
+                    gx0,
+                    gy0,
+                    gy1,
+                    frame.baseline_x,
+                    frame.baseline_y,
+                );
+                self.set_pending_space(
+                    frame.vertical_dir,
+                    sp_base,
+                    sp_adv,
+                    frame.font_size_pt.max(1.0),
+                );
             } else if let Some((px0, py0, _, py1)) = frame.path_bounds {
                 let fs = (py1 - py0).clamp(6.0, 144.0);
                 let base_y = py1 - 0.15 * fs;
-                self.set_pending_space(base_y, px0, fs);
+                self.set_pending_space(0, base_y, px0, fs);
             }
             return;
         }
@@ -959,8 +1008,16 @@ impl PdfExtractDevice<'_> {
             return;
         };
         if !span.text.is_empty() {
+            let (sp_base, sp_adv) = space_coords(
+                span.vertical_dir,
+                span.x0,
+                span.y0,
+                span.y1,
+                span.baseline_x,
+                span.baseline_y,
+            );
             span.preceded_by_space =
-                self.take_pending_space(span.baseline_y, span.x0, span.font_size_pt);
+                self.take_pending_space(span.vertical_dir, sp_base, sp_adv, span.font_size_pt);
             self.push_span(span);
         }
     }
@@ -968,7 +1025,11 @@ impl PdfExtractDevice<'_> {
 
 struct SpanCandidate<'a> {
     gx0: f64,
+    gy0: f64,
+    gy1: f64,
+    baseline_x: f64,
     baseline_y: f64,
+    vertical_dir: i8,
     font_size_pt: f64,
     font_family: &'a str,
     bold: bool,

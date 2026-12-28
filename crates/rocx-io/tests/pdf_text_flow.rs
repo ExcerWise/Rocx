@@ -37,6 +37,8 @@ fn reconstruct(lines: &[&str]) -> String {
                 y0: y - 9.0,
                 y1: y + 2.0,
                 baseline_y: y,
+                baseline_x: 72.0,
+                vertical_dir: 0,
                 font_size_pt: 11.0,
                 font_family: "Carlito".into(),
                 bold: false,

@@ -1,7 +1,8 @@
 use super::{ExtractedGlyphSpan, Rect, Rgba8};
 
 pub(super) struct GlyphBoxMeta {
-    pub(super) bounds: (f64, f64, f64, f64, f64),
+    pub(super) bounds: (f64, f64, f64, f64, f64, f64),
+    pub(super) vertical_dir: i8,
     pub(super) font_size_pt: f64,
     pub(super) font_family: String,
     pub(super) bold: bool,
@@ -14,7 +15,9 @@ pub(super) struct MarkedContentFrame {
     pub(super) mark: Option<(u32, usize)>,
     pub(super) actual_text: Option<String>,
     pub(super) glyph_bounds: Option<(f64, f64, f64, f64)>,
+    pub(super) baseline_x: f64,
     pub(super) baseline_y: f64,
+    pub(super) vertical_dir: i8,
     pub(super) font_size_pt: f64,
     pub(super) font_family: String,
     pub(super) bold: bool,
@@ -31,7 +34,9 @@ impl MarkedContentFrame {
             mark: None,
             actual_text,
             glyph_bounds: None,
+            baseline_x: 0.0,
             baseline_y: 0.0,
+            vertical_dir: 0,
             font_size_pt: 0.0,
             font_family: "Calibri".to_owned(),
             bold: false,
@@ -44,7 +49,7 @@ impl MarkedContentFrame {
     }
 
     pub(super) fn record_glyph_box(&mut self, meta: GlyphBoxMeta) {
-        let (gx0, gy0, gx1, gy1, base_y) = meta.bounds;
+        let (gx0, gy0, gx1, gy1, base_x, base_y) = meta.bounds;
         if let Some((bx0, by0, bx1, by1)) = self.glyph_bounds.as_mut() {
             *bx0 = bx0.min(gx0);
             *by0 = by0.min(gy0);
@@ -52,7 +57,9 @@ impl MarkedContentFrame {
             *by1 = by1.max(gy1);
         } else {
             self.glyph_bounds = Some((gx0, gy0, gx1, gy1));
+            self.baseline_x = base_x;
             self.baseline_y = base_y;
+            self.vertical_dir = meta.vertical_dir;
             self.font_size_pt = meta.font_size_pt;
             self.font_family = meta.font_family;
             self.bold = meta.bold;
@@ -92,6 +99,8 @@ impl MarkedContentFrame {
                 x1,
                 y1,
                 baseline_y: self.baseline_y,
+                baseline_x: self.baseline_x,
+                vertical_dir: self.vertical_dir,
                 font_size_pt: self.font_size_pt.max(1.0),
                 font_family: self.font_family,
                 bold: self.bold,
@@ -113,6 +122,8 @@ impl MarkedContentFrame {
             x1,
             y1,
             baseline_y,
+            baseline_x: x0,
+            vertical_dir: 0,
             font_size_pt,
             font_family: "Calibri".to_owned(),
             bold: false,

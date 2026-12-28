@@ -200,12 +200,18 @@ fn infer_page_margins(
     let mut saw_any = false;
 
     for page in pages {
+        let page_has_horiz = page.spans.iter().any(|s| {
+            !s.invisible && s.vertical_dir == 0 && s.text.chars().any(|c| !c.is_whitespace())
+        });
         let mut p_x0 = f64::INFINITY;
         let mut p_x1 = f64::NEG_INFINITY;
         let mut p_y0 = f64::INFINITY;
         let mut p_y1 = f64::NEG_INFINITY;
         for span in &page.spans {
-            if span.invisible || !span.text.chars().any(|c| !c.is_whitespace()) {
+            if span.invisible
+                || (page_has_horiz && span.vertical_dir != 0)
+                || !span.text.chars().any(|c| !c.is_whitespace())
+            {
                 continue;
             }
             if span.x0 < 0.0
@@ -584,6 +590,8 @@ pub(super) fn collect_page_blocks(
     let mut underlined_spans = vec![false; page.spans.len()];
     let mut visible_pos = 0usize;
     let mut remaining_spans: Vec<IndexedSpan<'_>> = Vec::new();
+    let mut vertical_up_spans: Vec<IndexedSpan<'_>> = Vec::new();
+    let mut vertical_down_spans: Vec<IndexedSpan<'_>> = Vec::new();
     let mut visible_boxes: Vec<(&ExtractedGlyphSpan, String)> = Vec::new();
     let mut invisible_spans: Vec<IndexedSpan<'_>> = Vec::new();
     for (orig_idx, span) in page.spans.iter().enumerate() {
@@ -608,11 +616,16 @@ pub(super) fn collect_page_blocks(
         if non_ws {
             visible_boxes.push((span, normalize_ocr_cmp_text(&span.text)));
             if !is_consumed {
-                remaining_spans.push(IndexedSpan {
+                let item = IndexedSpan {
                     orig_idx,
                     span,
                     underlined: is_underlined,
-                });
+                };
+                match span.vertical_dir {
+                    1 => vertical_up_spans.push(item),
+                    -1 => vertical_down_spans.push(item),
+                    _ => remaining_spans.push(item),
+                }
             }
         }
     }
@@ -633,6 +646,7 @@ pub(super) fn collect_page_blocks(
         .map(|img| (img.x0, img.y0, img.x1, img.y1))
         .collect();
     let region_boxes: Vec<RegionBox> = regions.iter().map(|r| r.bounds.clone()).collect();
+    let vertical_region_idx = regions.len();
     for (region_idx, region) in regions.into_iter().enumerate() {
         match region.kind {
             PageRegionKind::Lines(line_reg) => {
@@ -668,6 +682,9 @@ pub(super) fn collect_page_blocks(
             }
         }
     }
+
+    append_vertical_paragraphs(&vertical_up_spans, 1, page, vertical_region_idx, out);
+    append_vertical_paragraphs(&vertical_down_spans, -1, page, vertical_region_idx, out);
 
     let ocr_spans: Vec<IndexedSpan<'_>> = invisible_spans
         .into_iter()
@@ -733,6 +750,105 @@ pub(super) fn collect_page_blocks(
 
 fn is_ocr_pending_para(para: &PendingParagraph) -> bool {
     !para.runs.is_empty() && para.runs.iter().all(|r| r.hidden)
+}
+
+pub(super) fn project_vertical_span(
+    span: &ExtractedGlyphSpan,
+    dir: i8,
+    page_w: f64,
+    page_h: f64,
+) -> ExtractedGlyphSpan {
+    let mut out = span.clone();
+    if dir == 1 {
+        out.x0 = page_h - span.y1;
+        out.x1 = page_h - span.y0;
+        out.y0 = span.x0;
+        out.y1 = span.x1;
+        out.baseline_y = span.baseline_x;
+        out.baseline_x = page_h - span.baseline_y;
+    } else {
+        out.x0 = span.y0;
+        out.x1 = span.y1;
+        out.y0 = page_w - span.x1;
+        out.y1 = page_w - span.x0;
+        out.baseline_y = page_w - span.baseline_x;
+        out.baseline_x = span.baseline_y;
+    }
+    out.vertical_dir = 0;
+    out
+}
+
+fn unproject_vertical_bounds(
+    para: &PendingParagraph,
+    dir: i8,
+    page_w: f64,
+    page_h: f64,
+) -> (f64, f64, f64) {
+    if dir == 1 {
+        let orig_x0 = para.y0;
+        let orig_x1 = para.y0 + para.dominant_font_size;
+        let orig_y0 = page_h - para.x1;
+        (orig_x0, orig_y0, orig_x1)
+    } else {
+        let orig_x0 = page_w - para.y0 - para.dominant_font_size;
+        let orig_x1 = page_w - para.y0;
+        let orig_y0 = para.x0;
+        (orig_x0, orig_y0, orig_x1)
+    }
+}
+
+fn append_vertical_paragraphs(
+    spans: &[IndexedSpan<'_>],
+    dir: i8,
+    page: &ExtractedPage,
+    region_idx: usize,
+    out: &mut Vec<PositionedBlock>,
+) {
+    if spans.is_empty() {
+        return;
+    }
+    let projected: Vec<ExtractedGlyphSpan> = spans
+        .iter()
+        .map(|item| project_vertical_span(item.span, dir, page.width_pt, page.height_pt))
+        .collect();
+    let indexed: Vec<IndexedSpan<'_>> = spans
+        .iter()
+        .zip(&projected)
+        .map(|(orig, span)| IndexedSpan {
+            orig_idx: orig.orig_idx,
+            span,
+            underlined: orig.underlined,
+        })
+        .collect();
+    let lines = cluster_spans_into_lines(&indexed);
+    if lines.is_empty() {
+        return;
+    }
+    let region_w = if dir == 1 {
+        page.height_pt
+    } else {
+        page.width_pt
+    };
+    let region = RegionLines {
+        col_x0: 0.0,
+        col_x1: region_w,
+        lines,
+    };
+    for mut para in merge_region_lines_into_paragraphs(region_w, &region, None, &[]) {
+        let (x0, y0, x1) = unproject_vertical_bounds(&para, dir, page.width_pt, page.height_pt);
+        para.align = None;
+        para.indent_left_pt = 0.0;
+        para.indent_hanging_pt = 0.0;
+        para.indent_first_line_pt = 0.0;
+        out.push(PositionedBlock {
+            page_index: page.page_index,
+            region_idx,
+            y0,
+            x0,
+            x1,
+            block: PendingBlockKind::Paragraph(para),
+        });
+    }
 }
 
 fn normalize_ocr_cmp_text(text: &str) -> String {

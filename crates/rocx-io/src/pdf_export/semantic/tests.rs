@@ -651,4 +651,203 @@ fn command_needs_actual_text_covers_gid0_synthesis_outlined_and_pua() {
         &make_sem("(A)", 0..3),
         None
     ));
+    // Single-glyph multi-character RTL ligature (e.g. Arabic لا) needs ActualText.
+    let lam_alef = "\u{0644}\u{0627}";
+    assert!(super::command_needs_actual_text(
+        &normal_cmd,
+        &make_sem(lam_alef, 0..lam_alef.len()),
+        None
+    ));
+    // Empty placeholder cell anchors fold carried vMerge content back into Row 0 and prune unused empties.
+    let mut doc_empty = krilla::Document::new();
+    let mut page = doc_empty.start_page();
+    let leaf = DisplayCommand::FillRect {
+        rect: kurbo::Rect::new(10.0, 10.0, 20.0, 20.0),
+        color: Rgba8::BLACK,
+    };
+    let doc_part = PartId::new("word/document.xml").unwrap();
+    let sem_vmerge = PagePdfSemantics {
+        blocks: vec![PdfSemanticNode {
+            source: Some((doc_part.clone(), rocx_contracts::NodeId(10))),
+            role: PdfBlockRole::Table,
+            start_cmd: 0,
+            end_cmd: 2,
+            alt_text: None,
+            children: vec![
+                PdfSemanticNode {
+                    source: Some((doc_part.clone(), rocx_contracts::NodeId(11))),
+                    role: PdfBlockRole::TableRow,
+                    start_cmd: 0,
+                    end_cmd: 1,
+                    alt_text: None,
+                    children: vec![
+                        PdfSemanticNode {
+                            source: Some((doc_part.clone(), rocx_contracts::NodeId(12))),
+                            role: PdfBlockRole::TableCell { is_header: false },
+                            start_cmd: 0,
+                            end_cmd: 0,
+                            alt_text: None,
+                            children: Vec::new(),
+                        },
+                        PdfSemanticNode {
+                            source: Some((doc_part.clone(), rocx_contracts::NodeId(13))),
+                            role: PdfBlockRole::TableCell { is_header: false },
+                            start_cmd: 0,
+                            end_cmd: 1,
+                            alt_text: None,
+                            children: vec![PdfSemanticNode {
+                                source: Some((doc_part.clone(), rocx_contracts::NodeId(14))),
+                                role: PdfBlockRole::Paragraph,
+                                start_cmd: 0,
+                                end_cmd: 1,
+                                alt_text: None,
+                                children: Vec::new(),
+                            }],
+                        },
+                    ],
+                },
+                PdfSemanticNode {
+                    source: Some((doc_part.clone(), rocx_contracts::NodeId(15))),
+                    role: PdfBlockRole::TableRow,
+                    start_cmd: 1,
+                    end_cmd: 2,
+                    alt_text: None,
+                    children: vec![
+                        PdfSemanticNode {
+                            source: Some((doc_part.clone(), rocx_contracts::NodeId(12))),
+                            role: PdfBlockRole::TableCell { is_header: false },
+                            start_cmd: 1,
+                            end_cmd: 2,
+                            alt_text: None,
+                            children: vec![PdfSemanticNode {
+                                source: Some((doc_part.clone(), rocx_contracts::NodeId(16))),
+                                role: PdfBlockRole::Paragraph,
+                                start_cmd: 1,
+                                end_cmd: 2,
+                                alt_text: None,
+                                children: Vec::new(),
+                            }],
+                        },
+                        PdfSemanticNode {
+                            source: Some((doc_part, rocx_contracts::NodeId(17))),
+                            role: PdfBlockRole::TableCell { is_header: false },
+                            start_cmd: 2,
+                            end_cmd: 2,
+                            alt_text: None,
+                            children: Vec::new(),
+                        },
+                    ],
+                },
+            ],
+        }],
+        ..PagePdfSemantics::default()
+    };
+    let mut session = PageTagSession::new(&sem_vmerge, Vec::new());
+    {
+        let mut surface = page.surface();
+        assert!(session.begin_leaf_command(0, &leaf, &mut surface));
+        session.end_leaf_command(&mut surface);
+        assert!(session.begin_leaf_command(1, &leaf, &mut surface));
+        session.end_leaf_command(&mut surface);
+        surface.finish();
+    }
+    let mut tree = TagTree::new();
+    session.finish_into(&mut tree);
+    super::join_fragments(&mut tree.children);
+    assert_eq!(tree.children.len(), 1);
+    let krilla::tagging::Node::Group(tbl) = &tree.children[0] else {
+        panic!("expected table group");
+    };
+    // Row 0 keeps both cells (carried node 12 folded into col 0); unused empty node 17 is pruned.
+    let krilla::tagging::Node::Group(r0) = &tbl.children[0] else {
+        panic!("expected row 0");
+    };
+    assert_eq!(
+        r0.children.len(),
+        2,
+        "row 0 must hold merged anchor + col 1"
+    );
+    assert_eq!(
+        tbl.children.len(),
+        1,
+        "row 1 should collapse after cell 12 merges into row 0 and empty cell 17 is pruned"
+    );
+    page.finish();
+    doc_empty.set_tag_tree(tree);
+    assert!(
+        doc_empty
+            .finish()
+            .expect("pdf finish")
+            .starts_with(b"%PDF-")
+    );
+}
+
+#[test]
+fn rtl_standalone_lam_alef_roundtrips_without_reversing() {
+    use crate::ImportOptions;
+    use crate::pdf_export::{ExportContext, ExportOptions, export_document_to_pdf};
+    use crate::pdf_import::docx_builder::build_docx_from_structure;
+    use crate::pdf_import::import_pdf_to_docx;
+    use crate::pdf_import::structure::{DocBlock, DocParagraph, DocRun, StructuredDocument};
+    use rocx_fonts::{DiscoveryMode, FontRegistry};
+
+    let doc = StructuredDocument {
+        page_width_pt: 612.0,
+        page_height_pt: 792.0,
+        margins_pt: None,
+        blocks: vec![DocBlock::Paragraph(DocParagraph {
+            heading_level: None,
+            is_ocr_layer: false,
+            runs: vec![
+                DocRun {
+                    text: "\u{0644}\u{0627} ".to_owned(),
+                    font_family: "Noto Sans Arabic".to_owned(),
+                    font_size_pt: 14.0,
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                    hidden: false,
+                    color: Rgba8::rgba(255, 0, 0, 255),
+                },
+                DocRun {
+                    text:
+                        "\u{0645}\u{062c}\u{0644}\u{0633} \u{0623}\u{0645}\u{0646}\u{0627}\u{0621}"
+                            .to_owned(),
+                    font_family: "Noto Sans Arabic".to_owned(),
+                    font_size_pt: 14.0,
+                    bold: false,
+                    italic: false,
+                    underline: false,
+                    hidden: false,
+                    color: Rgba8::BLACK,
+                },
+            ],
+            align: None,
+            indent_left_pt: 0.0,
+            indent_hanging_pt: 0.0,
+            indent_first_line_pt: 0.0,
+            line_spacing_pt: None,
+            space_before_pt: 0.0,
+            space_after_pt: 0.0,
+            top_border: None,
+            bottom_border: None,
+        })],
+        warnings: Vec::new(),
+    };
+    let built = build_docx_from_structure(&doc, &ImportOptions::default()).expect("build");
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let ctx = ExportContext {
+        package: &built.package,
+        layout: None,
+        fonts: Some(&fonts),
+    };
+    let (pdf_bytes, _) = export_document_to_pdf(&ctx, &ExportOptions::default()).expect("export");
+    let reloaded = import_pdf_to_docx(&pdf_bytes, &ImportOptions::default()).expect("reload");
+    let xml =
+        String::from_utf8(rocx_store::serialize_ooxml_part(reloaded.package.main_part()).unwrap())
+            .unwrap();
+    assert!(
+        xml.contains("\u{0644}\u{0627}"),
+        "standalone Arabic لا must survive round-trip without reversing to ال: {xml}"
+    );
 }

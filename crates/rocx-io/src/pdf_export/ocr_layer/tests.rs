@@ -363,3 +363,203 @@ fn full_page_image_with_many_ocr_paragraphs_stays_on_one_page_and_mixed_stays_or
         "mixed visible/OCR/visible order must hold: i0={i0} i1={i1} i2={i2} xml={xml}"
     );
 }
+
+#[test]
+fn ocr_layer_zwsp_and_table_order_survive_tagged_roundtrip_under_bundled_fonts() {
+    let make_para = |text: &str, is_ocr_layer: bool| {
+        DocBlock::Paragraph(DocParagraph {
+            heading_level: None,
+            is_ocr_layer,
+            runs: vec![DocRun {
+                text: text.to_owned(),
+                font_family: "Carlito".to_owned(),
+                font_size_pt: 11.0,
+                bold: false,
+                italic: false,
+                underline: false,
+                hidden: is_ocr_layer,
+                color: Rgba8::BLACK,
+            }],
+            align: None,
+            indent_left_pt: 0.0,
+            indent_hanging_pt: 0.0,
+            indent_first_line_pt: 0.0,
+            line_spacing_pt: None,
+            space_before_pt: 0.0,
+            space_after_pt: 0.0,
+            top_border: None,
+            bottom_border: None,
+        })
+    };
+    let doc = StructuredDocument {
+        page_width_pt: 612.0,
+        page_height_pt: 792.0,
+        margins_pt: None,
+        blocks: vec![
+            make_para("BeforeZwsp", false),
+            make_para("\u{200b}", true),
+            make_para("AfterZwsp", false),
+            DocBlock::Table(crate::pdf_import::structure::DocTable {
+                ruled: true,
+                border_color: Rgba8::BLACK,
+                indent_left_pt: 0.0,
+                col_widths_pt: vec![120.0, 120.0],
+                rows: vec![crate::pdf_import::structure::DocTableRow {
+                    cells: vec![
+                        crate::pdf_import::structure::DocTableCell {
+                            col_span: 1,
+                            v_merge: None,
+                            paragraphs: vec![DocParagraph {
+                                heading_level: None,
+                                is_ocr_layer: false,
+                                runs: vec![DocRun {
+                                    text: "TblCellA".to_owned(),
+                                    font_family: "Carlito".to_owned(),
+                                    font_size_pt: 11.0,
+                                    bold: false,
+                                    italic: false,
+                                    underline: false,
+                                    hidden: false,
+                                    color: Rgba8::BLACK,
+                                }],
+                                align: None,
+                                indent_left_pt: 0.0,
+                                indent_hanging_pt: 0.0,
+                                indent_first_line_pt: 0.0,
+                                line_spacing_pt: None,
+                                space_before_pt: 0.0,
+                                space_after_pt: 0.0,
+                                top_border: None,
+                                bottom_border: None,
+                            }],
+                            top_border: None,
+                            bottom_border: None,
+                        },
+                        crate::pdf_import::structure::DocTableCell {
+                            col_span: 1,
+                            v_merge: None,
+                            paragraphs: vec![DocParagraph {
+                                heading_level: None,
+                                is_ocr_layer: false,
+                                runs: vec![DocRun {
+                                    text: "TblCellB".to_owned(),
+                                    font_family: "Carlito".to_owned(),
+                                    font_size_pt: 11.0,
+                                    bold: false,
+                                    italic: false,
+                                    underline: false,
+                                    hidden: false,
+                                    color: Rgba8::BLACK,
+                                }],
+                                align: None,
+                                indent_left_pt: 0.0,
+                                indent_hanging_pt: 0.0,
+                                indent_first_line_pt: 0.0,
+                                line_spacing_pt: None,
+                                space_before_pt: 0.0,
+                                space_after_pt: 0.0,
+                                top_border: None,
+                                bottom_border: None,
+                            }],
+                            top_border: None,
+                            bottom_border: None,
+                        },
+                    ],
+                }],
+            }),
+            make_para("AfterTableOcr", true),
+            make_para("TailVisible", false),
+        ],
+        warnings: Vec::new(),
+    };
+    let built = build_docx_from_structure(&doc, &ImportOptions::default()).expect("build");
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let ctx = ExportContext {
+        package: &built.package,
+        layout: None,
+        fonts: Some(&fonts),
+    };
+    let (pdf_bytes, _) = export_document_to_pdf(&ctx, &ExportOptions::default()).expect("export");
+    let reloaded = import_pdf_to_docx(&pdf_bytes, &ImportOptions::default()).expect("reload");
+    let xml =
+        String::from_utf8(rocx_store::serialize_ooxml_part(reloaded.package.main_part()).unwrap())
+            .unwrap();
+    let i_before = xml.find("BeforeZwsp").expect("BeforeZwsp");
+    let i_zwsp = xml.find('\u{200b}').expect("ZWSP preserved");
+    let i_after = xml.find("AfterZwsp").expect("AfterZwsp");
+    let i_tbl = xml.find("TblCellB").expect("TblCellB");
+    let i_ocr = xml.find("AfterTableOcr").expect("AfterTableOcr");
+    let i_tail = xml.find("TailVisible").expect("TailVisible");
+    assert!(
+        i_before < i_zwsp && i_zwsp < i_after && i_after < i_tbl && i_tbl < i_ocr && i_ocr < i_tail,
+        "ZWSP and table-anchored OCR must stay in exact logical order: {xml}"
+    );
+}
+
+#[test]
+fn multi_page_paragraph_ocr_stays_after_final_page_fragment() {
+    let long_text = (0..110)
+        .map(|i| format!("word{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let make_para = |text: &str, is_ocr_layer: bool| {
+        DocBlock::Paragraph(DocParagraph {
+            heading_level: None,
+            is_ocr_layer,
+            runs: vec![DocRun {
+                text: text.to_owned(),
+                font_family: "Carlito".to_owned(),
+                font_size_pt: 12.0,
+                bold: false,
+                italic: false,
+                underline: false,
+                hidden: is_ocr_layer,
+                color: Rgba8::BLACK,
+            }],
+            align: None,
+            indent_left_pt: 0.0,
+            indent_hanging_pt: 0.0,
+            indent_first_line_pt: 0.0,
+            line_spacing_pt: None,
+            space_before_pt: 0.0,
+            space_after_pt: 0.0,
+            top_border: None,
+            bottom_border: None,
+        })
+    };
+    let doc = StructuredDocument {
+        page_width_pt: 260.0,
+        page_height_pt: 180.0,
+        margins_pt: Some(crate::pdf_import::structure::DocPageMargins {
+            top: 18.0,
+            right: 18.0,
+            bottom: 18.0,
+            left: 18.0,
+        }),
+        blocks: vec![
+            make_para(&long_text, false),
+            make_para("AfterMultiPageOcr", true),
+            make_para("ClosingToken", false),
+        ],
+        warnings: Vec::new(),
+    };
+    let built = build_docx_from_structure(&doc, &ImportOptions::default()).expect("build");
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let ctx = ExportContext {
+        package: &built.package,
+        layout: None,
+        fonts: Some(&fonts),
+    };
+    let (pdf_bytes, _) = export_document_to_pdf(&ctx, &ExportOptions::default()).expect("export");
+    let reloaded = import_pdf_to_docx(&pdf_bytes, &ImportOptions::default()).expect("reload");
+    let xml =
+        String::from_utf8(rocx_store::serialize_ooxml_part(reloaded.package.main_part()).unwrap())
+            .unwrap();
+    let i_last = xml.find("word109").expect("word109");
+    let i_ocr = xml.find("AfterMultiPageOcr").expect("AfterMultiPageOcr");
+    let i_close = xml.find("ClosingToken").expect("ClosingToken");
+    assert!(
+        i_last < i_ocr && i_ocr < i_close,
+        "OCR after multi-page paragraph must follow its last fragment: {xml}"
+    );
+}

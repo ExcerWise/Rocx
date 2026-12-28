@@ -807,3 +807,74 @@ fn outlined_faux_bold_overlay_stays_visible_while_3tr_stays_ocr_layer() {
         "3 Tr text over filled path must remain PdfOcrLayer: {ocr_xml}"
     );
 }
+
+#[test]
+fn rotated_vertical_margin_text_separates_from_horizontal_body_and_italic_stays_horizontal() {
+    // 90 deg CCW rotated English watermark at x=14 plus horizontal body prose + italic skew line.
+    let stream = concat!(
+        "BT /F1 9 Tf 0 1 -1 0 14 42 Tm ([ Downloaded from test.example ]) Tj ET\n",
+        "BT /F1 11 Tf 1 0 0 1 72 600 Tm (First horizontal sentence.) Tj ET\n",
+        "BT /F1 11 Tf 1 0 0.33 1 72 580 Tm (Italic skew line.) Tj ET"
+    );
+    let stream_obj = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf_bytes = build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 4 0 R >>",
+        &stream_obj,
+    ]);
+    let pdf = Pdf::new(pdf_bytes).expect("valid rotated pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    assert_eq!(pages.len(), 1);
+    let rotated: Vec<_> = pages[0]
+        .spans
+        .iter()
+        .filter(|s| s.vertical_dir == 1)
+        .collect();
+    assert!(!rotated.is_empty(), "expected vertical_dir == 1 spans");
+    let skew_span = pages[0]
+        .spans
+        .iter()
+        .find(|s| s.text.contains("Italic"))
+        .expect("italic skew span");
+    assert_eq!(
+        skew_span.vertical_dir, 0,
+        "italic skew must remain horizontal"
+    );
+
+    let doc = crate::pdf_import::structure::reconstruct_document(
+        &pages,
+        &crate::CancellationToken::new(),
+    )
+    .expect("reconstruct");
+    let texts: Vec<String> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            crate::pdf_import::structure::DocBlock::Paragraph(p) => {
+                Some(p.runs.iter().map(|r| r.text.as_str()).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("First horizontal sentence.")),
+        "horizontal prose must stay intact: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("[ Downloaded from test.example ]")),
+        "rotated margin watermark must stay intact: {texts:?}"
+    );
+    let margins = doc.margins_pt.expect("margins inferred");
+    assert!(
+        margins.left >= 70.0,
+        "rotated margin watermark at x=14 must not collapse left margin: {margins:?}"
+    );
+}

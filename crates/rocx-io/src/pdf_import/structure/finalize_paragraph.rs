@@ -447,33 +447,72 @@ pub(crate) fn reconstruct_cell_paragraphs(
     cell_x1: f64,
     spans: &[&ExtractedGlyphSpan],
 ) -> Vec<DocParagraph> {
-    let indexed: Vec<IndexedSpan<'_>> = spans
+    let non_ws: Vec<&ExtractedGlyphSpan> = spans
         .iter()
-        .enumerate()
-        .filter(|(_, s)| s.text.chars().any(|c| !c.is_whitespace()))
-        .map(|(orig_idx, &span)| IndexedSpan {
-            orig_idx,
-            span,
-            underlined: false,
-        })
+        .copied()
+        .filter(|s| s.text.chars().any(|c| !c.is_whitespace()))
         .collect();
-    if indexed.is_empty() {
+    if non_ws.is_empty() {
         return vec![empty_doc_paragraph()];
     }
+    let first_dir = non_ws[0].vertical_dir;
+    let uniform_vertical = first_dir != 0 && non_ws.iter().all(|s| s.vertical_dir == first_dir);
+    let projected: Vec<ExtractedGlyphSpan> = if uniform_vertical {
+        let max_x = non_ws.iter().map(|s| s.x1).fold(0.0_f64, f64::max);
+        let max_y = non_ws.iter().map(|s| s.y1).fold(0.0_f64, f64::max);
+        non_ws
+            .iter()
+            .map(|s| super::page_blocks::project_vertical_span(s, first_dir, max_x, max_y))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let indexed: Vec<IndexedSpan<'_>> = if uniform_vertical {
+        projected
+            .iter()
+            .enumerate()
+            .map(|(orig_idx, span)| IndexedSpan {
+                orig_idx,
+                span,
+                underlined: false,
+            })
+            .collect()
+    } else {
+        non_ws
+            .iter()
+            .enumerate()
+            .map(|(orig_idx, &span)| IndexedSpan {
+                orig_idx,
+                span,
+                underlined: false,
+            })
+            .collect()
+    };
     let lines = cluster_spans_into_lines(&indexed);
     if lines.is_empty() {
         return vec![empty_doc_paragraph()];
     }
-    let cell_w = (cell_x1 - cell_x0).max(1.0);
+    let (reg_x0, reg_x1) = if uniform_vertical {
+        let x0 = lines.iter().map(|l| l.x0).fold(f64::INFINITY, f64::min);
+        let x1 = lines.iter().map(|l| l.x1).fold(f64::NEG_INFINITY, f64::max);
+        (x0, x1.max(x0 + 1.0))
+    } else {
+        (cell_x0, cell_x1)
+    };
+    let cell_w = (reg_x1 - reg_x0).max(1.0);
     let region = RegionLines {
-        col_x0: cell_x0,
-        col_x1: cell_x1,
+        col_x0: reg_x0,
+        col_x1: reg_x1,
         lines,
     };
     let pending = merge_region_lines_into_paragraphs(cell_w, &region, None, &[]);
     let mut out = Vec::with_capacity(pending.len());
     for p in pending {
-        let align = detect_cell_paragraph_align(cell_x0, cell_x1, p.x0, p.x1, p.line_count);
+        let align = if uniform_vertical {
+            None
+        } else {
+            detect_cell_paragraph_align(cell_x0, cell_x1, p.x0, p.x1, p.line_count)
+        };
         out.push(DocParagraph {
             heading_level: None,
             is_ocr_layer: !p.runs.is_empty() && p.runs.iter().all(|r| r.hidden),
@@ -955,7 +994,7 @@ pub(super) fn is_no_space_line_join_pair(prev_text: &str, next_text: &str) -> bo
         return true;
     }
     if prev_ch == '?'
-        && next_ch.is_ascii_alphanumeric()
+        && (next_ch.is_ascii_alphanumeric() || next_ch == '&')
         && prev_text
             .chars()
             .rev()

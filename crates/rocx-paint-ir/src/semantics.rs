@@ -320,7 +320,9 @@ impl<'a> SemanticCollector<'a> {
         let Some(open) = self.scope_stack.pop() else {
             return;
         };
-        if end_cmd <= open.start_cmd && open.children.is_empty() {
+        let keep_empty_cell_anchor =
+            matches!(open.role, PdfBlockRole::TableCell { .. }) && open.source.is_some();
+        if end_cmd <= open.start_cmd && open.children.is_empty() && !keep_empty_cell_anchor {
             return;
         }
         self.push_finished_scope(open, end_cmd);
