@@ -323,6 +323,7 @@ impl<'p> PdfExtractDevice<'p> {
     #[allow(clippy::too_many_arguments)]
     fn new(
         page_index: usize,
+        page_bbox: Rect,
         prewalk: &'p StreamPrewalk,
         max_media_bytes: usize,
         total_text_bytes: usize,
@@ -356,7 +357,7 @@ impl<'p> PdfExtractDevice<'p> {
             span_grid: BTreeMap::new(),
             recorded_glyphs: Vec::new(),
             glyph_grid: BTreeMap::new(),
-            clip_stack: Vec::new(),
+            clip_stack: vec![page_bbox],
             rules: Vec::new(),
             images: Vec::new(),
             error: None,
@@ -600,6 +601,100 @@ impl<'p> PdfExtractDevice<'p> {
         self.error.is_some()
     }
 
+    fn decode_glyph_run_items(
+        &mut self,
+        glyph_run: &GlyphRun<'_, '_>,
+        props: &DrawProps<'_>,
+        matched_font: Option<&PdfFontDecoder>,
+        invisible: bool,
+    ) -> Option<Vec<DecodedRunItem>> {
+        let mut items = Vec::with_capacity(glyph_run.glyphs().len());
+        for glyph in glyph_run.glyphs() {
+            self.glyph_count = self.glyph_count.saturating_add(1);
+            if self.glyph_count > MAX_PDF_GLYPHS_PER_PAGE {
+                self.error = Some(IoError::LimitExceeded(format!(
+                    "PDF page {} glyph count exceeds {MAX_PDF_GLYPHS_PER_PAGE}",
+                    self.page_index + 1
+                )));
+                return None;
+            }
+            let full_t = props.transform * glyph.transform();
+            let coeffs = full_t.as_coeffs();
+            let font_size_pt = 1000.0 * coeffs[2].hypot(coeffs[3]);
+            if !font_size_pt.is_finite() || font_size_pt <= 0.1 {
+                continue;
+            }
+            let Some(text) = decode_glyph_unicode(glyph, matched_font) else {
+                continue;
+            };
+            let vertical_dir = classify_vertical_dir(coeffs);
+            let (gx0, gy0, gx1, gy1, baseline_x, baseline_y) =
+                glyph_page_bounds(glyph, full_t, font_size_pt, vertical_dir);
+            let is_zw = text.chars().all(is_zero_width_or_format_char);
+            if !invisible && !is_zw && self.is_rect_clipped_out(gx0, gy0, gx1, gy1) {
+                items.push(DecodedRunItem::Clipped);
+                continue;
+            }
+            let (sp_base, sp_adv) =
+                space_coords(vertical_dir, gx0, gy0, gy1, baseline_x, baseline_y);
+            if text.chars().all(char::is_whitespace) {
+                items.push(DecodedRunItem::Whitespace {
+                    vertical_dir,
+                    sp_base,
+                    sp_adv,
+                    font_size_pt,
+                });
+                continue;
+            }
+            let cand_glyph = (!is_zw).then(|| PendingGlyph {
+                text: GlyphTextKey::from_text(&text),
+                x0: gx0,
+                y0: gy0,
+                x1: gx1,
+                y1: gy1,
+                baseline_x,
+                baseline_y,
+                font_size_pt,
+            });
+            let (font_family, bold, italic) = resolve_glyph_style(glyph, matched_font);
+            items.push(DecodedRunItem::Glyph(Box::new(DecodedGlyphItem {
+                text,
+                gx0,
+                gy0,
+                gx1,
+                gy1,
+                baseline_x,
+                baseline_y,
+                vertical_dir,
+                font_size_pt,
+                font_family,
+                bold,
+                italic,
+                sp_base,
+                sp_adv,
+                is_zw,
+                cand_glyph,
+            })));
+        }
+        Some(items)
+    }
+
+    fn next_item_is_non_dup_glyph(
+        &self,
+        items: &[DecodedRunItem],
+        idx: usize,
+        invisible: bool,
+    ) -> bool {
+        let Some(DecodedRunItem::Glyph(next)) = items.get(idx + 1) else {
+            return false;
+        };
+        let Some(ref next_cg) = next.cand_glyph else {
+            return false;
+        };
+        self.find_overprint_glyph(next_cg, next.vertical_dir, invisible, &next.text)
+            .is_none()
+    }
+
     fn append_glyph_run(
         &mut self,
         glyph_run: &GlyphRun<'_, '_>,
@@ -632,133 +727,118 @@ impl<'p> PdfExtractDevice<'p> {
             return;
         }
 
+        let Some(items) = self.decode_glyph_run_items(glyph_run, props, matched_font, invisible)
+        else {
+            return;
+        };
         let mut open_span: Option<ExtractedGlyphSpan> = None;
         let mut open_glyphs: Vec<PendingGlyph> = Vec::new();
+        let mut prev_was_kept_glyph = false;
 
-        for glyph in glyph_run.glyphs() {
-            self.glyph_count = self.glyph_count.saturating_add(1);
-            if self.glyph_count > MAX_PDF_GLYPHS_PER_PAGE {
-                self.error = Some(IoError::LimitExceeded(format!(
-                    "PDF page {} glyph count exceeds {MAX_PDF_GLYPHS_PER_PAGE}",
-                    self.page_index + 1
-                )));
-                return;
-            }
-
-            let full_t = props.transform * glyph.transform();
-            let coeffs = full_t.as_coeffs();
-            let font_size_pt = 1000.0 * coeffs[2].hypot(coeffs[3]);
-            if !font_size_pt.is_finite() || font_size_pt <= 0.1 {
-                continue;
-            }
-
-            let Some(text) = decode_glyph_unicode(glyph, matched_font) else {
-                continue;
-            };
-
-            let vertical_dir = classify_vertical_dir(coeffs);
-            let bounds = glyph_page_bounds(glyph, full_t, font_size_pt, vertical_dir);
-            let (gx0, gy0, gx1, gy1, baseline_x, baseline_y) = bounds;
-            let is_zw = text.chars().all(is_zero_width_or_format_char);
-            if !invisible && !is_zw && self.is_rect_clipped_out(gx0, gy0, gx1, gy1) {
-                if self.flush_open_span(&mut open_span, &mut open_glyphs, is_stroke) {
-                    return;
+        for idx in 0..items.len() {
+            match &items[idx] {
+                DecodedRunItem::Clipped => {
+                    if self.flush_open_span(&mut open_span, &mut open_glyphs, is_stroke) {
+                        return;
+                    }
+                    prev_was_kept_glyph = false;
                 }
-                continue;
-            }
-            let (sp_base, sp_adv) =
-                space_coords(vertical_dir, gx0, gy0, gy1, baseline_x, baseline_y);
-
-            if text.chars().all(char::is_whitespace) {
-                if self.flush_open_span(&mut open_span, &mut open_glyphs, is_stroke) {
-                    return;
-                }
-                self.set_pending_space(vertical_dir, sp_base, sp_adv, font_size_pt);
-                continue;
-            }
-
-            let cand_glyph = (!is_zw).then(|| PendingGlyph {
-                text: GlyphTextKey::from_text(&text),
-                x0: gx0,
-                y0: gy0,
-                x1: gx1,
-                y1: gy1,
-                baseline_x,
-                baseline_y,
-                font_size_pt,
-            });
-            if let Some(ref cg) = cand_glyph
-                && let Some(prev_span_idx) =
-                    self.find_overprint_glyph(cg, vertical_dir, invisible, &text)
-            {
-                if self.span_is_stroke[prev_span_idx] && !is_stroke {
-                    self.spans[prev_span_idx].color = color;
-                    self.span_is_stroke[prev_span_idx] = false;
-                }
-                if self.flush_open_span(&mut open_span, &mut open_glyphs, is_stroke) {
-                    return;
-                }
-                continue;
-            }
-
-            let preceded_by_space =
-                self.take_pending_space(vertical_dir, sp_base, sp_adv, font_size_pt);
-            let (font_family, bold, italic) = resolve_glyph_style(glyph, matched_font);
-
-            if let Some(current) = open_span.as_mut()
-                && !preceded_by_space
-                && can_merge_into_span(
-                    current,
-                    &SpanCandidate {
-                        gx0,
-                        gy0,
-                        gy1,
-                        baseline_x,
-                        baseline_y,
-                        vertical_dir,
-                        font_size_pt,
-                        font_family: &font_family,
-                        bold,
-                        italic,
-                        color,
-                        invisible,
-                    },
-                )
-            {
-                current.text.push_str(&text);
-                current.x0 = current.x0.min(gx0);
-                current.y0 = current.y0.min(gy0);
-                current.x1 = current.x1.max(gx1);
-                current.y1 = current.y1.max(gy1);
-                if let Some(cg) = cand_glyph {
-                    open_glyphs.push(cg);
-                }
-            } else {
-                if self.flush_open_span(&mut open_span, &mut open_glyphs, is_stroke) {
-                    return;
-                }
-                if let Some(cg) = cand_glyph {
-                    open_glyphs.push(cg);
-                }
-                open_span = Some(ExtractedGlyphSpan {
-                    text,
-                    x0: gx0,
-                    y0: gy0,
-                    x1: gx1,
-                    y1: gy1,
-                    baseline_y,
-                    baseline_x,
+                DecodedRunItem::Whitespace {
                     vertical_dir,
+                    sp_base,
+                    sp_adv,
                     font_size_pt,
-                    font_family,
-                    bold,
-                    italic,
-                    color,
-                    preceded_by_space,
-                    followed_by_space: false,
-                    from_actual_text: false,
-                    invisible,
-                });
+                } => {
+                    if self.flush_open_span(&mut open_span, &mut open_glyphs, is_stroke) {
+                        return;
+                    }
+                    self.set_pending_space(*vertical_dir, *sp_base, *sp_adv, *font_size_pt);
+                    prev_was_kept_glyph = false;
+                }
+                DecodedRunItem::Glyph(g) => {
+                    if let Some(ref cg) = g.cand_glyph
+                        && let Some(prev_span_idx) =
+                            self.find_overprint_glyph(cg, g.vertical_dir, invisible, &g.text)
+                    {
+                        let isolated_interior = prev_was_kept_glyph
+                            && self.next_item_is_non_dup_glyph(&items, idx, invisible);
+                        if !isolated_interior {
+                            if self.span_is_stroke[prev_span_idx] && !is_stroke {
+                                self.spans[prev_span_idx].color = color;
+                                self.span_is_stroke[prev_span_idx] = false;
+                            }
+                            if self.flush_open_span(&mut open_span, &mut open_glyphs, is_stroke) {
+                                return;
+                            }
+                            prev_was_kept_glyph = false;
+                            continue;
+                        }
+                    }
+
+                    let preceded_by_space = self.take_pending_space(
+                        g.vertical_dir,
+                        g.sp_base,
+                        g.sp_adv,
+                        g.font_size_pt,
+                    );
+                    let cand_glyph = g.cand_glyph.clone();
+                    if let Some(current) = open_span.as_mut()
+                        && !preceded_by_space
+                        && can_merge_into_span(
+                            current,
+                            &SpanCandidate {
+                                gx0: g.gx0,
+                                gy0: g.gy0,
+                                gy1: g.gy1,
+                                baseline_x: g.baseline_x,
+                                baseline_y: g.baseline_y,
+                                vertical_dir: g.vertical_dir,
+                                font_size_pt: g.font_size_pt,
+                                font_family: &g.font_family,
+                                bold: g.bold,
+                                italic: g.italic,
+                                color,
+                                invisible,
+                            },
+                        )
+                    {
+                        current.text.push_str(&g.text);
+                        current.x0 = current.x0.min(g.gx0);
+                        current.y0 = current.y0.min(g.gy0);
+                        current.x1 = current.x1.max(g.gx1);
+                        current.y1 = current.y1.max(g.gy1);
+                        if let Some(cg) = cand_glyph {
+                            open_glyphs.push(cg);
+                        }
+                    } else {
+                        if self.flush_open_span(&mut open_span, &mut open_glyphs, is_stroke) {
+                            return;
+                        }
+                        if let Some(cg) = cand_glyph {
+                            open_glyphs.push(cg);
+                        }
+                        open_span = Some(ExtractedGlyphSpan {
+                            text: g.text.clone(),
+                            x0: g.gx0,
+                            y0: g.gy0,
+                            x1: g.gx1,
+                            y1: g.gy1,
+                            baseline_y: g.baseline_y,
+                            baseline_x: g.baseline_x,
+                            vertical_dir: g.vertical_dir,
+                            font_size_pt: g.font_size_pt,
+                            font_family: g.font_family.clone(),
+                            bold: g.bold,
+                            italic: g.italic,
+                            color,
+                            preceded_by_space,
+                            followed_by_space: false,
+                            from_actual_text: false,
+                            invisible,
+                        });
+                    }
+                    prev_was_kept_glyph = !g.is_zw;
+                }
             }
         }
 
@@ -807,11 +887,15 @@ impl<'p> PdfExtractDevice<'p> {
         }
     }
 
-    fn check_image_budget(&mut self, width: u32, height: u32) -> bool {
+    fn check_image_count_budget(&mut self) -> bool {
         if self.global_image_count >= MAX_PDF_IMAGES {
             self.dropped_images = self.dropped_images.saturating_add(1);
             return false;
         }
+        true
+    }
+
+    fn check_image_dimensions(&mut self, width: u32, height: u32) -> bool {
         if width == 0
             || height == 0
             || width > MAX_IMAGE_DIMENSION_PX
@@ -983,7 +1067,9 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
 
     fn pop_clip(&mut self) {
         self.last_fill_sig = None;
-        self.clip_stack.pop();
+        if self.clip_stack.len() > 1 {
+            self.clip_stack.pop();
+        }
     }
 
     fn pop_transparency_group(&mut self) {
@@ -1044,7 +1130,7 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
         }
         let decl_w = image.width();
         let decl_h = image.height();
-        if !self.check_image_budget(decl_w, decl_h) {
+        if !self.check_image_dimensions(decl_w, decl_h) {
             return;
         }
         let page_rect = props.transform.transform_rect_bbox(Rect::new(
@@ -1053,7 +1139,14 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
             f64::from(decl_w),
             f64::from(decl_h),
         ));
-        if !page_rect.is_finite() || page_rect.width() <= 0.0 || page_rect.height() <= 0.0 {
+        if !page_rect.is_finite()
+            || page_rect.width() <= 0.0
+            || page_rect.height() <= 0.0
+            || self.is_rect_clipped_out(page_rect.x0, page_rect.y0, page_rect.x1, page_rect.y1)
+        {
+            return;
+        }
+        if !self.check_image_count_budget() {
             return;
         }
 
@@ -1100,7 +1193,7 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
                     None,
                 );
                 if let Some((w, h)) = dim_err {
-                    let _ = self.check_image_budget(w, h);
+                    let _ = self.check_image_dimensions(w, h);
                     return;
                 }
                 if let Some((w, h, encoded)) = decoded_result {
@@ -1134,7 +1227,7 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
                     None,
                 );
                 if let Some((w, h)) = dim_err {
-                    let _ = self.check_image_budget(w, h);
+                    let _ = self.check_image_dimensions(w, h);
                     return;
                 }
                 if let Some((w, h, png)) = decoded_result {
@@ -1245,6 +1338,12 @@ impl PdfExtractDevice<'_> {
         let Some(mut span) = frame.into_span(false) else {
             return;
         };
+        if !span.invisible
+            && !span.text.chars().all(is_zero_width_or_format_char)
+            && self.is_rect_clipped_out(span.x0, span.y0, span.x1, span.y1)
+        {
+            return;
+        }
         if !span.text.is_empty() {
             let (sp_base, sp_adv) = space_coords(
                 span.vertical_dir,
@@ -1261,9 +1360,40 @@ impl PdfExtractDevice<'_> {
     }
 }
 
+#[derive(Clone)]
 enum GlyphTextKey {
     Single(char),
     Multi(Box<str>),
+}
+
+enum DecodedRunItem {
+    Clipped,
+    Whitespace {
+        vertical_dir: i8,
+        sp_base: f64,
+        sp_adv: f64,
+        font_size_pt: f64,
+    },
+    Glyph(Box<DecodedGlyphItem>),
+}
+
+struct DecodedGlyphItem {
+    text: String,
+    gx0: f64,
+    gy0: f64,
+    gx1: f64,
+    gy1: f64,
+    baseline_x: f64,
+    baseline_y: f64,
+    vertical_dir: i8,
+    font_size_pt: f64,
+    font_family: String,
+    bold: bool,
+    italic: bool,
+    sp_base: f64,
+    sp_adv: f64,
+    is_zw: bool,
+    cand_glyph: Option<PendingGlyph>,
 }
 
 impl GlyphTextKey {
@@ -1301,6 +1431,7 @@ struct RecordedGlyph {
     span_idx: usize,
 }
 
+#[derive(Clone)]
 struct PendingGlyph {
     text: GlyphTextKey,
     x0: f64,

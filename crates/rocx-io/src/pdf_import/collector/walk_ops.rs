@@ -119,6 +119,7 @@ pub(super) fn extract_single_page<'a>(
     let mut context = Context::new(initial_transform, bbox, cache, pdf.xref(), settings.clone());
     let mut device = PdfExtractDevice::new(
         page_index,
+        bbox,
         &prewalk,
         budgets.max_media_bytes,
         budgets.total_text_bytes,

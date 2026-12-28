@@ -1062,3 +1062,85 @@ fn deduplicates_tiled_clip_strip_straddling_glyph_and_shifted_pass() {
     let combined: String = pages[0].spans.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(combined, "Aplicada", "spans={:?}", pages[0].spans);
 }
+
+#[test]
+fn preserves_isolated_interior_colliding_glyph_between_unrelated_words() {
+    // In 12pt Helvetica: "arti" = 16.668pt, "St" = 11.340pt, so x=105.328 places
+    // 'u' in "Studierende" directly atop 'u' in "artium" at x=100 while neighbors differ.
+    let stream = concat!(
+        "BT /F1 12 Tf 1 0 0 1 100 700 Tm (artium) Tj ET\n",
+        "BT /F1 12 Tf 1 0 0 1 105.328 700 Tm (Studierende) Tj ET\n",
+    );
+    let body = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf = Pdf::new(build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &body,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]))
+    .expect("valid pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    let texts: Vec<&str> = pages[0].spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec!["artium", "Studierende"],
+        "spans={:?}",
+        pages[0].spans
+    );
+}
+
+#[test]
+fn clips_off_page_pasteboard_text_and_clipped_out_images() {
+    let img_obj = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x00\nendstream";
+    let form_stream = "q 50 0 0 50 200 200 cm /Im1 Do Q";
+    let form_obj = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Im1 6 0 R >> >> /Length {} >>\nstream\n{form_stream}\nendstream",
+        form_stream.len()
+    );
+    let page_stream = concat!(
+        "BT /F1 12 Tf 1 0 0 1 72 700 Tm (OnPage) Tj ET\n",
+        "BT /F1 12 Tf 1 0 0 1 800 700 Tm (OffPasteboard) Tj ET\n",
+        "BT /F1 12 Tf 3 Tr 1 0 0 1 800 680 Tm (OffOcr) Tj ET\n",
+        "q /Fm1 Do Q\n",
+    );
+    let page_stream_obj = format!(
+        "<< /Length {} >>\nstream\n{page_stream}\nendstream",
+        page_stream.len()
+    );
+    let pdf = Pdf::new(build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R /Fm1 7 0 R >> >> /Contents 4 0 R >>",
+        &page_stream_obj,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        img_obj,
+        &form_obj,
+    ]))
+    .expect("valid pdf");
+    let (pages, dropped, _) =
+        super::extract_pdf_pages_with_dropped_images(&pdf, &ImportOptions::default())
+            .expect("extract");
+    let visible: Vec<&str> = pages[0]
+        .spans
+        .iter()
+        .filter(|s| !s.invisible)
+        .map(|s| s.text.as_str())
+        .collect();
+    let invisible: Vec<&str> = pages[0]
+        .spans
+        .iter()
+        .filter(|s| s.invisible)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(visible, vec!["OnPage"]);
+    assert_eq!(invisible, vec!["OffOcr"]);
+    assert!(
+        pages[0].images.is_empty(),
+        "clipped-out image must be dropped"
+    );
+    assert_eq!(dropped, 0);
+}

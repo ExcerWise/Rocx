@@ -9,7 +9,7 @@ use super::{
     can_row_split_across_pages, cell_has_only_empty_paras, cell_para_gap, is_empty_cell_para,
     materialize_table_box, min_row_slice_height, next_para_continues_border_group,
     para_bottom_border_pad_pt, para_top_border_pad_pt, row_blocked_by_obstacle,
-    slice_row_for_height,
+    slice_row_for_height, take_cell_blocks_within,
 };
 
 pub(super) fn is_suppressed_hide_mark_para(
@@ -528,6 +528,128 @@ pub(super) fn inline_table_origin_for_obstacles(
     (default_x0, y)
 }
 
+fn min_carried_vmerge_row_height(
+    table: &PreparedTable,
+    row_idx: usize,
+    frag_rows: &[RowFragBuild],
+    vmerge_carries: &VMergeCarryMap,
+    fixed_spacing: bool,
+) -> f64 {
+    let mut min_h = 0.0_f64;
+    if vmerge_carries.is_empty()
+        || matches!(
+            table.parsed.rows[row_idx].height_spec,
+            RowHeightSpec::Exact(_)
+        )
+    {
+        return 0.0;
+    }
+    for cell in &table.parsed.rows[row_idx].cells {
+        if !cell.is_vmerge_continue {
+            continue;
+        }
+        let Some(anchor) = cell.vmerge_anchor else {
+            continue;
+        };
+        if frag_rows
+            .iter()
+            .any(|fr| !fr.is_repeated_header && fr.src_row_idx == anchor.0)
+        {
+            continue;
+        }
+        let anchor_cell = &table.parsed.rows[anchor.0].cells[anchor.1];
+        if anchor_cell.vmerge_end_row != row_idx {
+            continue;
+        }
+        let Some(sc) = vmerge_carries.get(&anchor) else {
+            continue;
+        };
+        let (_, _, taken_h) = take_cell_blocks_within(
+            &table.cell_blocks[anchor.0][anchor.1],
+            sc.clone(),
+            1e9,
+            true,
+            CellSpacingOpts {
+                fixed_spacing,
+                allow_same_style_space: table.allow_space_of_same_style_in_table,
+            },
+        );
+        if taken_h <= 0.0 {
+            continue;
+        }
+        let top_mar = if cursor_is_start(sc) {
+            anchor_cell.margins.top
+        } else {
+            0.0
+        };
+        let mut already_h = 0.0_f64;
+        let mut first_cont: Option<(usize, bool)> = None;
+        for fr in frag_rows {
+            if !fr.is_repeated_header && fr.src_row_idx > anchor.0 && fr.src_row_idx < row_idx {
+                if first_cont.is_none() {
+                    first_cont = Some((fr.src_row_idx, fr.is_row_continuation));
+                }
+                already_h += fr.height_pt;
+            }
+        }
+        let sp_top = match first_cont {
+            Some((_, true)) => 0.0,
+            Some((src_r, false)) => table.parsed.rows[src_r].cell_spacing_pt,
+            None => table.parsed.rows[row_idx].cell_spacing_pt,
+        };
+        let sp_bot = table.parsed.rows[row_idx].cell_spacing_pt;
+        let border_pad =
+            super::super::borders::cell_horiz_border_pad_pt(&table.parsed, anchor.0, anchor.1);
+        let needed_span =
+            top_mar + taken_h + anchor_cell.margins.bottom + border_pad + sp_top + sp_bot;
+        min_h = min_h.max(needed_span - already_h);
+    }
+    min_h
+}
+
+fn finish_row_slice_height(
+    table: &PreparedTable,
+    row_idx: usize,
+    frag_rows: &[RowFragBuild],
+    vmerge_carries: &VMergeCarryMap,
+    fixed_spacing: bool,
+    base_h: f64,
+    is_final_slice: bool,
+) -> f64 {
+    if is_final_slice {
+        base_h.max(min_carried_vmerge_row_height(
+            table,
+            row_idx,
+            frag_rows,
+            vmerge_carries,
+            fixed_spacing,
+        ))
+    } else {
+        base_h
+    }
+}
+
+fn initial_row_height_for_obstacles(
+    table: &PreparedTable,
+    row_idx: usize,
+    frag_rows: &[RowFragBuild],
+    vmerge_carries: &VMergeCarryMap,
+    fixed_spacing: bool,
+) -> f64 {
+    let carried_h = if row_idx < table.parsed.rows.len() {
+        min_carried_vmerge_row_height(table, row_idx, frag_rows, vmerge_carries, fixed_spacing)
+    } else {
+        0.0
+    };
+    table
+        .row_heights_pt
+        .get(row_idx)
+        .copied()
+        .unwrap_or(14.0)
+        .max(carried_h)
+        .max(1.0)
+}
+
 pub(super) fn paginate_table_fragments(
     pages: &mut Vec<ActiveColumnPage>,
     cursor: &mut PaginationCursor<'_>,
@@ -572,12 +694,13 @@ pub(super) fn paginate_table_fragments(
                 };
                 (fx0, fy0)
             } else {
-                let row_h = table
-                    .row_heights_pt
-                    .get(row_idx)
-                    .copied()
-                    .unwrap_or(14.0)
-                    .max(1.0);
+                let row_h = initial_row_height_for_obstacles(
+                    table,
+                    row_idx,
+                    &frag_rows,
+                    &vmerge_carries,
+                    cursor.fixed_spacing,
+                );
                 let inline_band_h = if active_split.is_some()
                     || (!table.parsed.rows[row_idx].cant_split
                         && can_row_split_across_pages(table, row_idx))
@@ -675,7 +798,16 @@ pub(super) fn paginate_table_fragments(
                     active_split = Some(split_cur);
                     break;
                 }
-                let used_h = if fresh_band { frag_h.max(1.0) } else { frag_h };
+                let base_h = if fresh_band { frag_h.max(1.0) } else { frag_h };
+                let used_h = finish_row_slice_height(
+                    table,
+                    split_cur.row_idx,
+                    &frag_rows,
+                    &vmerge_carries,
+                    cursor.fixed_spacing,
+                    base_h,
+                    next_cur.is_none(),
+                );
                 frag_rows.push(RowFragBuild {
                     src_row_idx: split_cur.row_idx,
                     is_repeated_header: false,
@@ -695,7 +827,13 @@ pub(super) fn paginate_table_fragments(
                 continue;
             }
 
-            let row_h = table.row_heights_pt[row_idx];
+            let row_h = table.row_heights_pt[row_idx].max(min_carried_vmerge_row_height(
+                table,
+                row_idx,
+                &frag_rows,
+                &vmerge_carries,
+                cursor.fixed_spacing,
+            ));
             if cursor.virtual_unbounded || row_h <= avail_h + 0.5 {
                 frag_rows.push(RowFragBuild {
                     src_row_idx: row_idx,
@@ -741,11 +879,20 @@ pub(super) fn paginate_table_fragments(
                     },
                 );
                 if frag_h > 0.0 || fresh_band {
+                    let used_h = finish_row_slice_height(
+                        table,
+                        row_idx,
+                        &frag_rows,
+                        &vmerge_carries,
+                        cursor.fixed_spacing,
+                        frag_h.max(1.0),
+                        next_cur.is_none(),
+                    );
                     frag_rows.push(RowFragBuild {
                         src_row_idx: row_idx,
                         is_repeated_header: false,
                         is_row_continuation: false,
-                        height_pt: frag_h.max(1.0),
+                        height_pt: used_h,
                         cell_slices: Some(sliced),
                     });
                     placed_body_on_this_page = true;
@@ -757,7 +904,7 @@ pub(super) fn paginate_table_fragments(
                         });
                         break;
                     }
-                    cur_y += frag_h.max(1.0);
+                    cur_y += used_h;
                     row_idx += 1;
                     continue;
                 }

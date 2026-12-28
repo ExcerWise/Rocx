@@ -793,3 +793,87 @@ fn table_cell_floating_vml_anchors_resolve_relative_to_cell_when_allowincell_def
         anchors[2].rect.x0
     );
 }
+
+#[test]
+fn carried_vmerge_end_row_expands_to_prevent_overflow_into_following_paragraph() {
+    // Letter page (792pt) with 72pt margins -> 648pt body height.
+    // Put a 610pt spacer paragraph so row 0 (~16pt) fits on page 1 while the
+    // carried tall vMerge cell (150pt glyph + normal line) moves to row 1 on page 2.
+    let mut spacer = String::new();
+    for i in 0..43 {
+        spacer.push_str(&format!(
+            r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="280" w:lineRule="exact"/></w:pPr><w:r><w:t>Spacer {i}</w:t></w:r></w:p>"#
+        ));
+    }
+    let body = format!(
+        r#"{spacer}
+        <w:tbl>
+            <w:tblPr><w:tblW w:w="9360" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid>
+            <w:tr>
+                <w:trPr><w:cantSplit/></w:trPr>
+                <w:tc>
+                    <w:tcPr><w:tcW w:w="4680" w:type="dxa"/><w:vMerge w:val="restart"/></w:tcPr>
+                    <w:p><w:r><w:rPr><w:sz w:val="300"/><w:szCs w:val="300"/></w:rPr><w:t>T</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>BottomLine</w:t></w:r></w:p>
+                </w:tc>
+                <w:tc>
+                    <w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>
+                    <w:p><w:r><w:t>Row0Short</w:t></w:r></w:p>
+                </w:tc>
+            </w:tr>
+            <w:tr>
+                <w:trPr><w:cantSplit/></w:trPr>
+                <w:tc>
+                    <w:tcPr><w:tcW w:w="4680" w:type="dxa"/><w:vMerge/></w:tcPr>
+                    <w:p/>
+                </w:tc>
+                <w:tc>
+                    <w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>
+                    <w:p><w:r><w:t>Row1Short</w:t></w:r></w:p>
+                </w:tc>
+            </w:tr>
+        </w:tbl>
+        <w:p><w:r><w:t>AfterTable</w:t></w:r></w:p>"#
+    );
+    let layout = layout_wml(&body, "", "");
+    assert!(
+        layout.pages.len() >= 2,
+        "expected table split across 2 pages"
+    );
+    let p1_blocks = &layout.pages[1].columns[0].blocks;
+    let table_pos = p1_blocks
+        .iter()
+        .position(|b| matches!(b, BlockBox::Table(_)))
+        .expect("expected carried table fragment on page 2");
+    let BlockBox::Table(table_box) = &p1_blocks[table_pos] else {
+        unreachable!();
+    };
+    let carried_cell = &table_box.rows[0].cells[0];
+    let mut max_line_y1 = 0.0_f64;
+    for blk in carried_cell.blocks.iter() {
+        if let BlockBox::Paragraph(p) = blk {
+            for line in p.lines.iter() {
+                max_line_y1 = max_line_y1.max(line.rect.y1);
+            }
+        }
+    }
+    assert!(
+        max_line_y1 > 0.0 && max_line_y1 <= table_box.rect.y1 + 0.5,
+        "carried vMerge content ({max_line_y1}) must fit inside table rect y1 ({})",
+        table_box.rect.y1
+    );
+    let after_para = p1_blocks[table_pos + 1..]
+        .iter()
+        .find_map(|b| match b {
+            BlockBox::Paragraph(p) => Some(p.as_ref()),
+            _ => None,
+        })
+        .expect("AfterTable paragraph on page 2");
+    let after_y0 = after_para.lines[0].rect.y0;
+    assert!(
+        after_y0 >= table_box.rect.y1 - 0.5,
+        "AfterTable y0 ({after_y0}) must not overlap table y1 ({})",
+        table_box.rect.y1
+    );
+}
