@@ -878,3 +878,113 @@ fn rotated_vertical_margin_text_separates_from_horizontal_body_and_italic_stays_
         "rotated margin watermark at x=14 must not collapse left margin: {margins:?}"
     );
 }
+
+#[test]
+fn deduplicates_three_pass_overprinted_faux_bold_text() {
+    let stream = concat!(
+        "BT /F1 12 Tf 1 0 0 1 72 700 Tm (Asignatura:) Tj ET\n",
+        "BT /F1 12 Tf 1 0 0 1 72 680 Tm (Informatica) Tj ET\n",
+        "BT /F1 12 Tf 1 0 0 1 72.10 700 Tm (Asignatura:) Tj ET\n",
+        "BT /F1 12 Tf 1 0 0 1 72.10 680 Tm (Informatica) Tj ET\n",
+        "BT /F1 12 Tf 1 0 0 1 72.11 700 Tm (Asignatura:) Tj ET\n",
+        "BT /F1 12 Tf 1 0 0 1 72.11 680 Tm (Informatica) Tj ET\n",
+    );
+    let body = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf = Pdf::new(build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &body,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]))
+    .expect("valid pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    let texts: Vec<&str> = pages[0].spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, vec!["Asignatura:", "Informatica"]);
+}
+
+#[test]
+fn stroke_before_fill_deduplicates_and_keeps_fill_color() {
+    let stream = concat!(
+        "1 0 0 RG 0 0 1 rg\n",
+        "BT /F1 14 Tf 1 Tr 1 0 0 1 72 700 Tm (Outlined) Tj ET\n",
+        "BT /F1 14 Tf 0 Tr 1 0 0 1 72 680 Tm (Other) Tj ET\n",
+        "BT /F1 14 Tf 0 Tr 1 0 0 1 72 700 Tm (Outlined) Tj ET\n",
+    );
+    let body = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf = Pdf::new(build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &body,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]))
+    .expect("valid pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    let outlined: Vec<_> = pages[0]
+        .spans
+        .iter()
+        .filter(|s| s.text == "Outlined")
+        .collect();
+    assert_eq!(outlined.len(), 1, "spans={:?}", pages[0].spans);
+    assert_eq!(outlined[0].color, rocx_paint_ir::Rgba8::rgb(0, 0, 255));
+}
+
+#[test]
+fn preserves_adjacent_identical_glyphs_and_repeated_words() {
+    let stream = concat!(
+        "BT /F1 12 Tf 1 0 0 1 72 700 Tm (l) Tj ET\n",
+        "BT /F1 12 Tf 1 0 0 1 75 700 Tm (l) Tj ET\n",
+        "BT /F1 12 Tf 1 0 0 1 100 700 Tm (no) Tj ET\n",
+        "BT /F1 12 Tf 1 0 0 1 130 700 Tm (no) Tj ET\n",
+    );
+    let body = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf = Pdf::new(build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &body,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]))
+    .expect("valid pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    let texts: Vec<&str> = pages[0].spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, vec!["l", "l", "no", "no"]);
+}
+
+#[test]
+fn tagged_pdf_stroke_before_fill_deduplicates_cleanly() {
+    let stream = concat!(
+        "/P <</MCID 0>> BDC 1 0 0 RG BT /F1 14 Tf 1 Tr 1 0 0 1 72 700 Tm (Title) Tj ET EMC\n",
+        "/P <</MCID 1>> BDC 0 0 1 rg BT /F1 14 Tf 0 Tr 1 0 0 1 72 700 Tm (Title) Tj ET EMC\n",
+    );
+    let body = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf_bytes = build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &body,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /StructTreeRoot /K [7 0 R 8 0 R] >>",
+        "<< /Type /StructElem /S /P /Pg 3 0 R /K 0 >>",
+        "<< /Type /StructElem /S /P /Pg 3 0 R /K 1 >>",
+    ]);
+    let imported = crate::pdf_import::import_pdf_to_docx(&pdf_bytes, &ImportOptions::default())
+        .expect("import tagged pdf");
+    let xml =
+        String::from_utf8(rocx_store::serialize_ooxml_part(imported.package.main_part()).unwrap())
+            .unwrap();
+    assert_eq!(xml.matches("Title").count(), 1, "{xml}");
+}

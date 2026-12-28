@@ -51,6 +51,8 @@ const MAX_MARKED_CONTENT_DEPTH: usize = 1_024;
 const MAX_RECENT_GLYPH_PATHS: usize = 512;
 const MAX_CACHED_PDF_XOBJECT_IMAGES: usize = 256;
 const MAX_CACHED_PDF_XOBJECT_BYTES: usize = 32 * 1024 * 1024;
+const SPAN_DEDUP_CELL_PT: f64 = 4.0;
+const MAX_SPAN_DEDUP_CELL_SCAN: usize = 32;
 const ANNOTATION_HIDDEN: u32 = 1 << 1;
 const ANNOTATION_NO_VIEW: u32 = 1 << 5;
 
@@ -307,6 +309,8 @@ struct PdfExtractDevice<'p> {
     last_fill_sig: Option<FillRunSignature>,
     recent_glyph_paths: std::collections::VecDeque<(Rect, Rgba8)>,
     spans: Vec<ExtractedGlyphSpan>,
+    span_is_stroke: Vec<bool>,
+    span_grid: BTreeMap<(i8, bool, i32, i32), Vec<usize>>,
     rules: Vec<ExtractedRule>,
     images: Vec<ExtractedImage>,
     error: Option<IoError>,
@@ -345,6 +349,8 @@ impl<'p> PdfExtractDevice<'p> {
             last_fill_sig: None,
             recent_glyph_paths: std::collections::VecDeque::new(),
             spans: Vec::new(),
+            span_is_stroke: Vec::new(),
+            span_grid: BTreeMap::new(),
             rules: Vec::new(),
             images: Vec::new(),
             error: None,
@@ -442,7 +448,31 @@ impl<'p> PdfExtractDevice<'p> {
         true
     }
 
-    fn push_span(&mut self, span: ExtractedGlyphSpan) {
+    fn find_overprint_duplicate(&self, span: &ExtractedGlyphSpan) -> Option<usize> {
+        let (b0, a0) = span_grid_bucket(span);
+        for db in -1..=1 {
+            for da in -1..=1 {
+                let key = (span.vertical_dir, span.invisible, b0 + db, a0 + da);
+                if let Some(indices) = self.span_grid.get(&key) {
+                    for &idx in indices.iter().rev().take(MAX_SPAN_DEDUP_CELL_SCAN) {
+                        if spans_overlap_as_overprint(&self.spans[idx], span) {
+                            return Some(idx);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn push_span(&mut self, span: ExtractedGlyphSpan, is_stroke: bool) {
+        if let Some(prev_idx) = self.find_overprint_duplicate(&span) {
+            if self.span_is_stroke[prev_idx] && !is_stroke {
+                self.spans[prev_idx].color = span.color;
+                self.span_is_stroke[prev_idx] = false;
+            }
+            return;
+        }
         self.total_text_bytes = self.total_text_bytes.saturating_add(span.text.len());
         if self.total_text_bytes > MAX_PDF_TEXT_BYTES {
             self.error = Some(IoError::LimitExceeded(format!(
@@ -450,7 +480,14 @@ impl<'p> PdfExtractDevice<'p> {
             )));
             return;
         }
-        self.marks.span(self.spans.len());
+        let idx = self.spans.len();
+        let (b0, a0) = span_grid_bucket(&span);
+        self.span_grid
+            .entry((span.vertical_dir, span.invisible, b0, a0))
+            .or_default()
+            .push(idx);
+        self.span_is_stroke.push(is_stroke);
+        self.marks.span(idx);
         self.spans.push(span);
     }
 
@@ -459,6 +496,7 @@ impl<'p> PdfExtractDevice<'p> {
         glyph_run: &GlyphRun<'_, '_>,
         props: &DrawProps<'_>,
         invisible: bool,
+        is_stroke: bool,
         override_color: Option<Rgba8>,
     ) {
         let run_codes: Vec<u32> = glyph_run.glyphs().iter().map(|g| g.char_code()).collect();
@@ -516,7 +554,7 @@ impl<'p> PdfExtractDevice<'p> {
 
             if text.chars().all(char::is_whitespace) {
                 if let Some(done) = open_span.take() {
-                    self.push_span(done);
+                    self.push_span(done, is_stroke);
                     if self.error.is_some() {
                         return;
                     }
@@ -556,7 +594,7 @@ impl<'p> PdfExtractDevice<'p> {
                 current.y1 = current.y1.max(gy1);
             } else {
                 if let Some(done) = open_span.take() {
-                    self.push_span(done);
+                    self.push_span(done, is_stroke);
                     if self.error.is_some() {
                         return;
                     }
@@ -584,7 +622,7 @@ impl<'p> PdfExtractDevice<'p> {
         }
 
         if let Some(done) = open_span {
-            self.push_span(done);
+            self.push_span(done, is_stroke);
         }
     }
 
@@ -804,19 +842,20 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
         let color = paint_to_rgba(&props.paint, self.current_group_opacity());
         if matches!(draw_mode, DrawMode::Invisible) {
             self.last_fill_sig = None;
-            self.append_glyph_run(glyph_run, &props, true, None);
+            self.append_glyph_run(glyph_run, &props, true, false, None);
             return;
         }
         if color.a == 0 {
             self.last_fill_sig = None;
             if let Some(outline_color) = self.match_outlined_glyph_overlay(glyph_run, &props) {
-                self.append_glyph_run(glyph_run, &props, false, Some(outline_color));
+                self.append_glyph_run(glyph_run, &props, false, false, Some(outline_color));
             } else {
-                self.append_glyph_run(glyph_run, &props, true, None);
+                self.append_glyph_run(glyph_run, &props, true, false, None);
             }
             return;
         }
 
+        let is_stroke = matches!(draw_mode, DrawMode::Stroke(_));
         let sig = build_fill_signature(glyph_run);
         match draw_mode {
             DrawMode::Fill(_) => {
@@ -834,7 +873,7 @@ impl<'a> Device<'a> for PdfExtractDevice<'_> {
             }
         }
 
-        self.append_glyph_run(glyph_run, &props, false, None);
+        self.append_glyph_run(glyph_run, &props, false, is_stroke, None);
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
@@ -1056,9 +1095,58 @@ impl PdfExtractDevice<'_> {
             );
             span.preceded_by_space =
                 self.take_pending_space(span.vertical_dir, sp_base, sp_adv, span.font_size_pt);
-            self.push_span(span);
+            self.push_span(span, false);
         }
     }
+}
+
+fn span_grid_bucket(span: &ExtractedGlyphSpan) -> (i32, i32) {
+    if span.vertical_dir == 0 {
+        (
+            (span.baseline_y / SPAN_DEDUP_CELL_PT).round() as i32,
+            (span.x0 / SPAN_DEDUP_CELL_PT).round() as i32,
+        )
+    } else {
+        (
+            (span.baseline_x / SPAN_DEDUP_CELL_PT).round() as i32,
+            (span.y0 / SPAN_DEDUP_CELL_PT).round() as i32,
+        )
+    }
+}
+
+fn spans_overlap_as_overprint(prev: &ExtractedGlyphSpan, cand: &ExtractedGlyphSpan) -> bool {
+    if prev.text != cand.text
+        || prev.vertical_dir != cand.vertical_dir
+        || prev.invisible != cand.invisible
+    {
+        return false;
+    }
+    let fs = prev.font_size_pt.max(cand.font_size_pt).max(1.0);
+    if (prev.font_size_pt - cand.font_size_pt).abs() > 0.08 * fs {
+        return false;
+    }
+    let tol = (0.15 * fs).min(2.0);
+    if (prev.baseline_y - cand.baseline_y).abs() > tol
+        || (prev.baseline_x - cand.baseline_x).abs() > tol
+        || (prev.x0 - cand.x0).abs() > tol
+        || (prev.x1 - cand.x1).abs() > tol
+        || (prev.y0 - cand.y0).abs() > tol
+        || (prev.y1 - cand.y1).abs() > tol
+    {
+        return false;
+    }
+    let (min_ext, overlap) = if cand.vertical_dir == 0 {
+        (
+            (prev.x1 - prev.x0).min(cand.x1 - cand.x0),
+            prev.x1.min(cand.x1) - prev.x0.max(cand.x0),
+        )
+    } else {
+        (
+            (prev.y1 - prev.y0).min(cand.y1 - cand.y0),
+            prev.y1.min(cand.y1) - prev.y0.max(cand.y0),
+        )
+    };
+    min_ext > 0.0 && overlap >= 0.70 * min_ext
 }
 
 struct SpanCandidate<'a> {
