@@ -988,3 +988,77 @@ fn tagged_pdf_stroke_before_fill_deduplicates_cleanly() {
             .unwrap();
     assert_eq!(xml.matches("Title").count(), 1, "{xml}");
 }
+
+#[test]
+fn preserves_repeated_zero_width_format_characters_at_same_position() {
+    let stream = concat!(
+        "/Span <</ActualText <FEFF2060>>> BDC BT /F1 12 Tf 1 0 0 1 72 700 Tm (a) Tj ET EMC\n",
+        "/Span <</ActualText <FEFF2060>>> BDC BT /F1 12 Tf 1 0 0 1 72 700 Tm (a) Tj ET EMC\n",
+        "/Span <</ActualText <FEFF00AD>>> BDC BT /F1 12 Tf 1 0 0 1 72 700 Tm (a) Tj ET EMC\n",
+        "/Span <</ActualText <FEFF00AD>>> BDC BT /F1 12 Tf 1 0 0 1 72 700 Tm (a) Tj ET EMC\n",
+    );
+    let body = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf = Pdf::new(build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &body,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]))
+    .expect("valid pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    let texts: Vec<&str> = pages[0].spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, vec!["\u{2060}", "\u{2060}", "\u{00AD}", "\u{00AD}"]);
+}
+
+#[test]
+fn filters_off_clip_ghost_text_while_keeping_visible_and_ocr_text() {
+    let stream = concat!(
+        "q 50 700 40 20 re W* n BT /F1 12 Tf 1 0 0 1 120 705 Tm (GhostOffClip) Tj ET Q\n",
+        "q 100 700 200 20 re W* n BT /F1 12 Tf 1 0 0 1 120 705 Tm (VisibleTitle) Tj ET Q\n",
+        "q 50 700 40 20 re W* n BT /F1 12 Tf 3 Tr 1 0 0 1 120 705 Tm (OcrKept) Tj ET Q\n",
+    );
+    let body = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf = Pdf::new(build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &body,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]))
+    .expect("valid pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    let texts: Vec<&str> = pages[0].spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, vec!["VisibleTitle", "OcrKept"]);
+}
+
+#[test]
+fn deduplicates_tiled_clip_strip_straddling_glyph_and_shifted_pass() {
+    // Strip 1 clips at x=110 (straddling 'd' in "Aplicada" at x=72, 12pt Helvetica),
+    // Strip 2 starts at x=106 with a +0.10pt shifted pass.
+    let stream = concat!(
+        "q 0 0 110 792 re W n BT /F1 12 Tf 1 0 0 1 72 700 Tm (Aplicada) Tj ET Q\n",
+        "q 106 0 200 792 re W n BT /F1 12 Tf 1 0 0 1 72.10 700 Tm (Aplicada) Tj ET Q\n",
+    );
+    let body = format!(
+        "<< /Length {} >>\nstream\n{stream}\nendstream",
+        stream.len()
+    );
+    let pdf = Pdf::new(build_pdf_with_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &body,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]))
+    .expect("valid tiled-strip pdf");
+    let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).expect("extract");
+    let combined: String = pages[0].spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(combined, "Aplicada", "spans={:?}", pages[0].spans);
+}
