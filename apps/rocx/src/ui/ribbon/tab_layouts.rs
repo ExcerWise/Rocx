@@ -309,8 +309,18 @@ pub(super) const REVIEW_COMMENTS_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::T
 pub(super) const REVIEW_PROTECT_DROPDOWN_ITEMS: &[RibbonMenuEntry] = &[
     RibbonMenuEntry::Slot("review.protectDocument"),
     RibbonMenuEntry::Slot("review.inspectPrivacy"),
-    RibbonMenuEntry::Slot("review.redact"),
 ];
+
+pub(super) const REVIEW_REDACTION_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
+    top: &[
+        RibbonItemSpec::Slot("review.redactSelection"),
+        RibbonItemSpec::Slot("review.redact"),
+    ],
+    bottom: &[
+        RibbonItemSpec::Slot("review.redactPreview"),
+        RibbonItemSpec::Slot("review.redactExportPdf"),
+    ],
+}];
 
 pub(super) const REVIEW_TRACKING_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
     top: &[

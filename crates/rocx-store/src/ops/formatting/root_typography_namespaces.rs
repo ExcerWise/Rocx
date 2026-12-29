@@ -16,7 +16,7 @@ use super::{
     validate_properties, wrap_run_rpr,
 };
 
-pub(super) fn ensure_root_typography_namespaces(
+pub(crate) fn ensure_root_typography_namespaces(
     part: OoxmlPart,
     prefixes: &TypographyPrefixes,
     needs_w14: bool,

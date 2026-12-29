@@ -1459,14 +1459,16 @@
       "tracking": "Jälgimine",
       "changes": "Muutatused",
       "compare": "Vastutööstus",
-      "history": "Arvutusenda"
+      "history": "Arvutusenda",
+      "redaction": "Mustamine"
     }
   },
   "classicMenu": {
     "review": "Läbivaatus"
   },
   "classicToolbar": {
-    "reviewing": "Läbivaatuse tööriistariba"
+    "reviewing": "Läbivaatuse tööriistariba",
+    "redaction": "Mustamisriba"
   },
   "compare": {
     "title": "Võrdle dokumente",

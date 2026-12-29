@@ -419,6 +419,7 @@ impl EditorSession {
             reviewing_pane_open: self.reviewing_pane_open,
             comments_pane_open: self.comments_pane_open,
             version_history_pane_open: self.version_history_pane_open,
+            redaction_pane_open: self.redaction_pane_open,
         }
     }
 

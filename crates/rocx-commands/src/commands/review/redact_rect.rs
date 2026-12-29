@@ -233,7 +233,11 @@ pub(super) fn exec_privacy_strip_metadata(
 
 pub(super) fn can_redact_selection(session: &EditorSession) -> CanExecuteState {
     let sel = session.selection();
-    if !sel.is_collapsed() || sel.selected_drawing().is_some() {
+    if !sel.is_collapsed()
+        || sel.selected_drawing().is_some()
+        || !sel.table_cells().is_empty()
+        || sel.selected_sdt().is_some()
+    {
         enabled_state(false)
     } else {
         localized_disabled(session, "disabledReason.unavailable")
@@ -241,7 +245,7 @@ pub(super) fn can_redact_selection(session: &EditorSession) -> CanExecuteState {
 }
 
 pub(super) fn can_apply_redaction(session: &EditorSession) -> CanExecuteState {
-    if session.redaction_marks().is_empty() {
+    if !session.has_any_redactions() {
         return localized_disabled(session, "disabledReason.unavailable");
     }
     enabled_state(false)
@@ -353,9 +357,24 @@ pub(super) fn collect_selection_redaction_targets(
             node_id: drawing_id,
         }]);
     }
+    if let Some(sdt_id) = sel.selected_sdt()
+        && sel.is_caret_collapsed()
+    {
+        return Ok(vec![RedactionTarget::BlockNode {
+            part_id,
+            node_id: sdt_id,
+        }]);
+    }
+    if !sel.table_cells().is_empty() {
+        let targets =
+            collect_table_cell_selection_targets(session, &story, &part_id, sel.table_cells());
+        if !targets.is_empty() {
+            return Ok(targets);
+        }
+    }
     if sel.is_collapsed() {
         return Err(CommandError::BadRequest(
-            "redact.addSelection requires a non-collapsed selection or selected drawing".to_owned(),
+            "redact.addSelection requires a non-collapsed selection, table cell, content control, or selected drawing".to_owned(),
         ));
     }
     let ordered = session.ordered_selection();
@@ -368,6 +387,100 @@ pub(super) fn collect_selection_redaction_targets(
         }]);
     }
     collect_multi_para_redaction_targets(session, &story, &part_id, &ordered)
+}
+
+fn collect_table_cell_selection_targets(
+    session: &EditorSession,
+    story: &StoryScope,
+    part_id: &PartId,
+    selected_cells: &[NodeId],
+) -> Vec<RedactionTarget> {
+    let selected_set: BTreeSet<NodeId> = selected_cells.iter().copied().collect();
+    let Some(part) = story_part(session.package(), story) else {
+        return selected_cells
+            .iter()
+            .map(|&node_id| RedactionTarget::BlockNode {
+                part_id: part_id.clone(),
+                node_id,
+            })
+            .collect();
+    };
+    let mut handled_cells: BTreeSet<NodeId> = BTreeSet::new();
+    let mut out = Vec::new();
+    collect_table_selection_targets_in_elem(
+        &part.root,
+        part_id,
+        &selected_set,
+        &mut handled_cells,
+        &mut out,
+    );
+    for &cid in selected_cells {
+        if !handled_cells.contains(&cid) {
+            out.push(RedactionTarget::BlockNode {
+                part_id: part_id.clone(),
+                node_id: cid,
+            });
+        }
+    }
+    out
+}
+
+fn collect_table_selection_targets_in_elem(
+    elem: &OoxmlElement,
+    part_id: &PartId,
+    selected: &BTreeSet<NodeId>,
+    handled: &mut BTreeSet<NodeId>,
+    out: &mut Vec<RedactionTarget>,
+) {
+    if elem.kind == NodeKind::Table || elem.is_wml("tbl") {
+        let rows: Vec<&OoxmlElement> = elem
+            .children
+            .iter()
+            .filter_map(rocx_store::OoxmlNode::as_element)
+            .filter(|c| c.kind == NodeKind::TableRow || c.is_wml("tr"))
+            .map(std::ops::Deref::deref)
+            .collect();
+        let all_cells: Vec<NodeId> = rows
+            .iter()
+            .flat_map(|r| {
+                r.children
+                    .iter()
+                    .filter_map(rocx_store::OoxmlNode::as_element)
+                    .filter(|c| c.kind == NodeKind::TableCell || c.is_wml("tc"))
+                    .map(|c| c.id)
+            })
+            .collect();
+        if !all_cells.is_empty() && all_cells.iter().all(|id| selected.contains(id)) {
+            handled.extend(all_cells);
+            out.push(RedactionTarget::BlockNode {
+                part_id: part_id.clone(),
+                node_id: elem.id,
+            });
+            return;
+        }
+        for row in rows {
+            let row_cells: Vec<NodeId> = row
+                .children
+                .iter()
+                .filter_map(rocx_store::OoxmlNode::as_element)
+                .filter(|c| c.kind == NodeKind::TableCell || c.is_wml("tc"))
+                .map(|c| c.id)
+                .collect();
+            if !row_cells.is_empty() && row_cells.iter().all(|id| selected.contains(id)) {
+                handled.extend(row_cells);
+                out.push(RedactionTarget::BlockNode {
+                    part_id: part_id.clone(),
+                    node_id: row.id,
+                });
+            }
+        }
+        return;
+    }
+    for ch in &elem.children {
+        if let Some(ce) = ch.as_element() {
+            collect_table_selection_targets_in_elem(ce, part_id, selected, handled, out);
+        }
+    }
 }
 
 pub(super) fn collect_multi_para_redaction_targets(
@@ -585,7 +698,7 @@ pub(super) fn exec_redact_apply_to_document(
             "redaction replacement must be valid XML 1.0 text <= 256 bytes without CR".to_owned(),
         ));
     }
-    if session.redaction_marks().is_empty() {
+    if !session.has_any_redactions() {
         return Ok((
             false,
             json!({
@@ -597,7 +710,7 @@ pub(super) fn exec_redact_apply_to_document(
         ));
     }
 
-    let plan = build_redact_apply_plan(session)?;
+    let plan = build_redact_apply_plan(session, replacement)?;
     let applied_ops = apply_redact_plan_atomically(session, &plan, replacement)?;
     if applied_ops > 0 {
         // Text offsets no longer describe the original content once it is replaced.
@@ -623,7 +736,10 @@ pub(super) fn exec_redact_apply_to_document(
     ))
 }
 
-pub(super) fn build_redact_apply_plan(session: &EditorSession) -> Result<RedactPlan, CommandError> {
+pub(super) fn build_redact_apply_plan(
+    session: &EditorSession,
+    replacement: &str,
+) -> Result<RedactPlan, CommandError> {
     let mut plan = RedactPlan::default();
     let marks = session.redaction_marks().to_vec();
     for mark in marks {
@@ -662,7 +778,65 @@ pub(super) fn build_redact_apply_plan(session: &EditorSession) -> Result<RedactP
             }
         }
     }
+    for entry in session.style_redacted_paragraphs() {
+        let Some(story) = story_scope_for_part_id(session.package(), &entry.part_id) else {
+            continue;
+        };
+        let Some(part) = session.package().part(&entry.part_id) else {
+            continue;
+        };
+        let Some(para) = find_element_in_part(part, entry.paragraph_id) else {
+            continue;
+        };
+        let mut drawings = Vec::new();
+        collect_descendant_drawings(session.package(), &entry.part_id, para, 0, &mut drawings);
+        for (id, is_media_or_ole) in drawings {
+            plan.delete_drawings
+                .insert((story.clone(), id), is_media_or_ole);
+        }
+        if project_final_paragraph_text(para) != replacement {
+            plan.whole_paragraphs.insert((story, entry.paragraph_id));
+        }
+    }
     Ok(plan)
+}
+
+fn collect_descendant_paragraphs(elem: &OoxmlElement, depth: usize, out: &mut Vec<NodeId>) {
+    if depth > MAX_SCAN_DEPTH {
+        return;
+    }
+    if elem.kind == NodeKind::Paragraph || elem.is_wml("p") {
+        out.push(elem.id);
+        return;
+    }
+    for ch in &elem.children {
+        if let Some(ce) = ch.as_element() {
+            collect_descendant_paragraphs(ce, depth + 1, out);
+        }
+    }
+}
+
+fn collect_descendant_drawings(
+    pkg: &OoxmlPackage,
+    part_id: &PartId,
+    elem: &OoxmlElement,
+    depth: usize,
+    out: &mut Vec<(NodeId, bool)>,
+) {
+    if depth > MAX_SCAN_DEPTH {
+        return;
+    }
+    if elem.kind == NodeKind::Drawing || elem.kind == NodeKind::EmbeddedObject {
+        let is_media_or_ole = elem.kind == NodeKind::EmbeddedObject
+            || read_embedded_object_summary(pkg, part_id, elem, None).is_some();
+        out.push((elem.id, is_media_or_ole));
+        return;
+    }
+    for ch in &elem.children {
+        if let Some(ce) = ch.as_element() {
+            collect_descendant_drawings(pkg, part_id, ce, depth + 1, out);
+        }
+    }
 }
 
 pub(super) fn collect_block_redact_target(
@@ -690,6 +864,24 @@ pub(super) fn collect_block_redact_target(
             // Removed objects retain their IDs for stale-target reporting.
             plan.applied_marks.insert(mark_id);
             plan.whole_paragraphs.insert((story, node_id));
+        }
+        NodeKind::TableCell | NodeKind::ContentControl => {
+            let mut paras = Vec::new();
+            let mut drawings = Vec::new();
+            collect_descendant_paragraphs(elem, 0, &mut paras);
+            collect_descendant_drawings(session.package(), part_id, elem, 0, &mut drawings);
+            if paras.is_empty() && drawings.is_empty() {
+                plan.unremovable_nodes.push(node_id.0);
+                return;
+            }
+            plan.applied_marks.insert(mark_id);
+            for pid in paras {
+                plan.whole_paragraphs.insert((story.clone(), pid));
+            }
+            for (did, is_media_or_ole) in drawings {
+                plan.delete_drawings
+                    .insert((story.clone(), did), is_media_or_ole);
+            }
         }
         NodeKind::Table | NodeKind::TableRow => {
             plan.delete_blocks.insert((story, node_id));

@@ -1459,14 +1459,16 @@
       "tracking": "Praćenje",
       "changes": "Promjene",
       "compare": "Usporedi",
-      "history": "Povijest"
+      "history": "Povijest",
+      "redaction": "Zacrnjenje"
     }
   },
   "classicMenu": {
     "review": "Pregled"
   },
   "classicToolbar": {
-    "reviewing": "Traka za pregled"
+    "reviewing": "Traka za pregled",
+    "redaction": "Alatna traka za zacrnjenje"
   },
   "compare": {
     "title": "Usporedba dokumenata",

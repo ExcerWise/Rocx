@@ -572,3 +572,31 @@ fn edition_side_panel_defaults_to_right_dock_with_title() {
     assert_eq!(layout.right, ActivePanel::EditionSidePanel);
     assert!(layout.contains(ActivePanel::EditionSidePanel));
 }
+
+#[test]
+fn redaction_pane_is_not_displaced_by_contextual_table_or_image_panes() {
+    let mut layout = PaneDockLayout::default();
+    open_panel_in_dock(&mut layout, ActivePanel::Redaction, PaneDockSide::Right);
+    assert_eq!(layout.right, ActivePanel::Redaction);
+
+    let mut table_tracker = super::TableCaretPanelTracker::default();
+    assert!(!super::reconcile_table_caret_layout(
+        &mut layout,
+        &mut table_tracker,
+        Some(NodeId(42)),
+        false,
+    ));
+    assert_eq!(layout.right, ActivePanel::Redaction);
+    assert!(!layout.contains(ActivePanel::TableSettings));
+
+    let mut last_img = None;
+    let mut img_before = None;
+    assert!(!reconcile_image_selection_layout(
+        &mut layout,
+        &mut last_img,
+        &mut img_before,
+        Some(NodeId(77)),
+    ));
+    assert_eq!(layout.right, ActivePanel::Redaction);
+    assert!(!layout.contains(ActivePanel::ImageSettings));
+}

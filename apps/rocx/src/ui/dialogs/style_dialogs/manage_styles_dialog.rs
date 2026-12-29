@@ -40,7 +40,10 @@ pub(in super::super) fn build_new_style_dialog(
         },
         Rc::new(move |chosen, _, app| {
             let _ = w_parent.update(app, |v, cx| {
-                v.dialog_host.new_style.based_on = chosen;
+                v.dialog_host.new_style.based_on = chosen.clone();
+                let styles = list_styles(v.state.session.package());
+                v.dialog_host.new_style.parent_redacts =
+                    effective_based_on_redact(&styles, chosen.as_deref());
                 cx.notify();
             });
         }),
@@ -102,13 +105,45 @@ pub(in super::super) fn build_new_style_dialog(
     for row in build_style_formatting_section(StyleDialogTarget::New, ws, weak.clone(), cat, cx) {
         content = content.child(row);
     }
-    let summary = st.format.human_summary(
+    if st.kind == StyleKind::Paragraph {
+        let w_red = weak.clone();
+        let mut red_row =
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap_2()
+                .child(render_checkbox_line(
+                    "ns-redact",
+                    cat.translate("stylesDialog.redactParagraphs"),
+                    st.redact,
+                    move |v, _, app| {
+                        let _ = w_red.update(app, |view, cx| {
+                            view.dialog_host.new_style.redact = *v;
+                            cx.notify();
+                        });
+                    },
+                ));
+        if st.parent_redacts && st.redact {
+            red_row = red_row.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(cat.translate("stylesDialog.redactInheritedHint")),
+            );
+        }
+        content = content.child(red_row);
+    }
+    let mut summary = st.format.human_summary(
         st.kind,
         &st.font_family,
         &st.font_size_pt,
         st.bold,
         st.italic,
     );
+    if st.kind == StyleKind::Paragraph && st.redact {
+        summary.push_str(" · ");
+        summary.push_str(&cat.translate("stylesDialog.summaryRedacted"));
+    }
     let mut preview_input = StylePreviewInput::from_new_style(st);
     preview_input.summary = Some(summary.as_str());
     content = content.child(render_style_live_preview(&preview_input, cat, cx));
@@ -229,7 +264,11 @@ pub(super) fn build_modify_style_detail(
         },
         Rc::new(move |chosen, _, app| {
             let _ = w_base.update(app, |view, cx| {
-                view.dialog_host.modify_style.based_on = chosen;
+                view.dialog_host.modify_style.based_on = chosen.clone();
+                view.dialog_host.modify_style.parent_redacts = effective_based_on_redact(
+                    &view.dialog_host.modify_style.all_styles,
+                    chosen.as_deref(),
+                );
                 let c = catalog(view.state.session.locale());
                 view.dialog_host.modify_style.validation_error = view
                     .dialog_host
@@ -309,16 +348,49 @@ pub(super) fn build_modify_style_detail(
                 ))),
         )
         .child(form_grid_pair(base_picker, next_picker, cx));
-    for row in build_style_formatting_section(StyleDialogTarget::Modify, ws, weak, cat, cx) {
+    for row in build_style_formatting_section(StyleDialogTarget::Modify, ws, weak.clone(), cat, cx)
+    {
         col = col.child(row);
     }
-    let summary = st.format.human_summary(
+    if st.kind == StyleKind::Paragraph {
+        let w_red = weak;
+        let mut red_row =
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap_2()
+                .child(render_checkbox_line(
+                    "ms-redact",
+                    cat.translate("stylesDialog.redactParagraphs"),
+                    st.redact,
+                    move |v, _, app| {
+                        let _ = w_red.update(app, |view, cx| {
+                            view.dialog_host.modify_style.redact = *v;
+                            cx.notify();
+                        });
+                    },
+                ));
+        if st.parent_redacts && st.redact {
+            red_row = red_row.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(cat.translate("stylesDialog.redactInheritedHint")),
+            );
+        }
+        col = col.child(red_row);
+    }
+    let mut summary = st.format.human_summary(
         st.kind,
         &st.font_family,
         &st.font_size_pt,
         st.bold,
         st.italic,
     );
+    if st.kind == StyleKind::Paragraph && st.redact {
+        summary.push_str(" · ");
+        summary.push_str(&cat.translate("stylesDialog.summaryRedacted"));
+    }
     let mut preview_input = StylePreviewInput::from_modify_style(st);
     preview_input.summary = Some(summary.as_str());
     col.child(render_style_live_preview(&preview_input, cat, cx))

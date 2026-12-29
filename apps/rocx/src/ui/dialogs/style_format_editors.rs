@@ -759,6 +759,7 @@ pub struct StyleFormatSnapshot {
     pub alignment: String,
     pub space_before_pt: String,
     pub space_after_pt: String,
+    pub redact: bool,
     pub format: StyleFormatDraft,
 }
 
@@ -816,6 +817,7 @@ struct StyleTargetMut<'a> {
     alignment: &'a mut String,
     space_before_pt: &'a mut String,
     space_after_pt: &'a mut String,
+    redact: &'a mut bool,
     format: &'a mut StyleFormatDraft,
     active_sub_editor: &'a mut Option<StyleSubEditor>,
     sub_editor_snapshot: &'a mut Option<StyleFormatSnapshot>,
@@ -826,6 +828,7 @@ struct QuickFmtSnap<'a> {
     kind: StyleKind,
     style_id: &'a str,
     alignment: &'a str,
+    redact: bool,
     format: &'a StyleFormatDraft,
     err: Option<&'a str>,
 }

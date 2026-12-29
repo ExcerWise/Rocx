@@ -10,15 +10,157 @@ use super::{
     extract_blocks_to_subdocument_package, extract_display_name, find_element_opt_index,
     inspect_save_loss_categories, is_identity_projection_mode, is_native_editable_format,
     paint_document_layout, paragraph_final_utf16_len, points_to_raster_pixels, rasterize_page_tile,
-    remap_caret_endpoint, remap_paragraph_range_between_views, resolve_redaction_rects_for_layout,
-    story_part, try_restore_suspended_mark, validate_source_display_name, write_atomic_bytes,
+    remap_caret_endpoint, remap_paragraph_range_between_views,
+    resolve_redaction_rects_for_layout_with_style, story_part, try_restore_suspended_mark,
+    validate_source_display_name, write_atomic_bytes,
 };
+
+/// Describes one paragraph automatically redacted via its resolved paragraph style.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleRedactedParagraph {
+    /// Part containing the paragraph.
+    pub part_id: rocx_contracts::PartId,
+    /// Paragraph node identifier.
+    pub paragraph_id: NodeId,
+    /// Resolved paragraph style ID (or default style ID).
+    pub style_id: String,
+    /// Human-readable display name of the paragraph style.
+    pub style_name: String,
+    /// Short text preview snippet (empty for empty paragraphs).
+    pub snippet: String,
+}
 
 impl EditorSession {
     /// Returns all active session redaction marks in deterministic insertion order.
     #[must_use]
     pub fn redaction_marks(&self) -> &[RedactionMark] {
         &self.redaction_marks
+    }
+
+    /// Lists paragraphs whose resolved paragraph style (following `basedOn`) sets `<rocx:redact/>`.
+    #[must_use]
+    pub fn style_redacted_paragraphs(&self) -> Vec<StyleRedactedParagraph> {
+        let pkg = self.store.package();
+        let styles = rocx_store::list_styles(pkg);
+        if !styles.iter().any(|s| s.redact == Some(true)) {
+            return Vec::new();
+        }
+        let by_id: std::collections::BTreeMap<&str, &rocx_store::StyleDefinition> =
+            styles.iter().map(|s| (s.style_id.as_str(), s)).collect();
+        let default_style_id = styles
+            .iter()
+            .find(|s| s.is_default && s.kind == rocx_store::StyleKind::Paragraph)
+            .map(|s| s.style_id.as_str())
+            .unwrap_or("Normal");
+
+        let resolve_effective = |style_id: &str| -> (bool, String) {
+            let display_name = by_id
+                .get(style_id)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| style_id.to_owned());
+            let mut cur = Some(style_id);
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..32 {
+                let Some(id) = cur.take() else {
+                    break;
+                };
+                if !seen.insert(id) {
+                    break;
+                }
+                let Some(def) = by_id.get(id) else {
+                    break;
+                };
+                if let Some(redact) = def.redact {
+                    return (redact, display_name);
+                }
+                cur = def.based_on.as_deref();
+            }
+            (false, display_name)
+        };
+
+        let mut out = Vec::new();
+        for (part_id, part) in pkg.parts() {
+            let Some(scope) = crate::commands::review::story_scope_for_part_id(pkg, part_id) else {
+                continue;
+            };
+            if matches!(scope, StoryScope::Comments) {
+                continue;
+            }
+            collect_style_redacted_paragraphs_in_elem(
+                &part.root,
+                part_id,
+                default_style_id,
+                &resolve_effective,
+                0,
+                &mut out,
+            );
+        }
+        out
+    }
+
+    /// Returns `true` when there is at least one manual redaction mark or style-redacted paragraph.
+    #[must_use]
+    pub fn has_any_redactions(&self) -> bool {
+        !self.redaction_marks.is_empty() || !self.style_redacted_paragraphs().is_empty()
+    }
+
+    /// Returns a deterministic fingerprint of manual redaction marks and style-redacted paragraphs.
+    #[must_use]
+    pub fn redaction_state_fingerprint(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix(&mut h, &(self.redaction_marks.len() as u64).to_le_bytes());
+        for m in &self.redaction_marks {
+            mix(&mut h, &m.id.to_le_bytes());
+            mix(&mut h, &[m.style as u8]);
+            match &m.target {
+                RedactionTarget::ParagraphRange {
+                    part_id,
+                    paragraph_id,
+                    utf16_start,
+                    utf16_end,
+                } => {
+                    mix(&mut h, b"P");
+                    mix(&mut h, part_id.as_str().as_bytes());
+                    mix(&mut h, &paragraph_id.0.to_le_bytes());
+                    mix(&mut h, &utf16_start.to_le_bytes());
+                    mix(&mut h, &utf16_end.to_le_bytes());
+                }
+                RedactionTarget::BlockNode { part_id, node_id } => {
+                    mix(&mut h, b"B");
+                    mix(&mut h, part_id.as_str().as_bytes());
+                    mix(&mut h, &node_id.0.to_le_bytes());
+                }
+                RedactionTarget::PageRect {
+                    page_index,
+                    x_pt,
+                    y_pt,
+                    width_pt,
+                    height_pt,
+                } => {
+                    mix(&mut h, b"R");
+                    mix(&mut h, &(*page_index as u64).to_le_bytes());
+                    mix(&mut h, &x_pt.to_bits().to_le_bytes());
+                    mix(&mut h, &y_pt.to_bits().to_le_bytes());
+                    mix(&mut h, &width_pt.to_bits().to_le_bytes());
+                    mix(&mut h, &height_pt.to_bits().to_le_bytes());
+                }
+            }
+        }
+        let auto = self.style_redacted_paragraphs();
+        mix(&mut h, b"S");
+        mix(&mut h, &(auto.len() as u64).to_le_bytes());
+        for entry in &auto {
+            mix(&mut h, entry.part_id.as_str().as_bytes());
+            mix(&mut h, &entry.paragraph_id.0.to_le_bytes());
+            mix(&mut h, entry.style_id.as_bytes());
+        }
+        h
     }
 
     pub(crate) fn add_redaction_mark(
@@ -37,18 +179,26 @@ impl EditorSession {
         &mut self,
         items: Vec<(RedactionTarget, RedactionStyle, Option<String>)>,
     ) -> Result<Vec<RedactionMark>, CommandError> {
-        let next_total = self
-            .redaction_marks
-            .len()
-            .saturating_add(self.suspended_redaction_marks.len())
-            .saturating_add(items.len());
-        if next_total > MAX_REDACTION_MARKS {
-            return Err(CommandError::Engine(EngineError::ResourceLimitExceeded(
-                format!("redaction marks exceed maximum ({MAX_REDACTION_MARKS})"),
-            )));
-        }
         let mut added = Vec::with_capacity(items.len());
         for (target, style, label) in items {
+            if let Some(existing) = self.redaction_marks.iter_mut().find(|m| m.target == target) {
+                existing.style = style;
+                if label.is_some() {
+                    existing.label = label;
+                }
+                added.push(existing.clone());
+                continue;
+            }
+            let next_total = self
+                .redaction_marks
+                .len()
+                .saturating_add(self.suspended_redaction_marks.len())
+                .saturating_add(1);
+            if next_total > MAX_REDACTION_MARKS {
+                return Err(CommandError::Engine(EngineError::ResourceLimitExceeded(
+                    format!("redaction marks exceed maximum ({MAX_REDACTION_MARKS})"),
+                )));
+            }
             let id = self.next_redaction_id;
             self.next_redaction_id = self.next_redaction_id.saturating_add(1);
             let mark = RedactionMark {
@@ -90,10 +240,11 @@ impl EditorSession {
     ) -> Result<Vec<u8>, CommandError> {
         opts.validate()?;
         let layout = self.ensure_print_layout_arc()?;
-        let redaction_rects = resolve_redaction_rects_for_layout(
+        let redaction_rects = resolve_redaction_rects_for_layout_with_style(
             &layout,
             self.store.package().main_part_id(),
             &self.redaction_marks,
+            opts.style,
         );
         let mut paint_opts = PaintOptions {
             markup_mode: self.markup_mode,
@@ -756,5 +907,64 @@ impl EditorSession {
         self.view_mode = mode;
         self.invalidate_layout();
         self.pending_layout_change = None;
+    }
+}
+
+fn collect_style_redacted_paragraphs_in_elem(
+    elem: &rocx_store::OoxmlElement,
+    part_id: &rocx_contracts::PartId,
+    default_style_id: &str,
+    resolve_effective: &dyn Fn(&str) -> (bool, String),
+    depth: usize,
+    out: &mut Vec<StyleRedactedParagraph>,
+) {
+    if depth > 256 {
+        return;
+    }
+    if elem.kind == rocx_store::NodeKind::Paragraph || elem.is_wml("p") {
+        let style_id = elem
+            .children
+            .iter()
+            .filter_map(rocx_store::OoxmlNode::as_element)
+            .find(|e| e.is_wml("pPr"))
+            .and_then(|ppr| {
+                ppr.children
+                    .iter()
+                    .filter_map(rocx_store::OoxmlNode::as_element)
+                    .find(|e| e.is_wml("pStyle"))
+            })
+            .and_then(|ps| ps.wml_attr("val"))
+            .unwrap_or(default_style_id);
+        let (is_redacted, style_name) = resolve_effective(style_id);
+        if is_redacted {
+            let text = rocx_store::project_final_paragraph_text(elem);
+            let trimmed = text.trim();
+            let snippet = if trimmed.chars().count() > 80 {
+                let mut s: String = trimmed.chars().take(79).collect();
+                s.push('…');
+                s
+            } else {
+                trimmed.to_owned()
+            };
+            out.push(StyleRedactedParagraph {
+                part_id: part_id.clone(),
+                paragraph_id: elem.id,
+                style_id: style_id.to_owned(),
+                style_name,
+                snippet,
+            });
+        }
+    }
+    for child in &elem.children {
+        if let Some(ce) = child.as_element() {
+            collect_style_redacted_paragraphs_in_elem(
+                ce,
+                part_id,
+                default_style_id,
+                resolve_effective,
+                depth + 1,
+                out,
+            );
+        }
     }
 }

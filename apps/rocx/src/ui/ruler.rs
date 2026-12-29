@@ -535,8 +535,8 @@ impl AppWorkspaceView {
             show_language_tags: self.state.session.show_language_tags(),
             form_design_mode: self.state.session.form_design_mode(),
             grid_config: grid_cfg,
-            show_redaction_preview: self.dialog_host.redaction.show_preview,
-            redaction_count: self.state.session.redaction_marks().len(),
+            show_redaction_preview: self.state.chrome.show_redaction_preview,
+            redaction_fingerprint: self.state.session.redaction_state_fingerprint(),
             print_preview_page: self.state.chrome.print_preview.current_page_index,
             print_preview_grid: self.state.chrome.print_preview.grid,
             active_split_pane: self.state.chrome.active_split_pane,
@@ -650,7 +650,6 @@ impl AppWorkspaceView {
             &self.state,
             &layout,
             active_pkg,
-            self.dialog_host.redaction.show_preview,
         );
         let paint_res = if let Some(preview_id) = preview_gen {
             self.preview_paint_cache.sync_revision_arc(

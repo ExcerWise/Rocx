@@ -759,6 +759,7 @@ fn build_paint_options(
         session.package().main_part_id(),
         session.redaction_marks(),
     );
+    let redaction_preview_mode = !redaction_rects.is_empty();
     let mut opts = PaintOptions {
         include_proofing_squiggles: true,
         include_selection_highlights: selection_rects,
@@ -767,6 +768,7 @@ fn build_paint_options(
         active_comment_id: session.active_comment_id().map(ToOwned::to_owned),
         dark_canvas: session.dark_canvas(),
         redaction_rects,
+        redaction_preview_mode,
         ..PaintOptions::default()
     };
     session.apply_sandbox_media_to_paint_options(&mut opts);

@@ -157,33 +157,90 @@ fn paint_options_redaction_rects_emit_topmost_opaque_rectangles_without_affectin
     let preview_pages =
         paint_document_layout(&layout, &pkg, &fonts, &preview_opts).expect("preview paint");
     let preview_tail = &preview_pages[0].commands[p0_base_len..];
-    let translucent_fills = preview_tail
+    let preview_fills: Vec<Rgba8> = preview_tail
         .iter()
-        .filter(|c| match c {
-            DisplayCommand::FillRect { color, .. } => color.a > 0 && color.a < u8::MAX,
-            _ => false,
+        .filter_map(|c| match c {
+            DisplayCommand::FillRect { color, .. } => Some(*color),
+            _ => None,
         })
-        .count();
+        .collect();
     assert_eq!(
-        translucent_fills, 2,
-        "expected translucent FillRect overlays in preview mode, got {preview_tail:?}"
+        preview_fills.len(),
+        2,
+        "expected reddish translucent FillRect overlays in preview mode, got {preview_tail:?}"
     );
+    for fill in &preview_fills {
+        assert!(
+            fill.r > fill.g && fill.r > fill.b && fill.a > 0 && fill.a < u8::MAX,
+            "preview fill must be translucent reddish, got {fill:?}"
+        );
+    }
     assert!(
-        preview_tail
+        !preview_tail
             .iter()
-            .any(|c| matches!(c, DisplayCommand::StrokePath { color, .. } if color.a > 0)),
-        "expected hatched StrokePath in preview mode, got {preview_tail:?}"
+            .any(|c| matches!(c, DisplayCommand::StrokePath { .. })),
+        "preview mode must not emit diagonal hatch StrokePath commands, got {preview_tail:?}"
     );
+    let preview_borders: Vec<(Rgba8, f64)> = preview_tail
+        .iter()
+        .filter_map(|c| match c {
+            DisplayCommand::StrokeRect {
+                color, width_pt, ..
+            } => Some((*color, *width_pt)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        preview_borders.len(),
+        2,
+        "expected crisp reddish border StrokeRect overlays in preview mode, got {preview_tail:?}"
+    );
+    for (border, width_pt) in &preview_borders {
+        assert!(
+            border.r > border.g && border.r > border.b && border.a > 0,
+            "preview border must be reddish, got {border:?}"
+        );
+        assert!(
+            (*width_pt - 1.0).abs() < 1e-6,
+            "preview border width_pt must be 1.0, got {width_pt}"
+        );
+    }
+
+    let dark_preview_opts = PaintOptions {
+        dark_canvas: true,
+        ..preview_opts
+    };
+    let dark_baseline = paint_document_layout(
+        &layout,
+        &pkg,
+        &fonts,
+        &PaintOptions {
+            dark_canvas: true,
+            ..PaintOptions::default()
+        },
+    )
+    .expect("dark baseline");
+    let dark_preview_pages =
+        paint_document_layout(&layout, &pkg, &fonts, &dark_preview_opts).expect("dark preview");
+    let dark_tail = &dark_preview_pages[0].commands[dark_baseline[0].commands.len()..];
+    let Some(DisplayCommand::FillRect {
+        color: dark_fill, ..
+    }) = dark_tail.first()
+    else {
+        panic!("expected dark preview FillRect, got {dark_tail:?}");
+    };
     assert!(
-        preview_tail
-            .iter()
-            .any(|c| matches!(c, DisplayCommand::StrokeRect { color, .. } if color.a > 0)),
-        "expected border StrokeRect in preview mode, got {preview_tail:?}"
+        dark_fill.r > dark_fill.g && dark_fill.r > dark_fill.b && dark_fill.a > 0,
+        "dark preview fill must be reddish, got {dark_fill:?}"
+    );
+    assert_ne!(
+        *dark_fill, preview_fills[0],
+        "dark canvas preview must use distinct reddish tint"
     );
 }
 
 #[test]
-fn redaction_overlays_cover_headers_images_and_bound_hatch_paths() {
+fn redaction_overlays_cover_headers_images_and_artifact_semantics() {
     use std::sync::Arc;
 
     use rocx_contracts::{RedactionStyle, ResourceLimits};
@@ -196,7 +253,6 @@ fn redaction_overlays_cover_headers_images_and_bound_hatch_paths() {
         WML_NS, WP_NS, write_zip_deterministic,
     };
 
-    use super::super::{MAX_REDACTION_HATCH_LINES, build_redaction_hatch_path};
     use crate::{DisplayCommand, PaintOptions, PdfBlockRole, paint_document_layout_with_semantics};
 
     let mut png_buf = Vec::new();
@@ -287,17 +343,6 @@ fn redaction_overlays_cover_headers_images_and_bound_hatch_paths() {
             .iter()
             .any(|b| b.role == PdfBlockRole::Artifact && b.end_cmd == cmds.len()),
         "redaction command must be bracketed inside Artifact semantic node"
-    );
-
-    let huge_hatch = build_redaction_hatch_path(kurbo::Rect::new(0.0, 0.0, 100_000.0, 100_000.0));
-    let move_count = huge_hatch
-        .elements()
-        .iter()
-        .filter(|el| matches!(el, kurbo::PathEl::MoveTo(_)))
-        .count();
-    assert!(
-        move_count > 0 && move_count <= MAX_REDACTION_HATCH_LINES,
-        "hatch line count {move_count} must stay bounded by {MAX_REDACTION_HATCH_LINES}"
     );
 }
 

@@ -1459,14 +1459,16 @@
       "tracking": "Sledovanie zmien",
       "changes": "Zmeny",
       "compare": "Porovnať",
-      "history": "História"
+      "history": "História",
+      "redaction": "Začiernenie"
     }
   },
   "classicMenu": {
     "review": "Revízia"
   },
   "classicToolbar": {
-    "reviewing": "Lišta revízie"
+    "reviewing": "Lišta revízie",
+    "redaction": "Panel začiernenia"
   },
   "compare": {
     "title": "Porovnanie dokumentov",

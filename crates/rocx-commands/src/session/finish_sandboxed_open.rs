@@ -226,6 +226,17 @@ impl EditorSession {
         self.version_history_pane_open = open;
     }
 
+    /// Returns `true` when the Redaction pane is open.
+    #[must_use]
+    pub const fn redaction_pane_open(&self) -> bool {
+        self.redaction_pane_open
+    }
+
+    /// Sets whether the Redaction pane is open.
+    pub fn set_redaction_pane_open(&mut self, open: bool) {
+        self.redaction_pane_open = open;
+    }
+
     /// Returns the configured [`VersionStore`] handle, if any.
     #[must_use]
     pub fn version_store(&self) -> Option<&Arc<VersionStore>> {

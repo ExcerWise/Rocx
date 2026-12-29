@@ -236,6 +236,7 @@ fn assert_review_chrome_parity(state: &DocumentWindowState) {
         vec![
             "review.comments",
             "review.tracking",
+            "review.redaction",
             "review.changes",
             "review.compare",
             "review.history",

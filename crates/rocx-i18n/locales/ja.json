@@ -1459,14 +1459,16 @@
       "tracking": "変更履歴",
       "changes": "変更箇所",
       "compare": "比較",
-      "history": "履歴"
+      "history": "履歴",
+      "redaction": "墨消し"
     }
   },
   "classicMenu": {
     "review": "校閲"
   },
   "classicToolbar": {
-    "reviewing": "校閲ツールバー"
+    "reviewing": "校閲ツールバー",
+    "redaction": "墨消しツールバー"
   },
   "compare": {
     "title": "文書の比較",

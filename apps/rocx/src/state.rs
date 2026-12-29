@@ -66,6 +66,8 @@ pub enum ActivePanel {
     EditionSidePanel = 9,
     /// Direct Zotero Reference Manager library & document citations pane.
     Zotero = 10,
+    /// Document redaction & sanitized PDF export pane.
+    Redaction = 11,
     /// No side panel open (also absorbs unknown/edition-specific variants from shared `settings.json`).
     #[default]
     #[serde(other)]
@@ -148,7 +150,6 @@ pub enum ActiveDialog {
     Hyphenation = 63,
     MergeDocuments = 64,
     PrivacyInspector = 65,
-    Redaction = 66,
     ExportLossPrompt = 67,
     ColorPicker = 68,
     BatchExport = 69,
@@ -523,6 +524,7 @@ pub struct DesktopChromeState {
     pub show_classic_standard_toolbar: bool,
     pub show_classic_formatting_toolbar: bool,
     pub show_classic_reviewing_toolbar: bool,
+    pub show_classic_redaction_toolbar: bool,
     pub classic_toolbar_rows: Vec<Vec<String>>,
     pub toolbar_layouts: ToolbarLayouts,
     pub last_status_banner: Option<String>,
@@ -651,6 +653,7 @@ impl DesktopChromeState {
             show_classic_standard_toolbar: settings.show_classic_standard_toolbar,
             show_classic_formatting_toolbar: settings.show_classic_formatting_toolbar,
             show_classic_reviewing_toolbar: settings.show_classic_reviewing_toolbar,
+            show_classic_redaction_toolbar: settings.show_classic_redaction_toolbar,
             classic_toolbar_rows: crate::ui::classic::sanitize_classic_toolbar_rows(
                 &settings.classic_toolbar_rows,
             ),
@@ -659,7 +662,7 @@ impl DesktopChromeState {
             pending_recovery_drafts: Vec::new(),
             control_badge: None,
             image_crop_mode: false,
-            show_redaction_preview: false,
+            show_redaction_preview: true,
             feature_visibility: settings.feature_visibility,
             updates_enabled: true,
             toolbar_color_feedback: ToolbarColorFeedback::default(),
@@ -809,6 +812,7 @@ pub(crate) fn sync_session_review_panes_to_docks(
     session.set_comments_pane_open(layout.contains(ActivePanel::Comments));
     session.set_reviewing_pane_open(layout.contains(ActivePanel::Reviewing));
     session.set_version_history_pane_open(layout.contains(ActivePanel::VersionHistory));
+    session.set_redaction_pane_open(layout.contains(ActivePanel::Redaction));
 }
 
 /// Reconciles `EditorSession` review, comments, and version-history pane booleans to a single
@@ -821,6 +825,7 @@ pub(crate) fn sync_session_review_panes_to_active_panel(
     session.set_comments_pane_open(active_panel == ActivePanel::Comments);
     session.set_reviewing_pane_open(active_panel == ActivePanel::Reviewing);
     session.set_version_history_pane_open(active_panel == ActivePanel::VersionHistory);
+    session.set_redaction_pane_open(active_panel == ActivePanel::Redaction);
 }
 
 fn save_target_display_name(

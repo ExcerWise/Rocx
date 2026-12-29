@@ -39,18 +39,10 @@ pub(crate) fn apply_redaction_preview_to_paint_options(
     state: &DocumentWindowState,
     layout: &rocx_layout::DocumentLayout,
     pkg: &OoxmlPackage,
-    dialog_show_preview: bool,
 ) {
-    let preview_active = if state.chrome.active_dialog == ActiveDialog::Redaction {
-        state.chrome.show_redaction_preview && dialog_show_preview
-    } else {
-        state.chrome.show_redaction_preview
-    };
+    let preview_active = state.chrome.show_redaction_preview;
     let marks = state.session.redaction_marks();
-    if preview_active
-        && !marks.is_empty()
-        && state.session.view_mode() != DocumentViewMode::PrintPreview
-    {
+    if preview_active && state.session.view_mode() != DocumentViewMode::PrintPreview {
         opts.redaction_rects = canvas::resolve_redaction_preview_rects(layout, pkg, marks);
         opts.redaction_preview_mode = !opts.redaction_rects.is_empty();
     } else {
@@ -140,6 +132,8 @@ pub(super) fn review_state_changed(before: &ControlPollMarker, after: &ControlPo
         || after.reviewing_pane_open != before.reviewing_pane_open
         || after.comments_pane_open != before.comments_pane_open
         || after.version_history_pane_open != before.version_history_pane_open
+        || after.redaction_pane_open != before.redaction_pane_open
+        || after.redaction_fingerprint != before.redaction_fingerprint
         || after.has_pending_compare != before.has_pending_compare
         || after.dark_canvas != before.dark_canvas
         || after.show_gridlines != before.show_gridlines
@@ -225,6 +219,11 @@ pub(super) fn sync_active_panel_after_control_drain(
             after.version_history_pane_open,
             ActivePanel::VersionHistory,
         ),
+        (
+            before.redaction_pane_open,
+            after.redaction_pane_open,
+            ActivePanel::Redaction,
+        ),
     ];
     let mut changed = false;
     for &(was_open, is_open, panel) in &panes {
@@ -247,7 +246,8 @@ pub(super) fn sync_active_panel_after_control_drain(
         == chrome.pane_layout.contains(ActivePanel::Comments)
         && after.reviewing_pane_open == chrome.pane_layout.contains(ActivePanel::Reviewing)
         && after.version_history_pane_open
-            == chrome.pane_layout.contains(ActivePanel::VersionHistory);
+            == chrome.pane_layout.contains(ActivePanel::VersionHistory)
+        && after.redaction_pane_open == chrome.pane_layout.contains(ActivePanel::Redaction);
     if changed || !matches_active {
         crate::state::sync_session_review_panes_to_docks(session, &chrome.pane_layout);
     }

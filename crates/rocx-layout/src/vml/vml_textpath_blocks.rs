@@ -642,6 +642,7 @@ pub(super) fn build_vml_textpath_blocks(
         keep_next: false,
         keep_lines: false,
         page_break_before: false,
+        redacted: false,
         vertical_mode: VerticalLayoutMode::Horizontal,
         sdt_controls: Arc::from([]),
     }));

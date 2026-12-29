@@ -1459,14 +1459,16 @@
       "tracking": "Controle",
       "changes": "Alterações",
       "compare": "Comparar",
-      "history": "Histórico"
+      "history": "Histórico",
+      "redaction": "Ocultação"
     }
   },
   "classicMenu": {
     "review": "Revisão"
   },
   "classicToolbar": {
-    "reviewing": "Barra de Ferramentas Revisão"
+    "reviewing": "Barra de Ferramentas Revisão",
+    "redaction": "Barra de ocultação"
   },
   "compare": {
     "title": "Comparar Documentos",

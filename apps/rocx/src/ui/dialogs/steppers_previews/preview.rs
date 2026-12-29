@@ -525,6 +525,7 @@ pub fn build_style_preview_spec(input: &StylePreviewInput<'_>) -> StylePreviewSp
         alignment: input.alignment.to_owned(),
         space_before_px: ((before_pt as f32) * 0.35).clamp(2.0, 18.0),
         space_after_px: ((after_pt as f32) * 0.35).clamp(2.0, 18.0),
+        redacted: input.redacted,
         summary_override: input.summary.map(str::to_owned),
     }
 }

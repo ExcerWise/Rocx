@@ -1459,14 +1459,16 @@
       "tracking": "Urmărire",
       "changes": "Modificări",
       "compare": "Compară",
-      "history": "Istoric"
+      "history": "Istoric",
+      "redaction": "Anonimizare"
     }
   },
   "classicMenu": {
     "review": "Revizuire"
   },
   "classicToolbar": {
-    "reviewing": "Revizuire"
+    "reviewing": "Revizuire",
+    "redaction": "Bară de anonimizare"
   },
   "compare": {
     "title": "Comparați documente",

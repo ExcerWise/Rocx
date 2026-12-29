@@ -174,6 +174,7 @@ pub(super) fn hash_paragraph(h: &mut LayoutHasher, p: &ParagraphBox) {
     h.write_u8(u8::from(p.keep_next));
     h.write_u8(u8::from(p.keep_lines));
     h.write_u8(u8::from(p.page_break_before));
+    h.write_u8(u8::from(p.redacted));
     if p.vertical_mode != VerticalLayoutMode::Horizontal {
         h.write_u8(p.vertical_mode as u8);
     }

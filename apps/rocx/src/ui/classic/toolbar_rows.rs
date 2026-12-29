@@ -3,7 +3,8 @@
 use gpui_kit::{Bounds, Pixels, Point};
 
 /// Default canonical ordering of Classic toolbars (one toolbar per row).
-pub const DEFAULT_CLASSIC_TOOLBAR_IDS: &[&str] = &["standard", "formatting", "reviewing"];
+pub const DEFAULT_CLASSIC_TOOLBAR_IDS: &[&str] =
+    &["standard", "formatting", "reviewing", "redaction"];
 
 /// Minimum pointer movement in logical pixels before a non-button press becomes a drag.
 pub const CLASSIC_TOOLBAR_DRAG_THRESHOLD_PX: f32 = 4.0;
@@ -257,7 +258,12 @@ mod tests {
         let raw = rows(&[&["formatting", "unknown", "formatting"], &[], &["standard"]]);
         assert_eq!(
             sanitize_classic_toolbar_rows(&raw),
-            rows(&[&["formatting"], &["standard"], &["reviewing"]])
+            rows(&[
+                &["formatting"],
+                &["standard"],
+                &["reviewing"],
+                &["redaction"]
+            ])
         );
     }
 
@@ -273,7 +279,12 @@ mod tests {
         );
         assert_eq!(
             moved_top,
-            rows(&[&["reviewing"], &["standard"], &["formatting"]])
+            rows(&[
+                &["reviewing"],
+                &["standard"],
+                &["formatting"],
+                &["redaction"]
+            ])
         );
 
         // Combine formatting next to standard on row 0.
@@ -287,10 +298,10 @@ mod tests {
         );
         assert_eq!(
             merged_two,
-            rows(&[&["standard", "formatting"], &["reviewing"]])
+            rows(&[&["standard", "formatting"], &["reviewing"], &["redaction"]])
         );
 
-        // Combine all three onto row 0.
+        // Combine three onto row 0.
         let merged_three = apply_toolbar_move(
             &merged_two,
             "reviewing",
@@ -301,7 +312,7 @@ mod tests {
         );
         assert_eq!(
             merged_three,
-            rows(&[&["standard", "formatting", "reviewing"]])
+            rows(&[&["standard", "formatting", "reviewing"], &["redaction"]])
         );
 
         // Reorder within same row: move standard to end.
@@ -313,7 +324,10 @@ mod tests {
                 col_idx: 3,
             },
         );
-        assert_eq!(reordered, rows(&[&["formatting", "reviewing", "standard"]]));
+        assert_eq!(
+            reordered,
+            rows(&[&["formatting", "reviewing", "standard"], &["redaction"]])
+        );
 
         // Split formatting back to a new row below.
         let split_below = apply_toolbar_move(
@@ -323,7 +337,7 @@ mod tests {
         );
         assert_eq!(
             split_below,
-            rows(&[&["reviewing", "standard"], &["formatting"]])
+            rows(&[&["reviewing", "standard"], &["formatting"], &["redaction"]])
         );
     }
 

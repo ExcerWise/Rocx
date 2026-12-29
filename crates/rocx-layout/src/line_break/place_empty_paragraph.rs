@@ -169,6 +169,7 @@ pub(super) fn emit_paragraph_fragment_box(
         keep_next: params.p.para_style.keep_next(),
         keep_lines: params.p.para_style.keep_lines(),
         page_break_before: params.p.para_style.page_break_before(),
+        redacted: params.p.para_style.redacted(),
         vertical_mode: params.p.vertical_mode,
         sdt_controls,
     })));
@@ -677,6 +678,7 @@ pub(super) fn place_empty_paragraph_across_pages(
             keep_next: p.para_style.keep_next(),
             keep_lines: p.para_style.keep_lines(),
             page_break_before: p.para_style.page_break_before(),
+            redacted: p.para_style.redacted(),
             vertical_mode: p.vertical_mode,
             sdt_controls,
         })));

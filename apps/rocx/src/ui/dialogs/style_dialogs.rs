@@ -54,6 +54,27 @@ pub(super) const NEW_STYLE_DIALOG_HEIGHT_PX: f32 = 700.0;
 const MODIFY_STYLE_SIDEBAR_WIDTH_PX: f32 = 210.0;
 const STYLE_PICKER_LIST_HEIGHT_PX: f32 = 96.0;
 
+fn effective_based_on_redact(styles: &[StyleDefinition], based_on: Option<&str>) -> bool {
+    let mut cur = based_on.map(str::to_owned);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..32 {
+        let Some(id) = cur.take() else {
+            break;
+        };
+        if !seen.insert(id.clone()) {
+            break;
+        }
+        let Some(def) = styles.iter().find(|s| s.style_id == id) else {
+            break;
+        };
+        if let Some(r) = def.redact {
+            return r;
+        }
+        cur = def.based_on.clone();
+    }
+    false
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewStyleDialogState {
     pub style_id: String,
@@ -62,6 +83,8 @@ pub struct NewStyleDialogState {
     pub based_on: Option<String>,
     pub next_style: Option<String>,
     pub quick_style: bool,
+    pub redact: bool,
+    pub parent_redacts: bool,
     pub font_family: String,
     pub font_size_pt: String,
     pub bold: bool,
@@ -88,6 +111,8 @@ impl Default for NewStyleDialogState {
             based_on: Some("Normal".to_owned()),
             next_style: Some("Normal".to_owned()),
             quick_style: true,
+            redact: false,
+            parent_redacts: false,
             font_family: "Calibri".to_owned(),
             font_size_pt: "11 pt".to_owned(),
             bold: false,
@@ -140,6 +165,7 @@ impl NewStyleDialogState {
             .as_deref()
             .map(ToOwned::to_owned)
             .or_else(|| parents.first().cloned());
+        let parent_redacts = effective_based_on_redact(&styles, based_on.as_deref());
         Self {
             style_id: unique_custom_style_id(&styles),
             name: unique_custom_style_name(&styles),
@@ -147,6 +173,8 @@ impl NewStyleDialogState {
             based_on: based_on.clone(),
             next_style: based_on,
             quick_style: true,
+            redact: parent_redacts,
+            parent_redacts,
             font_family: caret.font_family,
             font_size_pt: format_length(f64::from(caret.font_size_pt), LengthUnit::Pt),
             bold: caret.run_style.is_bold(),
@@ -220,6 +248,13 @@ impl NewStyleDialogState {
             if let Some(next) = &self.next_style {
                 obj.insert("next".to_owned(), json!(next));
             }
+            if self.kind == StyleKind::Paragraph {
+                if self.redact {
+                    obj.insert("redact".to_owned(), json!(true));
+                } else if self.parent_redacts {
+                    obj.insert("redact".to_owned(), json!(false));
+                }
+            }
             self.format.insert_command_fields(self.kind, obj, true)?;
         }
         Ok(cmd_req("style.create", params))
@@ -234,6 +269,8 @@ pub struct ModifyStyleDialogState {
     pub based_on: Option<String>,
     pub next_style: Option<String>,
     pub quick_style: bool,
+    pub redact: bool,
+    pub parent_redacts: bool,
     pub font_family: String,
     pub font_size_pt: String,
     pub bold: bool,
@@ -261,6 +298,8 @@ impl Default for ModifyStyleDialogState {
             based_on: None,
             next_style: Some("Normal".to_owned()),
             quick_style: true,
+            redact: false,
+            parent_redacts: false,
             font_family: "Calibri".to_owned(),
             font_size_pt: "11 pt".to_owned(),
             bold: false,
@@ -357,6 +396,16 @@ impl ModifyStyleDialogState {
             };
         };
         let format = StyleFormatDraft::from_style_def(Some(&def), session, Some(&def.style_id));
+        let parent_redacts = if def.kind == StyleKind::Paragraph {
+            effective_based_on_redact(&all_styles, def.based_on.as_deref())
+        } else {
+            false
+        };
+        let redact = if def.kind == StyleKind::Paragraph {
+            def.redact.unwrap_or(parent_redacts)
+        } else {
+            false
+        };
         let mut out = Self {
             style_id: def.style_id.clone(),
             name: def.name.clone(),
@@ -364,6 +413,8 @@ impl ModifyStyleDialogState {
             based_on: def.based_on.clone(),
             next_style: def.next.clone(),
             quick_style: def.quick_style,
+            redact,
+            parent_redacts,
             font_family: find_prop_attr(&def.r_pr, "rFonts", "ascii")
                 .unwrap_or(&caret.font_family)
                 .to_owned(),
@@ -462,6 +513,16 @@ impl ModifyStyleDialogState {
             "pPr": p_pr,
         });
         if let Some(obj) = params.as_object_mut() {
+            if self.kind == StyleKind::Paragraph {
+                let redact_val = if self.redact {
+                    json!(true)
+                } else if self.parent_redacts {
+                    json!(false)
+                } else {
+                    serde_json::Value::Null
+                };
+                obj.insert("redact".to_owned(), redact_val);
+            }
             self.format.insert_command_fields(self.kind, obj, false)?;
         }
         Ok(cmd_req("style.modify", params))

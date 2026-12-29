@@ -229,7 +229,6 @@ pub fn dialog_title_for_kind(dialog: &ActiveDialog, cat: &Catalog) -> String {
         ActiveDialog::CompareDocuments => cat.translate("compare.title"),
         ActiveDialog::MergeDocuments => cat.translate("dialogs.merge.title"),
         ActiveDialog::PrivacyInspector => cat.translate("dialogs.privacy.title"),
-        ActiveDialog::Redaction => cat.translate("dialogs.redaction.title"),
         ActiveDialog::SaveNamedVersion => cat.translate("versionHistory.saveNamed"),
         ActiveDialog::MarkdownSaveLossPrompt => cat.translate("markdownSave.title"),
         ActiveDialog::OdtSaveLossPrompt => cat.translate("odtSave.title"),
@@ -270,7 +269,7 @@ pub(super) const fn dialog_width_for_kind(dialog: &ActiveDialog) -> f32 {
         ActiveDialog::TableProperties | ActiveDialog::Paragraph | ActiveDialog::Tabs => 800.0,
         ActiveDialog::Equation => 780.0,
         ActiveDialog::OnboardingWizard => 800.0,
-        ActiveDialog::DocumentProperties | ActiveDialog::Redaction => 740.0,
+        ActiveDialog::DocumentProperties => 740.0,
         ActiveDialog::SmartArt | ActiveDialog::InsertBarcode => 720.0,
         ActiveDialog::PageSetup => 710.0,
         ActiveDialog::Hyphenation => 700.0,
@@ -536,7 +535,6 @@ pub(super) fn build_dialog_content_and_footer(
         ActiveDialog::PrivacyInspector => {
             privacy_dialogs::build_privacy_inspector_dialog(ws, weak, cat, cx)
         }
-        ActiveDialog::Redaction => privacy_dialogs::build_redaction_dialog(ws, weak, cat, cx),
         ActiveDialog::SaveNamedVersion => {
             compare_dialog::build_save_named_version_dialog(ws, weak, cat, cx)
         }

@@ -393,55 +393,6 @@ pub(super) fn prepare_dialog_state_and_inputs(
                 privacy_dialogs::PrivacyInspectorDialogState::from_session(&ws.state.session);
             None
         }
-        ActiveDialog::Redaction => {
-            ws.state.chrome.show_redaction_preview = true;
-            ws.dialog_host.redaction = privacy_dialogs::RedactionDialogState::from_session(
-                &ws.state.session,
-                ws.state.chrome.show_redaction_preview,
-            );
-            sync_input_pair(ws, "redact.search", "", "", window, cx);
-            sync_input_pair(
-                ws,
-                "redact.rect_page",
-                &ws.dialog_host.redaction.rect_page.clone(),
-                "1",
-                window,
-                cx,
-            );
-            sync_input_pair(
-                ws,
-                "redact.rect_x",
-                &ws.dialog_host.redaction.rect_x_pt.clone(),
-                "72",
-                window,
-                cx,
-            );
-            sync_input_pair(
-                ws,
-                "redact.rect_y",
-                &ws.dialog_host.redaction.rect_y_pt.clone(),
-                "72",
-                window,
-                cx,
-            );
-            sync_input_pair(
-                ws,
-                "redact.rect_w",
-                &ws.dialog_host.redaction.rect_width_pt.clone(),
-                "144",
-                window,
-                cx,
-            );
-            sync_input_pair(
-                ws,
-                "redact.rect_h",
-                &ws.dialog_host.redaction.rect_height_pt.clone(),
-                "24",
-                window,
-                cx,
-            );
-            Some("redact.search")
-        }
         ActiveDialog::SaveNamedVersion => {
             let cat = catalog(ws.state.session.locale());
             ws.dialog_host.save_named_version =

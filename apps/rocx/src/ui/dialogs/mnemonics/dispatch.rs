@@ -205,17 +205,6 @@ pub(in super::super) fn dispatch_dialog_mnemonic(
                 }
             }
         }
-        DialogMnemonicAction::RedactionFindMark => {
-            let cmd = ws.dialog_host.redaction.build_find_and_mark_command(cat);
-            execute_redact_command(ws, cmd, None, cx);
-        }
-        DialogMnemonicAction::RedactionMarkSelection => {
-            let cmd = ws.dialog_host.redaction.build_mark_selection_command();
-            execute_redact_command(ws, cmd, None, cx);
-        }
-        DialogMnemonicAction::RedactionExportPdf => {
-            ws.open_native_redacted_pdf_dialog(window, cx);
-        }
         DialogMnemonicAction::FontToggleBold => {
             ws.dialog_host.font.bold = !ws.dialog_host.font.bold;
             cx.notify();

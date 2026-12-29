@@ -1460,14 +1460,16 @@
       "tracking": "מעקב",
       "changes": "שינויים",
       "compare": "השוואה",
-      "history": "היסטוריה"
+      "history": "היסטוריה",
+      "redaction": "השחרה"
     }
   },
   "classicMenu": {
     "review": "סקירה"
   },
   "classicToolbar": {
-    "reviewing": "סרגל כלים סקירה"
+    "reviewing": "סרגל כלים סקירה",
+    "redaction": "סרגל השחרה"
   },
   "compare": {
     "title": "השוואת מסמכים",

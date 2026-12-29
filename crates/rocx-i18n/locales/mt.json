@@ -1459,14 +1459,16 @@
       "tracking": "Traċċar",
       "changes": "Bidliet",
       "compare": "Qabbel",
-      "history": "Storja"
+      "history": "Storja",
+      "redaction": "Redazzjoni"
     }
   },
   "classicMenu": {
     "review": "Reviżjoni"
   },
   "classicToolbar": {
-    "reviewing": "Reviżjoni tal-Għodda"
+    "reviewing": "Reviżjoni tal-Għodda",
+    "redaction": "Toolbar tar-Redazzjoni"
   },
   "compare": {
     "title": "Qabbel id-dokumenti",

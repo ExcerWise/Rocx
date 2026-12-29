@@ -384,7 +384,11 @@ pub const CLASSIC_MENUS: &[ClassicMenu] = &[
             ClassicMenuItem::Separator,
             ClassicMenuItem::Slot("review.protectDocument"),
             ClassicMenuItem::Slot("review.inspectPrivacy"),
+            ClassicMenuItem::Separator,
+            ClassicMenuItem::Slot("review.redactSelection"),
             ClassicMenuItem::Slot("review.redact"),
+            ClassicMenuItem::Slot("review.redactPreview"),
+            ClassicMenuItem::Slot("review.redactExportPdf"),
         ],
     },
     ClassicMenu {
@@ -405,7 +409,7 @@ pub const CLASSIC_MENUS: &[ClassicMenu] = &[
     },
 ];
 
-/// Classic Word 2010 toggleable icon toolbars (`Standard`, `Formatting`, `Reviewing`).
+/// Classic Word 2010 toggleable icon toolbars (`Standard`, `Formatting`, `Reviewing`, `Redaction`).
 pub const CLASSIC_TOOLBARS: &[ClassicToolbar] = &[
     ClassicToolbar {
         id: "standard",
@@ -484,6 +488,16 @@ pub const CLASSIC_TOOLBARS: &[ClassicToolbar] = &[
             "version.history",
             "version.save_named",
             "review.protectDocument",
+        ],
+    },
+    ClassicToolbar {
+        id: "redaction",
+        label_key: "classicToolbar.redaction",
+        slots: &[
+            "review.redactSelection",
+            "review.redact",
+            "review.redactPreview",
+            "review.redactExportPdf",
         ],
     },
 ];

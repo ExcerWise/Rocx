@@ -243,6 +243,7 @@ pub(super) fn place_vertical_empty_paragraph(
         keep_next: p.para_style.keep_next(),
         keep_lines: p.para_style.keep_lines(),
         page_break_before: p.para_style.page_break_before(),
+        redacted: p.para_style.redacted(),
         vertical_mode: p.vertical_mode,
         sdt_controls: Arc::from(Vec::new()),
     })));
@@ -431,6 +432,7 @@ pub(super) fn place_vertical_paragraph_across_pages(
             keep_next: p.para_style.keep_next(),
             keep_lines: p.para_style.keep_lines(),
             page_break_before: p.para_style.page_break_before(),
+            redacted: p.para_style.redacted(),
             vertical_mode: p.vertical_mode,
             sdt_controls: Arc::from(Vec::new()),
         })));

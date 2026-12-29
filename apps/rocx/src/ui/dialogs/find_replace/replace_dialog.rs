@@ -295,35 +295,49 @@ pub(super) fn build_history_input_row(
         let target = spec.target;
         trigger
             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu: PopupMenu, _, _| {
-                menu = menu.scrollable(true).max_h(px(260.0));
+                let max_h = super::super::dropdown_scroll_max_height(items.len());
+                let right_pad = super::super::dropdown_item_right_padding(items.len());
+                if let Some(cap) = max_h {
+                    menu = menu.scrollable(true).max_h(px(cap));
+                }
                 for entry in items.iter().cloned() {
                     let w = weak.clone();
                     let checked = current == entry;
                     let next_val = entry.clone();
                     let target = target.clone();
-                    menu = menu.item(PopupMenuItem::new(entry).checked(checked).on_click(
-                        move |_, window, app| {
-                            let _ = w.update(app, |view, cx| {
-                                match &target {
-                                    HistoryTarget::Edition(slot, field) => view
-                                        .dialog_host
-                                        .edition_action_state_mut(*slot)
-                                        .set_value(field, next_val.clone()),
-                                    HistoryTarget::Replace => {
-                                        view.dialog_host.find_replace.replace_text =
-                                            next_val.clone();
-                                    }
-                                    HistoryTarget::Find => {
-                                        view.dialog_host.find_replace.find_text = next_val.clone();
-                                        view.dialog_host.find_replace.invalidate_matches();
-                                    }
+                    let item = if right_pad > 0.0 {
+                        let text = entry;
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pr(px(right_pad))
+                                .line_height(gpui_kit::relative(1.35))
+                                .child(text.clone())
+                        })
+                    } else {
+                        PopupMenuItem::new(entry)
+                    };
+                    menu = menu.item(item.checked(checked).on_click(move |_, window, app| {
+                        let _ = w.update(app, |view, cx| {
+                            match &target {
+                                HistoryTarget::Edition(slot, field) => view
+                                    .dialog_host
+                                    .edition_action_state_mut(*slot)
+                                    .set_value(field, next_val.clone()),
+                                HistoryTarget::Replace => {
+                                    view.dialog_host.find_replace.replace_text = next_val.clone();
                                 }
-                                view.dialog_host
-                                    .set_input_text(input_key, &next_val, window, cx);
-                                cx.notify();
-                            });
-                        },
-                    ));
+                                HistoryTarget::Find => {
+                                    view.dialog_host.find_replace.find_text = next_val.clone();
+                                    view.dialog_host.find_replace.invalidate_matches();
+                                }
+                            }
+                            view.dialog_host
+                                .set_input_text(input_key, &next_val, window, cx);
+                            cx.notify();
+                        });
+                    }));
                 }
                 menu
             })

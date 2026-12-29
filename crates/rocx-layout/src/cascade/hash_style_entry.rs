@@ -583,7 +583,15 @@ pub(super) fn hash_cond_tc_mar(
 pub(super) fn hash_style_entry(hasher: &mut Sha256, id: &str, entry: &StyleEntry) {
     hasher.update((id.len() as u64).to_le_bytes());
     hasher.update(id.as_bytes());
-    hasher.update([entry.def.kind as u8, u8::from(entry.def.is_default)]);
+    hasher.update([
+        entry.def.kind as u8,
+        u8::from(entry.def.is_default),
+        match entry.def.redact {
+            None => 0u8,
+            Some(false) => 1u8,
+            Some(true) => 2u8,
+        },
+    ]);
     hash_opt_str(hasher, entry.def.based_on.as_deref());
     hash_props(hasher, &entry.def.p_pr);
     hash_border_writes(hasher, &entry.def.p_borders);

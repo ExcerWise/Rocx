@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::StoreRejection;
-use crate::namespaces::XmlNamespace;
+use crate::namespaces::{ROCX_EXT_NS, XmlNamespace};
 use crate::ops::{
     BorderEdgeName, BorderEdgeWrite, OoxmlProperty, TabAlignment, TabLeader, TabStopWrite,
     TableBorderEdge, TableBorderWrite,
@@ -316,6 +316,10 @@ pub struct StyleDefinition {
     /// Paragraph numbering link (`w:pPr/w:numPr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p_num_pr: Option<StyleNumPr>,
+    /// Automatic redaction flag stored as `<rocx:redact/>` (`rocx:val="0"` for explicit `false`)
+    /// inside `<w:pPr>` on paragraph styles. `None` inherits from `basedOn` (default `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redact: Option<bool>,
     /// Table properties (`w:tblPr`, excluding `w:tblBorders`).
     pub tbl_pr: Vec<OoxmlProperty>,
     /// Table borders (`w:tblPr/w:tblBorders`).
@@ -657,6 +661,39 @@ fn parse_p_num_pr(ppr: Option<&OoxmlElement>) -> Option<StyleNumPr> {
     Some(StyleNumPr { num_id, ilvl })
 }
 
+/// Reads the optional `<rocx:redact/>` flag from a style's `<w:pPr>` container.
+#[must_use]
+pub fn read_style_redact_flag(elem: &OoxmlElement) -> Option<bool> {
+    let ppr = find_wml_child(elem, "pPr").map(std::sync::Arc::as_ref);
+    parse_p_redact(ppr)
+}
+
+pub(crate) fn is_rocx_redact_elem(elem: &OoxmlElement) -> bool {
+    elem.namespace == XmlNamespace::from_uri(ROCX_EXT_NS) && elem.local_name.as_ref() == "redact"
+}
+
+fn parse_p_redact(ppr: Option<&OoxmlElement>) -> Option<bool> {
+    let ppr = ppr?;
+    let rocx_ns = XmlNamespace::from_uri(ROCX_EXT_NS);
+    let elem = ppr
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .rev()
+        .find(|e| is_rocx_redact_elem(e))?;
+    let raw = elem
+        .attributes
+        .iter()
+        .find(|a| {
+            a.local_name.as_ref() == "val"
+                && (a.namespace == rocx_ns
+                    || a.namespace == XmlNamespace::None
+                    || a.namespace == XmlNamespace::Wml)
+        })
+        .map(|a| a.value.as_ref());
+    Some(wml_on_off_attr(raw, true))
+}
+
 fn parse_table_borders(
     container: Option<&OoxmlElement>,
     borders_local: &str,
@@ -783,6 +820,7 @@ pub(crate) fn parse_style_element(elem: &OoxmlElement) -> Option<StyleDefinition
         p_borders: parse_p_borders(ppr),
         p_tabs: parse_p_tabs(ppr),
         p_num_pr: parse_p_num_pr(ppr),
+        redact: parse_p_redact(ppr),
         tbl_pr: parse_simple_wml_properties(tbl_pr, &["tblBorders", "tblPrChange"]),
         tbl_borders: parse_table_borders(tbl_pr, "tblBorders"),
         tr_pr: parse_simple_wml_properties(tr_pr, &["trPrChange"]),

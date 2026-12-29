@@ -388,6 +388,7 @@ pub(super) fn paginate_drop_cap_paragraph(
         keep_next: p.para_style.keep_next(),
         keep_lines: p.para_style.keep_lines(),
         page_break_before: p.para_style.page_break_before(),
+        redacted: p.para_style.redacted(),
         vertical_mode: p.vertical_mode,
         sdt_controls,
     })));
@@ -661,6 +662,7 @@ pub(super) fn paginate_frame_pr_group(
             keep_next: p.para_style.keep_next(),
             keep_lines: p.para_style.keep_lines(),
             page_break_before: p.para_style.page_break_before(),
+            redacted: p.para_style.redacted(),
             vertical_mode: p.vertical_mode,
             sdt_controls,
         })));

@@ -518,6 +518,7 @@ pub(super) fn mutate_host_target<R>(
                 alignment: &mut s.alignment,
                 space_before_pt: &mut s.space_before_pt,
                 space_after_pt: &mut s.space_after_pt,
+                redact: &mut s.redact,
                 format: &mut s.format,
                 active_sub_editor: &mut s.active_sub_editor,
                 sub_editor_snapshot: &mut s.sub_editor_snapshot,
@@ -536,6 +537,7 @@ pub(super) fn mutate_host_target<R>(
                 alignment: &mut s.alignment,
                 space_before_pt: &mut s.space_before_pt,
                 space_after_pt: &mut s.space_after_pt,
+                redact: &mut s.redact,
                 format: &mut s.format,
                 active_sub_editor: &mut s.active_sub_editor,
                 sub_editor_snapshot: &mut s.sub_editor_snapshot,
@@ -587,6 +589,7 @@ pub(in super::super) fn open_style_sub_editor(
             alignment: t.alignment.clone(),
             space_before_pt: t.space_before_pt.clone(),
             space_after_pt: t.space_after_pt.clone(),
+            redact: *t.redact,
             format: t.format.clone(),
         });
         t.format.shortcut.capturing = false;
@@ -620,6 +623,7 @@ pub(in super::super) fn cancel_style_sub_editor(
             *t.alignment = prev.alignment;
             *t.space_before_pt = prev.space_before_pt;
             *t.space_after_pt = prev.space_after_pt;
+            *t.redact = prev.redact;
             *t.format = prev.format;
         }
         *t.active_sub_editor = None;

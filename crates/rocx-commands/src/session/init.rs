@@ -245,6 +245,7 @@ impl EditorSession {
             reviewing_pane_open: false,
             comments_pane_open: false,
             version_history_pane_open: false,
+            redaction_pane_open: false,
             version_store: args.config.version_store,
             pending_compare_package: None,
             last_versioning_warning: None,

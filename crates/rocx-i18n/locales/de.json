@@ -1459,14 +1459,16 @@
       "tracking": "Nachverfolgung",
       "changes": "Änderungen",
       "compare": "Vergleichen",
-      "history": "Verlauf"
+      "history": "Verlauf",
+      "redaction": "Schwärzung"
     }
   },
   "classicMenu": {
     "review": "Überprüfen"
   },
   "classicToolbar": {
-    "reviewing": "Überarbeiten-Symbolleiste"
+    "reviewing": "Überarbeiten-Symbolleiste",
+    "redaction": "Symbolleiste Schwärzung"
   },
   "compare": {
     "title": "Dokumente vergleichen",

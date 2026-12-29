@@ -647,7 +647,48 @@ impl AppWorkspaceView {
         }
     }
 
+    pub(crate) fn record_nav_find_history(&mut self) -> bool {
+        let query = self.find_query.clone();
+        if self
+            .state
+            .settings
+            .recent_find_queries
+            .first()
+            .map(String::as_str)
+            == Some(query.as_str())
+        {
+            return false;
+        }
+        if self.state.settings.record_recent_find_query(&query) {
+            let _ = self.state.sync_and_persist_settings();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn apply_nav_find_history_query_state(&mut self, query: String) {
+        self.find_query = query;
+        self.find_key = None;
+        self.active_find_index = 0;
+        self.record_nav_find_history();
+    }
+
+    pub(crate) fn select_nav_find_history_query(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_nav_find_history_query_state(query.clone());
+        if let Some(input) = self.find_input.clone() {
+            input.update(cx, |inp, cx| inp.set_value(query, window, cx));
+        }
+        cx.notify();
+    }
+
     pub(super) fn step_find_match(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.record_nav_find_history();
         if self.find_matches.is_empty() {
             return;
         }
@@ -660,6 +701,7 @@ impl AppWorkspaceView {
         let Some(hit) = self.find_matches.get(idx).cloned() else {
             return;
         };
+        self.record_nav_find_history();
         self.active_find_index = idx;
         if let Some(cid) = hit.comment_id.as_deref() {
             self.select_comment_and_open_pane(cid, cx);

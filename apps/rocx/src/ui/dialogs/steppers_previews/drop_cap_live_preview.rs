@@ -431,6 +431,20 @@ pub fn render_style_live_preview(
             .py_1()
             .rounded(px(3.0));
     }
+    if spec.redacted {
+        let (fill, border) = if cx.theme().is_dark() {
+            (gpui_kit::rgba(0xf871_7144), gpui_kit::rgba(0xf871_71eb))
+        } else {
+            (gpui_kit::rgba(0xdc26_2638), gpui_kit::rgba(0xb91c_1cdc))
+        };
+        sample_row = sample_row
+            .bg(fill)
+            .border_1()
+            .border_color(border)
+            .px_2()
+            .py_1()
+            .rounded(px(3.0));
+    }
     let paper = v_flex()
         .w_full()
         .child(render_schematic_context_para(tokens.page_border))

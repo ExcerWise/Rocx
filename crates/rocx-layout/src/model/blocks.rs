@@ -120,6 +120,8 @@ pub struct ParagraphBox {
     pub keep_lines: bool,
     /// Resolved `w:pageBreakBefore` flag.
     pub page_break_before: bool,
+    /// True when the paragraph's effective style enables automatic redaction (`<rocx:redact/>`).
+    pub redacted: bool,
     /// Vertical flow mode for this paragraph (`Horizontal` when normal `lrTb` / `horz`).
     pub vertical_mode: VerticalLayoutMode,
     /// SDT control metadata attached to or inside this paragraph.

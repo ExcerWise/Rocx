@@ -1459,14 +1459,16 @@
       "tracking": "Spårning",
       "changes": "Ändringar",
       "compare": "Jämför",
-      "history": "Historik"
+      "history": "Historik",
+      "redaction": "Maskering"
     }
   },
   "classicMenu": {
     "review": "Granska"
   },
   "classicToolbar": {
-    "reviewing": "Granskning"
+    "reviewing": "Granskning",
+    "redaction": "Verktygsfält för maskering"
   },
   "compare": {
     "title": "Jämför dokument",

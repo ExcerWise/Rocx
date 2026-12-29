@@ -32,6 +32,7 @@ impl HostChromeRouter {
         match slot_id {
             "view.ruler" => host_enabled_state(chrome.show_ruler),
             "view.paragraphMarks" => host_enabled_state(chrome.show_paragraph_marks),
+            "review.redactPreview" => host_enabled_state(chrome.show_redaction_preview),
             "view.navigationPane" => {
                 host_enabled_state(chrome.is_panel_open(ActivePanel::Navigation))
             }
@@ -343,6 +344,7 @@ impl HostChromeRouter {
                 "standard" => chrome.show_classic_standard_toolbar,
                 "formatting" => chrome.show_classic_formatting_toolbar,
                 "reviewing" => chrome.show_classic_reviewing_toolbar,
+                "redaction" => chrome.show_classic_redaction_toolbar,
                 _ => false,
             })
             .map(|tb| Self::build_projected_classic_toolbar(tb, session, chrome, cat))

@@ -392,6 +392,7 @@ impl EditorSession {
             reviewing_pane_open: self.reviewing_pane_open,
             comments_pane_open: self.comments_pane_open,
             version_history_pane_open: self.version_history_pane_open,
+            redaction_pane_open: self.redaction_pane_open,
             pending_compare_package: self.pending_compare_package.clone(),
             last_versioning_warning: self.last_versioning_warning.clone(),
             last_signature_warning: self.last_signature_warning.clone(),
@@ -467,6 +468,7 @@ impl EditorSession {
         self.reviewing_pane_open = backup.reviewing_pane_open;
         self.comments_pane_open = backup.comments_pane_open;
         self.version_history_pane_open = backup.version_history_pane_open;
+        self.redaction_pane_open = backup.redaction_pane_open;
         self.pending_compare_package = backup.pending_compare_package;
         self.last_versioning_warning = backup.last_versioning_warning;
         self.last_signature_warning = backup.last_signature_warning;

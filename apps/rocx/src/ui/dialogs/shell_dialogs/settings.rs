@@ -751,7 +751,7 @@ pub(super) fn build_settings_composer_pills(
     )
 }
 
-pub(super) fn build_settings_proofing_tab(
+pub(in super::super) fn build_settings_proofing_tab(
     ws: &AppWorkspaceView,
     weak: &WeakEntity<AppWorkspaceView>,
     cat: &Catalog,
@@ -759,9 +759,12 @@ pub(super) fn build_settings_proofing_tab(
 ) -> Vec<AnyElement> {
     let st = &ws.dialog_host.settings;
     let host = &ws.dialog_host;
-    let mut left_items = Vec::new();
+    let mut items = vec![section_heading(
+        cat.translate("dialogs.settings.proofingTab"),
+        cx,
+    )];
     if st.feature_visibility.is_enabled(FeatureGroup::Reviewing) {
-        left_items.push(form_row(
+        items.push(form_row(
             cat.translate("dialogs.settings.authorName"),
             input_control_full_width(host, "settings.author"),
             cx,
@@ -771,26 +774,37 @@ pub(super) fn build_settings_proofing_tab(
         .feature_visibility
         .is_enabled(FeatureGroup::MultiLanguage)
     {
-        build_settings_dictionaries_section(&mut left_items, st, weak, cat, cx);
+        build_settings_dictionaries_section(&mut items, st, weak, cat, cx);
     }
-    build_settings_custom_dict_section(&mut left_items, st, host, weak, cat, cx);
+    build_settings_custom_dict_section(&mut items, st, host, weak, cat, cx);
+    build_settings_grammar_rules_section(&mut items, st, weak, cat, cx);
+    build_settings_languagetool_section(&mut items, st, host, weak, cat, cx);
+    items
+}
 
-    let mut right_items = Vec::new();
-    build_settings_grammar_rules_section(&mut right_items, st, weak, cat, cx);
-    build_settings_languagetool_section(&mut right_items, st, host, weak, cat, cx);
+pub(super) fn dictionary_list_scroll_viewport()
+-> impl gpui_kit::ParentElement + gpui_kit::Styled + gpui_kit::IntoElement {
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .max_h(px(DICTIONARY_LIST_MAX_HEIGHT_PX))
+        .overflow_y_scrollbar()
+        .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
+}
 
-    vec![
-        section_heading(cat.translate("dialogs.settings.proofingTab"), cx),
-        h_flex()
-            .flex_row_dir(cx)
-            .w_full()
-            .min_w_0()
-            .items_start()
-            .gap_4()
-            .child(v_flex().flex_1().min_w_0().gap_2().children(left_items))
-            .child(v_flex().flex_1().min_w_0().gap_2().children(right_items))
-            .into_any_element(),
-    ]
+pub(super) fn wrap_dictionary_list_outer_frame(
+    list: impl gpui_kit::IntoElement,
+    border: gpui_kit::Hsla,
+) -> gpui_kit::Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .max_h(px(DICTIONARY_LIST_MAX_HEIGHT_PX))
+        .border_1()
+        .border_color(border)
+        .rounded_md()
+        .overflow_hidden()
+        .child(list)
 }
 
 pub(super) fn build_settings_dictionaries_section(
@@ -877,28 +891,24 @@ pub(super) fn build_settings_dictionaries_section(
         );
     }
 
-    let mut list = v_flex()
-        .w_full()
-        .max_h(px(110.0))
-        .overflow_y_scrollbar()
-        .p_2()
-        .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
-        .gap_1();
+    let total = st.dictionary_packs.len();
+    let has_user_packs = st
+        .dictionary_packs
+        .iter()
+        .any(|p| p.source == DictionaryPackSource::User);
+    let mut list = dictionary_list_scroll_viewport();
     for (idx, pack) in st.dictionary_packs.iter().enumerate() {
-        list = list.child(render_dictionary_pack_row(idx, pack, weak, cat, cx));
+        list = list.child(render_dictionary_pack_row(
+            idx,
+            total,
+            has_user_packs,
+            pack,
+            weak,
+            cat,
+            cx,
+        ));
     }
-    items.push(
-        div()
-            .w_full()
-            .min_w_0()
-            .max_h(px(110.0))
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_md()
-            .overflow_hidden()
-            .child(list)
-            .into_any_element(),
-    );
+    items.push(wrap_dictionary_list_outer_frame(list, cx.theme().border).into_any_element());
 
     if st.pack_catalog_open {
         build_extended_pack_catalog_panel(items, st, weak, cat, cx);

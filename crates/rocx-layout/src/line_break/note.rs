@@ -499,6 +499,7 @@ pub(super) fn pack_note_queue_into_height(
                         keep_next: para.para_style.keep_next(),
                         keep_lines: para.para_style.keep_lines(),
                         page_break_before: false,
+                        redacted: para.para_style.redacted(),
                         vertical_mode: para.vertical_mode,
                         sdt_controls,
                     })));
@@ -589,6 +590,7 @@ pub(super) fn pack_note_queue_into_height(
                     keep_next: para.para_style.keep_next(),
                     keep_lines: para.para_style.keep_lines(),
                     page_break_before: false,
+                    redacted: para.para_style.redacted(),
                     vertical_mode: para.vertical_mode,
                     sdt_controls,
                 })));

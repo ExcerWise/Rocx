@@ -1459,14 +1459,16 @@
       "tracking": "Követés",
       "changes": "Módosítások",
       "compare": "Öss 비교",
-      "history": "Történelem"
+      "history": "Történelem",
+      "redaction": "Kitakarás"
     }
   },
   "classicMenu": {
     "review": "Véleményezés"
   },
   "classicToolbar": {
-    "reviewing": "Sátíró sáv"
+    "reviewing": "Sátíró sáv",
+    "redaction": "Kitakarás eszköztár"
   },
   "compare": {
     "title": "Dokumentumok összehasonlítása",

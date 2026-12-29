@@ -79,7 +79,6 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
         ActiveDialog::Hyphenation => "hyphenation",
         ActiveDialog::MergeDocuments => "merge_documents",
         ActiveDialog::PrivacyInspector => "privacy_inspector",
-        ActiveDialog::Redaction => "redaction",
         ActiveDialog::ExportLossPrompt => "export_loss_prompt",
         ActiveDialog::ColorPicker => "color_picker",
         ActiveDialog::BatchExport => "batch_export",
@@ -110,7 +109,6 @@ pub(crate) const fn dialog_is_resizable(dialog: &ActiveDialog) -> bool {
             | ActiveDialog::Tabs
             | ActiveDialog::ManageSources
             | ActiveDialog::PrivacyInspector
-            | ActiveDialog::Redaction
             | ActiveDialog::BatchExport
     )
 }
@@ -128,7 +126,7 @@ pub(super) const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32
         ActiveDialog::TableStyle => 700.0,
         ActiveDialog::SmartArt | ActiveDialog::ShapeProperties => 640.0,
         ActiveDialog::ManageSources => 620.0,
-        ActiveDialog::ManageStyles | ActiveDialog::Redaction => 620.0,
+        ActiveDialog::ManageStyles => 620.0,
         ActiveDialog::MergeDocuments => 580.0,
         ActiveDialog::PageBorders => 610.0,
         ActiveDialog::CompressImage => 620.0,

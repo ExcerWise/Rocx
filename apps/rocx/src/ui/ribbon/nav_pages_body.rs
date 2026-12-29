@@ -520,6 +520,79 @@ pub(super) fn render_nav_find_result_row(
     .into_any_element()
 }
 
+pub(super) fn render_nav_find_input_row(
+    props: &SidePaneProps<'_>,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
+    let entries = &props.state.settings.recent_find_queries;
+    let current = props.find_input.read(cx).text().to_string();
+    let recent_tip = cat.translate("dialogs.insertSymbol.recentHeading");
+    let trigger = Button::new("nav-find-history-dd")
+        .outline()
+        .small()
+        .compact()
+        .flex_shrink_0()
+        .icon(lucide_15_icon(IconName::ChevronDown))
+        .tooltip(recent_tip.clone())
+        .accessibility_label(recent_tip);
+
+    let dropdown = if entries.is_empty() {
+        trigger.disabled(true).into_any_element()
+    } else {
+        let items = entries.clone();
+        let on_select = Rc::clone(&props.on_select_find_history);
+        // `Popover::render` already maps `Anchor` through `logical_anchor`, so passing
+        // `Anchor::TopRight` expands inward into the pane in both LTR and RTL.
+        trigger
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu: PopupMenu, _, _| {
+                let max_h = crate::ui::dialogs::dropdown_scroll_max_height(items.len());
+                let right_pad = crate::ui::dialogs::dropdown_item_right_padding(items.len());
+                if let Some(cap) = max_h {
+                    menu = menu.scrollable(true).max_h(px(cap));
+                }
+                for entry in items.iter().cloned() {
+                    let cb = Rc::clone(&on_select);
+                    let checked = current == entry;
+                    let next_val = entry.clone();
+                    let item = if right_pad > 0.0 {
+                        let text = entry;
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pr(px(right_pad))
+                                .line_height(gpui_kit::relative(1.35))
+                                .child(text.clone())
+                        })
+                    } else {
+                        PopupMenuItem::new(entry)
+                    };
+                    menu = menu.item(item.checked(checked).on_click(move |_, window, app| {
+                        cb(next_val.clone(), window, app);
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
+    };
+
+    h_flex()
+        .flex_row_dir(cx)
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(props.find_input).small()),
+        )
+        .child(dropdown)
+        .into_any_element()
+}
+
 pub(super) fn render_nav_find_body(
     props: &SidePaneProps<'_>,
     cat: &Catalog,
@@ -559,7 +632,7 @@ pub(super) fn render_nav_find_body(
         .w_full()
         .p_2()
         .gap_2()
-        .child(Input::new(props.find_input).small())
+        .child(render_nav_find_input_row(props, cat, cx))
         .child(render_nav_find_options_row(props, cat, cx))
         .child(render_nav_find_mode_strip(props, cat, cx));
     if let Some(err) = props.find_error {

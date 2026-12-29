@@ -330,7 +330,16 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
                     "review.reviewing_pane",
                     "review.protectDocument",
                     "review.inspectPrivacy",
+                ],
+            },
+            RibbonGroup {
+                id: "review.redaction",
+                label_key: "ribbon.groups.redaction",
+                slots: &[
+                    "review.redactSelection",
                     "review.redact",
+                    "review.redactPreview",
+                    "review.redactExportPdf",
                 ],
             },
             RibbonGroup {

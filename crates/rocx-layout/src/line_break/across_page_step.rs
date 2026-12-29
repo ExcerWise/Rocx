@@ -82,6 +82,7 @@ pub(super) fn emit_empty_or_single_para_on_current_col(
         keep_next: p.para_style.keep_next(),
         keep_lines: p.para_style.keep_lines(),
         page_break_before: p.para_style.page_break_before(),
+        redacted: p.para_style.redacted(),
         vertical_mode: p.vertical_mode,
         sdt_controls,
     })));

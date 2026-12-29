@@ -100,6 +100,7 @@ pub(in super::super) fn build_active_sub_editor(
                 kind: s.kind,
                 style_id: s.style_id.as_str(),
                 alignment: s.alignment.as_str(),
+                redact: s.redact,
                 format: &s.format,
                 err: s.validation_error.as_deref(),
             }
@@ -110,6 +111,7 @@ pub(in super::super) fn build_active_sub_editor(
                 kind: s.kind,
                 style_id: s.style_id.as_str(),
                 alignment: s.alignment.as_str(),
+                redact: s.redact,
                 format: &s.format,
                 err: s.validation_error.as_deref(),
             }
@@ -122,15 +124,7 @@ pub(in super::super) fn build_active_sub_editor(
 
     let items = match sub {
         StyleSubEditor::Font => build_font_sub_editor(ws, target, &snap, &weak, cat, cx),
-        StyleSubEditor::Paragraph => build_para_sub_editor(
-            ws,
-            target,
-            snap.alignment,
-            &snap.format.para,
-            &weak,
-            cat,
-            cx,
-        ),
+        StyleSubEditor::Paragraph => build_para_sub_editor(ws, target, &snap, &weak, cat, cx),
         StyleSubEditor::Tabs => build_tabs_sub_editor(ws, target, snap.format, &weak, cat, cx),
         StyleSubEditor::Border => {
             build_border_sub_editor(ws, target, snap.kind, &snap.format.borders, &weak, cat, cx)
@@ -276,12 +270,13 @@ pub(super) fn build_highlight_options(cat: &Catalog) -> Vec<(String, String)> {
 pub(super) fn build_para_sub_editor(
     ws: &AppWorkspaceView,
     target: StyleEditorHostKind,
-    align: &str,
-    para: &StyleParagraphExtDraft,
+    snap: &QuickFmtSnap<'_>,
     weak: &WeakEntity<AppWorkspaceView>,
     cat: &Catalog,
     cx: &App,
 ) -> Vec<AnyElement> {
+    let align = snap.alignment;
+    let para = &snap.format.para;
     let host = &ws.dialog_host;
     let mut items = Vec::new();
     let align_opts = [
@@ -468,6 +463,7 @@ pub(super) fn build_para_sub_editor(
     let w_hy = weak.clone();
     let w_ln = weak.clone();
     let w_rtl = weak.clone();
+    let w_red = weak.clone();
     items.push(
         h_flex()
             .flex_row_dir(cx)
@@ -557,6 +553,17 @@ pub(super) fn build_para_sub_editor(
                 move |c, _, app| {
                     let _ = w_rtl.update(app, |v, cx| {
                         mutate_host_target(v, target, |t| t.format.para.bidi = *c);
+                        cx.notify();
+                    });
+                },
+            ))
+            .child(render_checkbox_line(
+                "sfmt-redact",
+                cat.translate("stylesDialog.redactParagraphs"),
+                snap.redact,
+                move |c, _, app| {
+                    let _ = w_red.update(app, |v, cx| {
+                        mutate_host_target(v, target, |t| *t.redact = *c);
                         cx.notify();
                     });
                 },

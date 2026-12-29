@@ -757,6 +757,34 @@ impl AppWorkspaceView {
                 self.trigger_save(window, cx);
                 true
             }
+            "review.redact" => {
+                self.toggle_workspace_panel_in_default_dock(ActivePanel::Redaction);
+                let is_open = self.state.chrome.is_panel_open(ActivePanel::Redaction);
+                self.state.session.set_redaction_pane_open(is_open);
+                if is_open {
+                    crate::ui::redaction_pane::ensure_redaction_pane_inputs(self, window, cx);
+                }
+                cx.notify();
+                true
+            }
+            "review.redactPreview" => {
+                let next = !self.state.chrome.show_redaction_preview;
+                self.state.chrome.show_redaction_preview = next;
+                self.dialog_host.redaction.show_preview = next;
+                cx.notify();
+                true
+            }
+            "review.redactExportPdf" => {
+                self.open_native_redacted_pdf_dialog(window, cx);
+                true
+            }
+            "review.redactSelection" => {
+                let cmd = self.dialog_host.redaction.build_mark_selection_command();
+                self.state.chrome.show_redaction_preview = true;
+                self.dialog_host.redaction.show_preview = true;
+                crate::ui::dialogs::privacy_dialogs::execute_redact_command(self, cmd, None, cx);
+                true
+            }
             "zotero.togglePane" => {
                 self.toggle_workspace_panel_in_default_dock(ActivePanel::Zotero);
                 if self.state.chrome.is_panel_open(ActivePanel::Zotero) {

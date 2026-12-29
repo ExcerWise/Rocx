@@ -501,3 +501,415 @@ fn comment_create_switches_no_markup_to_simple_markup_preserving_explicit_modes(
         assert_eq!(session.markup_mode(), explicit);
     }
 }
+
+#[test]
+fn style_redact_commands_create_modify_inherit_and_serialize_effective_flag() {
+    let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+
+    exec(
+        &mut session,
+        "style.create",
+        json!({ "styleId": "Secret", "name": "Secret", "kind": "paragraph", "basedOn": "Normal", "redact": true }),
+    )
+    .expect("create Secret");
+    exec(
+        &mut session,
+        "style.create",
+        json!({ "styleId": "SecretChild", "name": "Secret Child", "kind": "paragraph", "basedOn": "Secret" }),
+    )
+    .expect("create SecretChild");
+
+    let got_secret =
+        exec(&mut session, "style.get", json!({ "styleId": "Secret" })).expect("get Secret");
+    assert_eq!(got_secret.data["style"]["redact"], json!(true));
+    assert_eq!(got_secret.data["style"]["effectiveRedact"], json!(true));
+
+    let got_child = exec(
+        &mut session,
+        "style.get",
+        json!({ "styleId": "SecretChild" }),
+    )
+    .expect("get SecretChild");
+    assert_eq!(got_child.data["style"]["redact"], json!(null));
+    assert_eq!(got_child.data["style"]["effectiveRedact"], json!(true));
+
+    exec(
+        &mut session,
+        "style.modify",
+        json!({ "styleId": "SecretChild", "redact": false }),
+    )
+    .expect("override child redact=false");
+    let got_override = exec(
+        &mut session,
+        "style.get",
+        json!({ "styleId": "SecretChild" }),
+    )
+    .expect("get overridden SecretChild");
+    assert_eq!(got_override.data["style"]["redact"], json!(false));
+    assert_eq!(got_override.data["style"]["effectiveRedact"], json!(false));
+
+    exec(
+        &mut session,
+        "style.modify",
+        json!({ "styleId": "SecretChild", "redact": null }),
+    )
+    .expect("clear child redact override");
+    let listed = exec(&mut session, "style.list", json!({ "kind": "paragraph" }))
+        .expect("list paragraph styles");
+    let child_item = listed.data["styles"]
+        .as_array()
+        .expect("styles array")
+        .iter()
+        .find(|s| s["style_id"] == "SecretChild")
+        .expect("SecretChild in list");
+    assert_eq!(child_item["redact"], json!(null));
+    assert_eq!(child_item["effectiveRedact"], json!(true));
+}
+
+#[test]
+fn multi_element_selection_redaction_and_deduplication() {
+    let pkg = build_pkg(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+            <w:tr><w:tc><w:p><w:r><w:t>R1C1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>R1C2</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:p><w:r><w:t>R2C1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>R2C2</w:t></w:r></w:p></w:tc></w:tr>
+        </w:tbl>
+        <w:p><w:r><w:t>After table</w:t></w:r></w:p>"#,
+        "",
+    );
+    let mut session =
+        EditorSession::from_package(pkg, None, SessionConfig::default()).expect("sess");
+    let part_id = session.package().main_part_id().clone();
+    let tbl_id = session.store().body().index().tables()[0];
+    let tbl = find_element_in_part(session.package().main_part(), tbl_id).expect("tbl");
+    let rows: Vec<_> = tbl
+        .children
+        .iter()
+        .filter_map(rocx_store::OoxmlNode::as_element)
+        .filter(|e| e.is_wml("tr"))
+        .collect();
+    let row0_id = rows[0].id;
+    let row0_cells: Vec<_> = rows[0]
+        .children
+        .iter()
+        .filter_map(rocx_store::OoxmlNode::as_element)
+        .filter(|e| e.is_wml("tc"))
+        .map(|e| e.id)
+        .collect();
+    let row1_cells: Vec<_> = rows[1]
+        .children
+        .iter()
+        .filter_map(rocx_store::OoxmlNode::as_element)
+        .filter(|e| e.is_wml("tc"))
+        .map(|e| e.id)
+        .collect();
+
+    // Collapsed caret with no special selection cannot redact.
+    let p_after = session
+        .store()
+        .body()
+        .index()
+        .paragraphs()
+        .last()
+        .copied()
+        .expect("after para");
+    let mut base_sel = DocumentSelection::collapsed(
+        rocx_store::StoryScope::Body,
+        CaretPosition {
+            part_id: part_id.clone(),
+            paragraph_id: p_after,
+            utf16_offset: 0,
+        },
+    );
+    session.set_selection(base_sel.clone()).expect("set sel");
+    let add_sel_cmd = CommandId::new("redact.addSelection").unwrap();
+    assert!(
+        !crate::commands::CommandRegistry::default_builtin()
+            .can_execute(&session, &add_sel_cmd)
+            .enabled
+    );
+
+    // Single table cell selection -> TableCell target.
+    base_sel.set_table_cells(vec![row0_cells[0]]);
+    session
+        .set_selection(base_sel.clone())
+        .expect("select cell");
+    exec(
+        &mut session,
+        "redact.addSelection",
+        json!({ "style": "black" }),
+    )
+    .expect("mark single cell");
+    assert_eq!(
+        session.redaction_marks()[0].target,
+        rocx_contracts::RedactionTarget::BlockNode {
+            part_id: part_id.clone(),
+            node_id: row0_cells[0],
+        }
+    );
+
+    // Re-marking same target deduplicates and updates style/label in place.
+    exec(
+        &mut session,
+        "redact.addSelection",
+        json!({ "style": "white", "label": "CellA" }),
+    )
+    .expect("dedup cell");
+    assert_eq!(session.redaction_marks().len(), 1);
+    assert_eq!(
+        session.redaction_marks()[0].style,
+        rocx_contracts::RedactionStyle::White
+    );
+    assert_eq!(session.redaction_marks()[0].label.as_deref(), Some("CellA"));
+
+    // Full row selection -> TableRow target.
+    exec(&mut session, "redact.clearMarks", json!({})).expect("clear");
+    base_sel.set_table_cells(row0_cells.clone());
+    session.set_selection(base_sel.clone()).expect("select row");
+    exec(&mut session, "redact.addSelection", json!({})).expect("mark row");
+    assert_eq!(
+        session.redaction_marks()[0].target,
+        rocx_contracts::RedactionTarget::BlockNode {
+            part_id: part_id.clone(),
+            node_id: row0_id,
+        }
+    );
+
+    // Whole table selection -> Table target.
+    exec(&mut session, "redact.clearMarks", json!({})).expect("clear");
+    let mut all_cells = row0_cells;
+    all_cells.extend(row1_cells);
+    base_sel.set_table_cells(all_cells);
+    session.set_selection(base_sel).expect("select table");
+    exec(&mut session, "redact.addSelection", json!({})).expect("mark table");
+    assert_eq!(
+        session.redaction_marks()[0].target,
+        rocx_contracts::RedactionTarget::BlockNode {
+            part_id,
+            node_id: tbl_id,
+        }
+    );
+
+    // Apply whole table redaction removes table cleanly.
+    let applied = exec(&mut session, "redact.applyToDocument", json!({})).expect("apply table");
+    assert_eq!(applied.data["appliedCount"], json!(1));
+    assert!(session.store().body().index().tables().is_empty());
+}
+
+#[test]
+fn redaction_marks_track_live_edits_and_restore_on_undo_redo() {
+    let pkg = build_pkg(
+        r#"<w:p><w:r><w:t xml:space="preserve">Hello </w:t></w:r></w:p><w:p><w:r><w:t>Alpha SECRET Omega</w:t></w:r></w:p>"#,
+        "",
+    );
+    let mut session =
+        EditorSession::from_package(pkg, None, SessionConfig::default()).expect("sess");
+    let part_id = session.package().main_part_id().clone();
+    let paras = session.store().body().index().paragraphs().to_vec();
+    let (p0, p1) = (paras[0], paras[1]);
+
+    exec(
+        &mut session,
+        "redact.findAndMark",
+        json!({ "query": "SECRET", "matchCase": true }),
+    )
+    .expect("mark SECRET");
+    assert_eq!(
+        session.redaction_marks()[0].target,
+        rocx_contracts::RedactionTarget::ParagraphRange {
+            part_id: part_id.clone(),
+            paragraph_id: p1,
+            utf16_start: 6,
+            utf16_end: 12,
+        }
+    );
+
+    // Insert text before mark shifts offsets forward.
+    session
+        .transact_story(
+            rocx_store::StoryScope::Body,
+            [rocx_store::TreeDocOp::InsertText {
+                paragraph_id: p1,
+                offset: 0,
+                text: "XX".to_owned(),
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .expect("insert prefix");
+    assert_eq!(
+        session.redaction_marks()[0].target,
+        rocx_contracts::RedactionTarget::ParagraphRange {
+            part_id: part_id.clone(),
+            paragraph_id: p1,
+            utf16_start: 8,
+            utf16_end: 14,
+        }
+    );
+
+    // Undo restores original mark offsets; redo reapplies shifted offsets.
+    assert!(session.undo().is_some());
+    assert_eq!(
+        session.redaction_marks()[0].target,
+        rocx_contracts::RedactionTarget::ParagraphRange {
+            part_id: part_id.clone(),
+            paragraph_id: p1,
+            utf16_start: 6,
+            utf16_end: 12,
+        }
+    );
+    assert!(session.redo().is_some());
+    assert_eq!(
+        session.redaction_marks()[0].target,
+        rocx_contracts::RedactionTarget::ParagraphRange {
+            part_id: part_id.clone(),
+            paragraph_id: p1,
+            utf16_start: 8,
+            utf16_end: 14,
+        }
+    );
+
+    // Join p0 ("Hello ", len 6) + p1 ("XXAlpha SECRET Omega") shifts by exact pre-join len 6,
+    // even with trailing text " Omega" after the mark.
+    session
+        .transact_story(
+            rocx_store::StoryScope::Body,
+            [rocx_store::TreeDocOp::JoinParagraphs {
+                first_id: p0,
+                second_id: p1,
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .expect("join paragraphs");
+    assert_eq!(
+        session.redaction_marks()[0].target,
+        rocx_contracts::RedactionTarget::ParagraphRange {
+            part_id: part_id.clone(),
+            paragraph_id: p0,
+            utf16_start: 14,
+            utf16_end: 20,
+        }
+    );
+
+    // Split before the mark moves it onto the newly created paragraph node.
+    session
+        .transact_story(
+            rocx_store::StoryScope::Body,
+            [rocx_store::TreeDocOp::SplitParagraph {
+                paragraph_id: p0,
+                offset: 6,
+                tail_style_id: None,
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .expect("split paragraph");
+    match &session.redaction_marks()[0].target {
+        rocx_contracts::RedactionTarget::ParagraphRange {
+            paragraph_id,
+            utf16_start,
+            utf16_end,
+            ..
+        } => {
+            assert_ne!(*paragraph_id, p0);
+            assert_eq!((*utf16_start, *utf16_end), (8, 14));
+        }
+        other => panic!("expected ParagraphRange after split, got {other:?}"),
+    }
+
+    // Delete owning paragraph prunes the mark, undo restores it.
+    let new_pid = match &session.redaction_marks()[0].target {
+        rocx_contracts::RedactionTarget::ParagraphRange { paragraph_id, .. } => *paragraph_id,
+        _ => unreachable!(),
+    };
+    session
+        .transact_story(
+            rocx_store::StoryScope::Body,
+            [rocx_store::TreeDocOp::DeleteBlock { block_id: new_pid }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .expect("delete block");
+    assert!(session.redaction_marks().is_empty());
+    assert!(session.undo().is_some());
+    assert_eq!(session.redaction_marks().len(), 1);
+}
+
+#[test]
+fn style_redacted_paragraphs_resolve_layout_rects_and_apply_idempotently() {
+    let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    let p0 = session.store().body().index().paragraphs()[0];
+    let part_id = session.package().main_part_id().clone();
+
+    exec(
+        &mut session,
+        "style.create",
+        json!({ "styleId": "Classified", "name": "Classified", "kind": "paragraph", "basedOn": "Normal", "redact": true }),
+    )
+    .expect("create Classified");
+    assert!(!session.has_any_redactions());
+    let fp_before = session.redaction_state_fingerprint();
+
+    session
+        .transact_story(
+            rocx_store::StoryScope::Body,
+            [
+                rocx_store::TreeDocOp::InsertText {
+                    paragraph_id: p0,
+                    offset: 0,
+                    text: "Top secret memo".to_owned(),
+                },
+                rocx_store::TreeDocOp::SetParagraphProperties {
+                    paragraph_id: p0,
+                    properties: vec![rocx_store::OoxmlProperty::val("pStyle", "Classified")],
+                    suppress_line_numbers: None,
+                    suppress_auto_hyphens: None,
+                },
+            ],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .expect("apply Classified style");
+
+    let auto = session.style_redacted_paragraphs();
+    assert_eq!(auto.len(), 1);
+    assert_eq!(auto[0].style_id, "Classified");
+    assert_eq!(auto[0].snippet, "Top secret memo");
+    assert!(session.has_any_redactions());
+    assert_ne!(session.redaction_state_fingerprint(), fp_before);
+
+    let layout = session.ensure_layout_arc().expect("layout");
+    let white_rects = crate::resolve_redaction_rects_for_layout_with_style(
+        &layout,
+        &part_id,
+        session.redaction_marks(),
+        rocx_contracts::RedactionStyle::White,
+    );
+    assert!(!white_rects.is_empty());
+    assert!(
+        white_rects
+            .iter()
+            .all(|(_, _, st)| *st == rocx_contracts::RedactionStyle::White)
+    );
+
+    let first = exec(&mut session, "redact.applyToDocument", json!({})).expect("first apply");
+    assert!(first.changed);
+    assert_eq!(first.data["appliedCount"], json!(1));
+    let p0_elem = find_element_in_part(session.package().main_part(), p0).expect("p0");
+    assert_eq!(project_final_paragraph_text(p0_elem), "[REDACTED]");
+
+    let second = exec(&mut session, "redact.applyToDocument", json!({})).expect("second apply");
+    assert!(!second.changed);
+    assert_eq!(second.data["appliedCount"], json!(0));
+}
+
+#[test]
+fn redact_toggle_pane_and_review_redact_slot() {
+    let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    assert!(!session.redaction_pane_open());
+
+    let open = exec(&mut session, "redact.togglePane", json!({})).expect("toggle open");
+    assert!(open.changed);
+    assert_eq!(open.data["open"], json!(true));
+    assert!(session.redaction_pane_open());
+
+    let close = crate::slots::execute_slot(&mut session, "review.redact", Some(json!(false)))
+        .expect("slot close");
+    assert!(close.changed);
+    assert!(!session.redaction_pane_open());
+}

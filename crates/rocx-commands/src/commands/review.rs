@@ -118,7 +118,7 @@ struct RedactPlan {
 impl EditorSession {
     /// Returns in-place eligibility and exclusions using the same planner as Apply.
     pub fn redaction_eligibility(&self) -> Result<(bool, usize, usize), CommandError> {
-        let plan = redact_rect::build_redact_apply_plan(self)?;
+        let plan = redact_rect::build_redact_apply_plan(self, "[REDACTED]")?;
         Ok((
             !plan.is_empty_mutations(),
             plan.skipped_rects,

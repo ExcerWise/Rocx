@@ -336,6 +336,10 @@ pub(super) fn try_host_view_toggle(
             state.chrome.show_paragraph_marks = !state.chrome.show_paragraph_marks;
             state.chrome.show_paragraph_marks
         }
+        "review.redactPreview" => {
+            state.chrome.show_redaction_preview = !state.chrome.show_redaction_preview;
+            state.chrome.show_redaction_preview
+        }
         "view.navigationPane" => state.toggle_panel_in_dock(ActivePanel::Navigation, None),
         "styles.inspector" => state.toggle_panel_in_dock(ActivePanel::StyleInspector, None),
         "master.showDocument" => {
@@ -388,6 +392,13 @@ pub(super) fn sync_panel_after_slot_exec(state: &mut DocumentWindowState, slot_i
                 state.open_panel_preserving_existing_slot(ActivePanel::VersionHistory);
             } else {
                 let _ = state.close_panel(ActivePanel::VersionHistory);
+            }
+        }
+        "review.redact" => {
+            if state.session.redaction_pane_open() {
+                state.open_panel_preserving_existing_slot(ActivePanel::Redaction);
+            } else {
+                let _ = state.close_panel(ActivePanel::Redaction);
             }
         }
         _ => {}
@@ -660,7 +671,6 @@ pub fn dialog_for_slot(slot_id: &str) -> Option<ActiveDialog> {
         "compare.documents" => ActiveDialog::CompareDocuments,
         "review.merge" => ActiveDialog::MergeDocuments,
         "review.inspectPrivacy" => ActiveDialog::PrivacyInspector,
-        "review.redact" => ActiveDialog::Redaction,
         "version.save_named" => ActiveDialog::SaveNamedVersion,
         "review.protectDocument" => ActiveDialog::ProtectDocument,
         _ => return None,

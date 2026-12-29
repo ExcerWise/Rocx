@@ -1459,14 +1459,16 @@
       "tracking": "Wijzigingen volgen",
       "changes": "Wijzigingen",
       "compare": "Vergelijken",
-      "history": "Geschiedenis"
+      "history": "Geschiedenis",
+      "redaction": "Zwartmaken"
     }
   },
   "classicMenu": {
     "review": "Controleren"
   },
   "classicToolbar": {
-    "reviewing": "Beoordelingsbalk"
+    "reviewing": "Beoordelingsbalk",
+    "redaction": "Werkbalk Zwartmaken"
   },
   "compare": {
     "title": "Vergelijk documenten",

@@ -86,8 +86,9 @@ pub use selection::{
 pub use session::{
     ActiveImeComposition, ChromeMode, DEFAULT_SPLIT_RATIO, DocumentLifecycleState, EditorSession,
     FormatPainterState, ImeCompositionState, MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, SessionConfig,
-    SessionSnapshot, TextCountSummary, compute_package_text_summary,
+    SessionSnapshot, StyleRedactedParagraph, TextCountSummary, compute_package_text_summary,
     compute_package_text_summary_with_method, resolve_redaction_rects_for_layout,
+    resolve_redaction_rects_for_layout_with_style,
 };
 pub use slots::{
     CLASSIC_MENUS, CLASSIC_TOOLBARS, ClassicMenu, ClassicMenuItem, ClassicToolbar, ContextKind,

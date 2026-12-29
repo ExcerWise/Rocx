@@ -73,15 +73,16 @@ pub(super) fn build_extended_pack_catalog_panel(
         );
     }
 
+    let packs = st.filtered_catalog_packs();
+    let total = packs.len();
     let mut list = v_flex()
         .w_full()
+        .min_w_0()
         .max_h(px(180.0))
         .overflow_y_scrollbar()
-        .p_2()
-        .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
-        .gap_1p5();
-    for (idx, spec) in st.filtered_catalog_packs().into_iter().enumerate() {
-        list = list.child(render_catalog_pack_row(idx, spec, st, weak, cat, cx));
+        .pr(px(DIALOG_SCROLLBAR_GUTTER_PX));
+    for (idx, spec) in packs.into_iter().enumerate() {
+        list = list.child(render_catalog_pack_row(idx, total, spec, st, weak, cat, cx));
     }
     items.push(
         div()
@@ -175,6 +176,7 @@ pub(super) fn render_catalog_filter_bar(
 
 pub(super) fn render_catalog_pack_row(
     idx: usize,
+    total: usize,
     spec: &'static DownloadablePackSpec,
     st: &SettingsDialogState,
     weak: &WeakEntity<AppWorkspaceView>,
@@ -193,30 +195,54 @@ pub(super) fn render_catalog_pack_row(
         .flex_1()
         .min_w_0()
         .items_center()
-        .flex_wrap()
-        .gap_1()
+        .gap_1p5()
         .child(
             div()
+                .w(px(54.0))
+                .flex_shrink_0()
                 .text_xs()
-                .py_0p5()
+                .line_height(gpui_kit::relative(1.4))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().foreground)
+                .whitespace_nowrap()
+                .truncate()
                 .child(spec.language),
         )
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .text_xs()
-                .py_0p5()
+                .line_height(gpui_kit::relative(1.4))
                 .text_color(cx.theme().foreground)
+                .truncate()
                 .child(spec.display_name),
         )
-        .child(render_compact_tag(kind_label, false, cx))
-        .child(render_compact_tag(spec.license.to_owned(), false, cx))
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .w(px(96.0))
+                .flex_shrink_0()
+                .items_center()
+                .child(render_compact_tag(kind_label, false, cx)),
+        )
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .w(px(110.0))
+                .flex_shrink_0()
+                .items_center()
+                .child(render_compact_tag(spec.license.to_owned(), false, cx)),
+        )
         .child(
             div()
+                .w(px(74.0))
+                .flex_shrink_0()
                 .text_xs()
-                .py_0p5()
+                .line_height(gpui_kit::relative(1.4))
                 .text_color(cx.theme().muted_foreground)
+                .whitespace_nowrap()
+                .text_right()
                 .child(size_label),
         );
 
@@ -233,6 +259,11 @@ pub(super) fn render_catalog_pack_row(
         .justify_between()
         .items_center()
         .gap_2()
+        .px_2p5()
+        .py_1p5()
+        .when(idx + 1 < total, |r| {
+            r.border_b_1().border_color(cx.theme().border.opacity(0.5))
+        })
         .child(meta)
         .child(actions)
         .into_any_element()
@@ -249,7 +280,11 @@ pub(super) fn render_single_pack_actions(
     let is_installed = st.is_catalog_pack_installed(spec);
     let is_downloading = st.downloading_pack_id.as_deref() == Some(spec.id);
     let any_downloading = st.downloading_pack_id.is_some();
-    let mut actions = h_flex().flex_row_dir(cx).items_center().gap_1();
+    let mut actions = h_flex()
+        .flex_row_dir(cx)
+        .flex_shrink_0()
+        .items_center()
+        .gap_1();
     if is_downloading {
         actions = actions.child(render_downloading_button(idx, cat));
     } else if is_installed {
@@ -299,7 +334,11 @@ pub(super) fn render_bundle_pack_actions(
     let any_downloading = st.downloading_pack_id.is_some();
     let is_expanded = st.expanded_bundle_id.as_deref() == Some(spec.id);
 
-    let mut actions = h_flex().flex_row_dir(cx).items_center().gap_1();
+    let mut actions = h_flex()
+        .flex_row_dir(cx)
+        .flex_shrink_0()
+        .items_center()
+        .gap_1();
     if is_downloading {
         return actions
             .child(render_downloading_button(idx, cat))
@@ -632,6 +671,8 @@ pub(super) fn start_extended_pack_download_filtered(
 
 pub(super) fn render_dictionary_pack_row(
     idx: usize,
+    total: usize,
+    has_user_packs: bool,
     pack: &DictionaryPackInfo,
     weak: &WeakEntity<AppWorkspaceView>,
     cat: &Catalog,
@@ -649,37 +690,23 @@ pub(super) fn render_dictionary_pack_row(
         "dialogs.settings.proofingWordCount",
         &[("count", &count_str)],
     );
+    let display_name = catalog_language_display_name(&pack.language).unwrap_or_default();
 
-    let mut left = h_flex()
+    let mut caps = h_flex()
         .flex_row_dir(cx)
         .flex_1()
         .min_w_0()
         .items_center()
-        .flex_wrap()
-        .gap_1p5()
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(cx.theme().foreground)
-                .child(pack.language.clone()),
-        )
-        .child(render_compact_tag(source_lbl, is_user, cx))
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(word_lbl),
-        );
+        .gap_1();
     if pack.has_hyphenation {
-        left = left.child(render_compact_tag(
+        caps = caps.child(render_compact_tag(
             cat.translate("dialogs.settings.proofingHyphenationTag"),
             false,
             cx,
         ));
     }
     if pack.has_thesaurus {
-        left = left.child(render_compact_tag(
+        caps = caps.child(render_compact_tag(
             cat.translate("dialogs.settings.proofingThesaurusTag"),
             false,
             cx,
@@ -690,42 +717,103 @@ pub(super) fn render_dictionary_pack_row(
         .flex_row_dir(cx)
         .w_full()
         .min_w_0()
-        .justify_between()
         .items_center()
-        .gap_2()
-        .child(left);
-    if is_user {
-        let lang_owned = pack.language.clone();
-        let w_rm = weak.clone();
-        row = row.child(
-            Button::new(SharedString::from(format!("settings-rm-pack-{idx}")))
-                .xsmall()
-                .ghost()
-                .icon(lucide_15_icon(IconName::Trash))
-                .label(cat.translate("dialogs.settings.proofingRemoveDict"))
-                .on_click(move |_, _, app| {
-                    let _ = w_rm.update(app, |view, cx| {
-                        let profile = view.state.profile.clone();
-                        match view.dialog_host.settings.remove_dictionary_pack(
-                            &profile,
-                            &lang_owned,
-                            &mut view.state.session,
-                        ) {
-                            Ok(_) => view.invalidate_document_caches(),
-                            Err(err) => {
-                                view.dialog_host.settings.validation_error = Some(err);
+        .gap_1p5()
+        .px_2p5()
+        .py_1p5()
+        .when(idx + 1 < total, |r| {
+            r.border_b_1().border_color(cx.theme().border.opacity(0.5))
+        })
+        .child(
+            div()
+                .w(px(52.0))
+                .flex_shrink_0()
+                .text_xs()
+                .line_height(gpui_kit::relative(1.4))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().foreground)
+                .whitespace_nowrap()
+                .truncate()
+                .child(pack.language.clone()),
+        )
+        .child(
+            div()
+                .w(px(132.0))
+                .flex_shrink_0()
+                .text_xs()
+                .line_height(gpui_kit::relative(1.4))
+                .text_color(cx.theme().foreground)
+                .truncate()
+                .child(display_name),
+        )
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .w(px(76.0))
+                .flex_shrink_0()
+                .items_center()
+                .child(render_compact_tag(source_lbl, is_user, cx)),
+        )
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .w(px(90.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_end()
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(gpui_kit::relative(1.4))
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_nowrap()
+                        .child(word_lbl),
+                ),
+        )
+        .child(caps);
+
+    if has_user_packs {
+        let mut action_col = h_flex()
+            .flex_row_dir(cx)
+            .w(px(76.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_end();
+        if is_user {
+            let lang_owned = pack.language.clone();
+            let w_rm = weak.clone();
+            action_col = action_col.child(
+                Button::new(SharedString::from(format!("settings-rm-pack-{idx}")))
+                    .xsmall()
+                    .ghost()
+                    .icon(lucide_15_icon(IconName::Trash))
+                    .label(cat.translate("dialogs.settings.proofingRemoveDict"))
+                    .on_click(move |_, _, app| {
+                        let _ = w_rm.update(app, |view, cx| {
+                            let profile = view.state.profile.clone();
+                            match view.dialog_host.settings.remove_dictionary_pack(
+                                &profile,
+                                &lang_owned,
+                                &mut view.state.session,
+                            ) {
+                                Ok(_) => view.invalidate_document_caches(),
+                                Err(err) => {
+                                    view.dialog_host.settings.validation_error = Some(err);
+                                }
                             }
-                        }
-                        cx.notify();
-                    });
-                }),
-        );
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        row = row.child(action_col);
     }
     row.into_any_element()
 }
 
 pub(super) fn render_compact_tag(label: String, accent: bool, cx: &App) -> AnyElement {
     div()
+        .flex_shrink_0()
         .px_1p5()
         .py_0p5()
         .rounded(px(4.0))
@@ -735,8 +823,15 @@ pub(super) fn render_compact_tag(label: String, accent: bool, cx: &App) -> AnyEl
         } else {
             cx.theme().border
         })
+        .when(accent, |d| d.bg(cx.theme().primary.opacity(0.12)))
         .text_xs()
-        .text_color(cx.theme().muted_foreground)
+        .line_height(gpui_kit::relative(1.25))
+        .whitespace_nowrap()
+        .text_color(if accent {
+            cx.theme().primary
+        } else {
+            cx.theme().muted_foreground
+        })
         .child(label)
         .into_any_element()
 }

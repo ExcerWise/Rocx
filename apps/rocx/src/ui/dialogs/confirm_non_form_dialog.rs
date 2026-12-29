@@ -296,8 +296,7 @@ pub(super) fn confirm_non_form_dialog(
         ActiveDialog::MailMerge
         | ActiveDialog::ZoteroCitation
         | ActiveDialog::ZoteroPrefs
-        | ActiveDialog::ZoteroUnlinkConfirm
-        | ActiveDialog::Redaction => false,
+        | ActiveDialog::ZoteroUnlinkConfirm => false,
         ActiveDialog::RecoveryPrompt => ws.state.chrome.pending_recovery_drafts.is_empty(),
         ActiveDialog::MarkdownSaveLossPrompt => {
             let allow_docx =
@@ -582,10 +581,6 @@ pub(super) fn set_dialog_error_on_host(
             h.privacy.validation_error = Some(err);
             h.privacy.status_message = None;
         }
-        ActiveDialog::Redaction => {
-            h.redaction.validation_error = Some(err);
-            h.redaction.status_message = None;
-        }
         ActiveDialog::SaveNamedVersion => h.save_named_version.validation_error = Some(err),
         ActiveDialog::ProtectDocument => h.protect_document.validation_error = Some(err),
         ActiveDialog::InsertTable => h.insert_table_error = Some(err),
@@ -677,7 +672,6 @@ pub(super) fn clear_dialog_validation_error(h: &mut DialogHost, dialog: ActiveDi
         ActiveDialog::CompareDocuments => h.compare.validation_error = None,
         ActiveDialog::MergeDocuments => h.merge.validation_error = None,
         ActiveDialog::PrivacyInspector => h.privacy.validation_error = None,
-        ActiveDialog::Redaction => h.redaction.validation_error = None,
         ActiveDialog::SaveNamedVersion => h.save_named_version.validation_error = None,
         ActiveDialog::ProtectDocument => h.protect_document.validation_error = None,
         ActiveDialog::InsertTable => h.insert_table_error = None,

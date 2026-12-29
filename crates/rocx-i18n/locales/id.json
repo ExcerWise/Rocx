@@ -1459,14 +1459,16 @@
       "tracking": "Pelacakan",
       "changes": "Perubahan",
       "compare": "Bandingkan",
-      "history": "Riwayat"
+      "history": "Riwayat",
+      "redaction": "Redaksi"
     }
   },
   "classicMenu": {
     "review": "Tinjau"
   },
   "classicToolbar": {
-    "reviewing": "Bilah Alat Peninjauan"
+    "reviewing": "Bilah Alat Peninjauan",
+    "redaction": "Bilah Alat Redaksi"
   },
   "compare": {
     "title": "Bandingkan Dokumen",

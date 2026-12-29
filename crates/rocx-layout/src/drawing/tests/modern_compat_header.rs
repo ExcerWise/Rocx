@@ -235,6 +235,7 @@ fn vml_pict_textbox_resolves_anchor_and_skips_watermarks() {
             keep_next: false,
             keep_lines: false,
             page_break_before: false,
+            redacted: false,
             vertical_mode: rocx_fonts::VerticalLayoutMode::Horizontal,
             sdt_controls: Arc::from([]),
         }))]

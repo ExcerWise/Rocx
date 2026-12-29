@@ -423,6 +423,7 @@ pub(super) fn push_empty_linked_para(
         keep_next: para.para_style.keep_next(),
         keep_lines: para.para_style.keep_lines(),
         page_break_before: false,
+        redacted: para.para_style.redacted(),
         vertical_mode: para.vertical_mode,
         sdt_controls,
     })));
@@ -488,6 +489,7 @@ pub(super) fn emit_fitting_para_lines(
         keep_next: para.para_style.keep_next(),
         keep_lines: para.para_style.keep_lines(),
         page_break_before: false,
+        redacted: para.para_style.redacted(),
         vertical_mode: para.vertical_mode,
         sdt_controls,
     })));
@@ -579,6 +581,7 @@ pub(super) fn fill_single_vertical_linked_box(
                         keep_next: built.para_style.keep_next(),
                         keep_lines: built.para_style.keep_lines(),
                         page_break_before: false,
+                        redacted: built.para_style.redacted(),
                         vertical_mode: vert_mode,
                         sdt_controls: Arc::from(Vec::new()),
                     })));
@@ -625,6 +628,7 @@ pub(super) fn fill_single_vertical_linked_box(
                     keep_next: built.para_style.keep_next(),
                     keep_lines: built.para_style.keep_lines(),
                     page_break_before: false,
+                    redacted: built.para_style.redacted(),
                     vertical_mode: vert_mode,
                     sdt_controls: Arc::from(Vec::new()),
                 })));

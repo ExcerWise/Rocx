@@ -462,6 +462,7 @@ impl AppWorkspaceView {
                         cx.notify();
                     }
                     InputEvent::PressEnter { shift, .. } => {
+                        view.find_query = entity.read(cx).value().to_string();
                         if *shift {
                             view.step_find_match(-1, cx);
                         } else {

@@ -165,6 +165,7 @@ fn base_paragraph() -> ParagraphBox {
         keep_next: false,
         keep_lines: false,
         page_break_before: false,
+        redacted: false,
         vertical_mode: VerticalLayoutMode::Horizontal,
         sdt_controls: Arc::from([]),
     }

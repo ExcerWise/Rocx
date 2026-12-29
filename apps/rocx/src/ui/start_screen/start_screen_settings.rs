@@ -637,6 +637,24 @@ pub(super) fn render_settings_classic_toolbar_controls(
                 )
             },
         )
+        .when(
+            props
+                .state
+                .chrome
+                .feature_visibility
+                .is_enabled(FeatureGroup::SecurityPrivacy),
+            |row| {
+                let toggle_red = Rc::clone(&props.on_toggle_classic_toolbar);
+                row.child(
+                    Checkbox::new("start-settings-classic-red")
+                        .checked(props.state.chrome.show_classic_redaction_toolbar)
+                        .label(cat.translate("classicToolbar.redaction"))
+                        .on_click(move |_, window, cx| {
+                            toggle_red(ClassicToolbarKind::Redaction, window, cx)
+                        }),
+                )
+            },
+        )
         .into_any_element()
 }
 

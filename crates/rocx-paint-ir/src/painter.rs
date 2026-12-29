@@ -68,12 +68,11 @@ const MAX_VISUAL_AID_LINES_PER_AXIS: usize = 512;
 const MAX_BREAK_LABELS_PER_PAGE: usize = 64;
 const REDACTION_WHITE_BORDER_RGBA: Rgba8 = Rgba8::rgb(64, 64, 64);
 const REDACTION_BORDER_WIDTH_PT: f64 = 0.75;
-const REDACTION_PREVIEW_BLACK_FILL_RGBA: Rgba8 = Rgba8::rgba(0, 0, 0, 88);
-const REDACTION_PREVIEW_WHITE_FILL_RGBA: Rgba8 = Rgba8::rgba(255, 255, 255, 144);
-const REDACTION_PREVIEW_HATCH_RGBA: Rgba8 = Rgba8::rgba(185, 28, 28, 176);
-const REDACTION_PREVIEW_BORDER_RGBA: Rgba8 = Rgba8::rgba(185, 28, 28, 210);
-const REDACTION_HATCH_STEP_PT: f64 = 6.0;
-const MAX_REDACTION_HATCH_LINES: usize = 512;
+const REDACTION_PREVIEW_LIGHT_FILL_RGBA: Rgba8 = Rgba8::rgba(220, 38, 38, 56);
+const REDACTION_PREVIEW_LIGHT_BORDER_RGBA: Rgba8 = Rgba8::rgba(185, 28, 28, 220);
+const REDACTION_PREVIEW_DARK_FILL_RGBA: Rgba8 = Rgba8::rgba(248, 113, 113, 68);
+const REDACTION_PREVIEW_DARK_BORDER_RGBA: Rgba8 = Rgba8::rgba(248, 113, 113, 235);
+const REDACTION_PREVIEW_BORDER_WIDTH_PT: f64 = 1.0;
 
 /// Charcoal sheet backdrop (`#1E1E1E`) used when `PaintOptions::dark_canvas` is enabled on white paper.
 pub const DARK_CANVAS_PAPER_RGBA: Rgba8 = Rgba8::rgb(0x1E, 0x1E, 0x1E);
@@ -170,8 +169,6 @@ use self::paint_shape_fill::{
 };
 
 mod paint_paragraph_draft_breaks;
-#[cfg(test)]
-use self::paint_paragraph_draft_breaks::build_redaction_hatch_path;
 pub use self::paint_paragraph_draft_breaks::paint_math_box_preview;
 use self::paint_paragraph_draft_breaks::{
     column_ends_with_section_break, paint_comment_highlights, paint_draft_break_rules,
@@ -246,7 +243,7 @@ pub struct PaintOptions {
     pub focused_sdt_id: Option<NodeId>,
     /// Topmost per-page redaction rectangles `(page_index, rect_pt, style)` painted at the end of each page.
     pub redaction_rects: Vec<(usize, kurbo::Rect, RedactionStyle)>,
-    /// When `true`, paints redaction marks as semi-transparent hatched preview overlays instead of opaque bars.
+    /// When `true`, paints redaction marks as reddish translucent overlays with a crisp reddish outline instead of opaque bars.
     pub redaction_preview_mode: bool,
     /// Optional pre-decoded raster and pre-translated SVG media produced by an isolated sandbox worker.
     pub predecoded_media: Option<Arc<PredecodedMediaCache>>,

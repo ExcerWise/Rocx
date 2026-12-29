@@ -1459,14 +1459,16 @@
       "tracking": "ट्रैकिंग",
       "changes": "परिवर्तन",
       "compare": "तुलना",
-      "history": "इतिहास"
+      "history": "इतिहास",
+      "redaction": "संपादन-छिपाव"
     }
   },
   "classicMenu": {
     "review": "समीक्षा"
   },
   "classicToolbar": {
-    "reviewing": "समीक्षा टूलबार"
+    "reviewing": "समीक्षा टूलबार",
+    "redaction": "संपादन-छिपाव टूलबार"
   },
   "compare": {
     "title": "दस्तावेज़ों की तुलना करें",

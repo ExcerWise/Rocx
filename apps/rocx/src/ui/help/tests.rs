@@ -137,7 +137,6 @@ fn all_dialogs_and_panels_resolve_expected_help_urls() {
         ActiveDialog::Hyphenation,
         ActiveDialog::MergeDocuments,
         ActiveDialog::PrivacyInspector,
-        ActiveDialog::Redaction,
         ActiveDialog::ExportLossPrompt,
         ActiveDialog::ColorPicker,
         ActiveDialog::BatchExport,
@@ -161,6 +160,7 @@ fn all_dialogs_and_panels_resolve_expected_help_urls() {
         ActivePanel::VersionHistory,
         ActivePanel::ImageSettings,
         ActivePanel::TableSettings,
+        ActivePanel::Redaction,
     ];
     for &panel in all_panels {
         let url = panel_help_url(panel, Locale::Fr)

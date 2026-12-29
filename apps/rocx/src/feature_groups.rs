@@ -575,9 +575,12 @@ pub fn feature_group_for_slot(slot_id: &str) -> Option<FeatureGroup> {
         | "review.merge" => Some(FeatureGroup::Reviewing),
 
         // 9. Document security, privacy & redaction
-        "review.protectDocument" | "review.inspectPrivacy" | "review.redact" => {
-            Some(FeatureGroup::SecurityPrivacy)
-        }
+        "review.protectDocument"
+        | "review.inspectPrivacy"
+        | "review.redact"
+        | "review.redactSelection"
+        | "review.redactPreview"
+        | "review.redactExportPdf" => Some(FeatureGroup::SecurityPrivacy),
 
         // 10. Vector shapes, text boxes & embedded objects
         "insert.shape"
@@ -651,6 +654,7 @@ pub const fn feature_group_for_panel(panel: ActivePanel) -> Option<FeatureGroup>
         }
         ActivePanel::Styles | ActivePanel::StyleInspector => Some(FeatureGroup::StylesAndTemplates),
         ActivePanel::Zotero => Some(FeatureGroup::Scientific),
+        ActivePanel::Redaction => Some(FeatureGroup::SecurityPrivacy),
         ActivePanel::None
         | ActivePanel::Navigation
         | ActivePanel::ImageSettings
@@ -702,9 +706,9 @@ pub const fn feature_group_for_dialog(dialog: ActiveDialog) -> Option<FeatureGro
         | ActiveDialog::MergeDocuments
         | ActiveDialog::SaveNamedVersion => Some(FeatureGroup::Reviewing),
 
-        ActiveDialog::ProtectDocument
-        | ActiveDialog::PrivacyInspector
-        | ActiveDialog::Redaction => Some(FeatureGroup::SecurityPrivacy),
+        ActiveDialog::ProtectDocument | ActiveDialog::PrivacyInspector => {
+            Some(FeatureGroup::SecurityPrivacy)
+        }
 
         ActiveDialog::InsertShape
         | ActiveDialog::ShapeProperties
@@ -954,6 +958,7 @@ pub const fn feature_group_for_symbol_category(category: SymbolCategory) -> Opti
 pub fn feature_group_for_classic_toolbar(toolbar_id: &str) -> Option<FeatureGroup> {
     match toolbar_id {
         "reviewing" => Some(FeatureGroup::Reviewing),
+        "redaction" => Some(FeatureGroup::SecurityPrivacy),
         "equation" => Some(FeatureGroup::Math),
         "shape" => Some(FeatureGroup::ShapesAndObjects),
         _ => None,

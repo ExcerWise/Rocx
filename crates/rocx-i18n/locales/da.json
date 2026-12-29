@@ -1459,14 +1459,16 @@
       "tracking": "Sporing",
       "changes": "Ændringer",
       "compare": "Sammenlign",
-      "history": "Historik"
+      "history": "Historik",
+      "redaction": "Overstregning"
     }
   },
   "classicMenu": {
     "review": "Gennemse"
   },
   "classicToolbar": {
-    "reviewing": "Gennemgangsmenu"
+    "reviewing": "Gennemgangsmenu",
+    "redaction": "Værktøjslinje til sløring"
   },
   "compare": {
     "title": "Sammenlign dokumenter",

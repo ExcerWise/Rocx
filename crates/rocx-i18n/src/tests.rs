@@ -45,15 +45,15 @@ fn all_locales_parse_with_zero_missing_keys_and_matching_placeholders() {
     assert_eq!(desktop_key_count(), DESKTOP_EN_KEYS.len());
 
     let en = catalog(Locale::En);
-    assert_eq!(en.imported_key_count(), 1_260);
+    assert_eq!(en.imported_key_count(), 1_262);
 
     let en_keys: Vec<&str> = en.keys().collect();
-    assert_eq!(en_keys.len(), 1_260 + desktop_key_count());
+    assert_eq!(en_keys.len(), 1_262 + desktop_key_count());
 
     for locale in Locale::ALL {
         let cat = catalog(locale);
         assert_eq!(cat.locale(), locale);
-        assert_eq!(cat.imported_key_count(), 1_260);
+        assert_eq!(cat.imported_key_count(), 1_262);
         assert_eq!(cat.get("_lang"), None);
         assert_eq!(cat.get("_dir"), None);
 

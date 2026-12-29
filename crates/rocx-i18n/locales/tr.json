@@ -1459,14 +1459,16 @@
       "tracking": "İzleme",
       "changes": "Değişiklikler",
       "compare": "Karşılaştır",
-      "history": "Geçmiş"
+      "history": "Geçmiş",
+      "redaction": "Karartma"
     }
   },
   "classicMenu": {
     "review": "Gözden geçir"
   },
   "classicToolbar": {
-    "reviewing": "Gözden Geçirme Araç Çubuğu"
+    "reviewing": "Gözden Geçirme Araç Çubuğu",
+    "redaction": "Karartma Araç Çubuğu"
   },
   "compare": {
     "title": "Belgeleri Karşılaştır",

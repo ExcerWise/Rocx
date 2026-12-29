@@ -1459,14 +1459,16 @@
       "tracking": "التعقب",
       "changes": "التغييرات",
       "compare": "مقارنة",
-      "history": "المحفوظات"
+      "history": "المحفوظات",
+      "redaction": "التعتيم"
     }
   },
   "classicMenu": {
     "review": "مراجعة"
   },
   "classicToolbar": {
-    "reviewing": "شريط أدوات المراجعة"
+    "reviewing": "شريط أدوات المراجعة",
+    "redaction": "شريط التعتيم"
   },
   "compare": {
     "title": "مقارنة المستندات",

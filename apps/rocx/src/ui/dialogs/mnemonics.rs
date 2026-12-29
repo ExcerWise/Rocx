@@ -48,7 +48,6 @@ use super::formatting_dialogs::{
     BookmarkDialogState, FontDialogTab, ImageDialogTab, InsertShapeSection, MediaOleTab,
     ParagraphDialogTab, TableAdvancedTab, run_manage_sources_action, sync_manage_sources_inputs,
 };
-use super::privacy_dialogs::execute_redact_command;
 use super::proofing_templates::sync_spelling_replacement_input;
 use super::shell_dialogs::{GoToTargetKind, SettingsTab, run_go_to_step};
 use super::{
@@ -82,9 +81,6 @@ pub enum DialogMnemonicAction {
     ManageSourcesDelete,
     MarkIndexMark,
     MarkIndexMarkAll,
-    RedactionFindMark,
-    RedactionMarkSelection,
-    RedactionExportPdf,
     FontToggleBold,
     FontToggleItalic,
     FontToggleUnderline,

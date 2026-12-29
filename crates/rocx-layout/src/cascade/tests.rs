@@ -489,3 +489,165 @@ fn strict_first_and_last_chars_coexists_with_custom_kinsoku_overrides() {
         Some("「☆")
     );
 }
+
+#[test]
+fn style_redact_flag_cascades_overrides_and_populates_paragraph_box() {
+    use crate::line_break::{LayoutOptions, layout_document_full};
+    use crate::model::BlockBox;
+    use crate::tests::{ExtraTestPart, build_test_pkg_extra, bundled_measurer};
+
+    let rocx_ns = rocx_store::ROCX_EXT_NS;
+    let mc_ns = rocx_store::MC_NS;
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let styles_with_redact = format!(
+        r#"<w:styles xmlns:w="{WML_NS}" xmlns:mc="{mc_ns}" xmlns:rocx="{rocx_ns}" mc:Ignorable="rocx">
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                <w:name w:val="Normal"/>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="Secret">
+                <w:name w:val="Secret"/>
+                <w:basedOn w:val="Normal"/>
+                <w:pPr><rocx:redact/></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="SecretChild">
+                <w:name w:val="Secret Child"/>
+                <w:basedOn w:val="Secret"/>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="SecretOverride">
+                <w:name w:val="Secret Override"/>
+                <w:basedOn w:val="Secret"/>
+                <w:pPr><rocx:redact rocx:val="0"/></w:pPr>
+            </w:style>
+        </w:styles>"#
+    );
+    let styles_without_redact = format!(
+        r#"<w:styles xmlns:w="{WML_NS}">
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                <w:name w:val="Normal"/>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="Secret">
+                <w:name w:val="Secret"/>
+                <w:basedOn w:val="Normal"/>
+            </w:style>
+        </w:styles>"#
+    );
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{r_ns}">
+            <w:body>
+                <w:p><w:r><w:t>Public</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="Secret"/></w:pPr><w:r><w:t>Top secret</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="SecretChild"/></w:pPr><w:r><w:t>Inherited</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="SecretOverride"/></w:pPr><w:r><w:t>Visible again</w:t></w:r></w:p>
+                <w:tbl>
+                    <w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>
+                    <w:tr><w:tc><w:p><w:pPr><w:pStyle w:val="Secret"/></w:pPr><w:r><w:t>Cell secret</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl>
+                <w:p><w:r><w:t>Footnote ref</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>
+                <w:sectPr>
+                    <w:headerReference w:type="default" r:id="rIdHdr"/>
+                    <w:pgSz w:w="12240" w:h="15840"/>
+                    <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+                </w:sectPr>
+            </w:body>
+        </w:document>"#,
+        r_ns = rocx_store::RELS_NS
+    );
+    let hdr_xml = format!(
+        r#"<w:hdr xmlns:w="{WML_NS}"><w:p><w:pPr><w:pStyle w:val="Secret"/></w:pPr><w:r><w:t>Header secret</w:t></w:r></w:p></w:hdr>"#
+    );
+    let fn_xml = format!(
+        r#"<w:footnotes xmlns:w="{WML_NS}"><w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="Secret"/></w:pPr><w:r><w:t>Footnote secret</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+
+    let pkg_on = build_test_pkg_extra(
+        &doc,
+        &styles_with_redact,
+        &settings,
+        None,
+        None,
+        &[
+            ExtraTestPart {
+                part_path: "word/header1.xml",
+                content_type: rocx_store::CONTENT_TYPE_HEADER,
+                rel_id: "rIdHdr",
+                rel_type: rocx_store::REL_TYPE_HEADER,
+                target: "header1.xml",
+                xml: &hdr_xml,
+            },
+            ExtraTestPart {
+                part_path: "word/footnotes.xml",
+                content_type: rocx_store::CONTENT_TYPE_FOOTNOTES,
+                rel_id: "rIdFn",
+                rel_type: rocx_store::REL_TYPE_FOOTNOTES,
+                target: "footnotes.xml",
+                xml: &fn_xml,
+            },
+        ],
+    );
+    let pkg_off = build_test_pkg(&doc, &styles_without_redact, &settings, None, None);
+
+    let theme = ThemeCatalog::default();
+    let compat = CompatibilityProfile::from_package(&pkg_on);
+    let cas_on = StyleCascade::from_package(&pkg_on, &theme, &compat);
+    let cas_off = StyleCascade::from_package(&pkg_off, &theme, &compat);
+
+    assert_ne!(cas_on.cache_token(), cas_off.cache_token());
+    assert!(
+        !cas_on
+            .resolve_paragraph(Some("Normal"), None, None)
+            .redacted()
+    );
+    assert!(
+        cas_on
+            .resolve_paragraph(Some("Secret"), None, None)
+            .redacted()
+    );
+    assert!(
+        cas_on
+            .resolve_paragraph(Some("SecretChild"), None, None)
+            .redacted()
+    );
+    assert!(
+        !cas_on
+            .resolve_paragraph(Some("SecretOverride"), None, None)
+            .redacted()
+    );
+
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg_on, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let page = &layout.pages[0];
+    let blocks = &page.columns[0].blocks;
+
+    let is_redacted = |b: &BlockBox| match b {
+        BlockBox::Paragraph(p) => p.redacted,
+        _ => panic!("expected paragraph block"),
+    };
+    assert!(!is_redacted(&blocks[0]));
+    assert!(is_redacted(&blocks[1]));
+    assert!(is_redacted(&blocks[2]));
+    assert!(!is_redacted(&blocks[3]));
+
+    match &blocks[4] {
+        BlockBox::Table(tbl) => match &tbl.rows[0].cells[0].blocks[0] {
+            BlockBox::Paragraph(p) => {
+                assert!(p.redacted, "table cell paragraph should be redacted")
+            }
+            _ => panic!("expected table cell paragraph"),
+        },
+        _ => panic!("expected table block"),
+    }
+
+    let hdr_redacted = page
+        .headers
+        .iter()
+        .flat_map(|hf| hf.blocks.iter())
+        .any(|b| matches!(b, BlockBox::Paragraph(p) if p.redacted));
+    assert!(hdr_redacted, "header paragraph should be redacted");
+
+    let fn_redacted = page
+        .footnotes
+        .iter()
+        .any(|b| matches!(b, BlockBox::Paragraph(p) if p.redacted));
+    assert!(fn_redacted, "footnote paragraph should be redacted");
+}

@@ -437,3 +437,46 @@ fn settings_dialog_qat_customization_and_reset_sync_toolbar_layouts_and_persist(
     );
     assert!(!reloaded_reset.toolbar_layouts.contains_key("qat"));
 }
+
+#[test]
+fn dictionary_list_container_places_border_on_outer_wrapper_and_reserves_gutter() {
+    use gpui_kit::{Hsla, Length, Overflow, Styled as _, div, px};
+
+    let mut viewport = super::super::dictionary_list_scroll_viewport();
+    let vp_style = viewport.style();
+    assert!(
+        vp_style.border_widths.top.is_none()
+            && vp_style.border_widths.right.is_none()
+            && vp_style.border_widths.bottom.is_none()
+            && vp_style.border_widths.left.is_none(),
+        "scrolling dictionary viewport must not carry borders that scroll with contents"
+    );
+    assert_eq!(
+        vp_style.padding.right,
+        Some(px(super::super::super::DIALOG_SCROLLBAR_GUTTER_PX).into()),
+        "scrolling dictionary viewport must reserve 18px right scrollbar gutter"
+    );
+    assert_eq!(
+        vp_style.max_size.height,
+        Some(Length::from(px(
+            super::super::DICTIONARY_LIST_MAX_HEIGHT_PX
+        )))
+    );
+
+    let mut outer = super::super::wrap_dictionary_list_outer_frame(div(), Hsla::default());
+    let outer_style = outer.style();
+    assert!(
+        outer_style.border_widths.top.is_some()
+            && outer_style.border_widths.right.is_some()
+            && outer_style.border_widths.bottom.is_some()
+            && outer_style.border_widths.left.is_some(),
+        "outer non-scrolling wrapper must own the border"
+    );
+    assert_eq!(outer_style.overflow.y, Some(Overflow::Hidden));
+    assert_eq!(
+        outer_style.max_size.height,
+        Some(Length::from(px(
+            super::super::DICTIONARY_LIST_MAX_HEIGHT_PX
+        )))
+    );
+}

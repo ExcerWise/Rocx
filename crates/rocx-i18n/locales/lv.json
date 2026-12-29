@@ -1459,14 +1459,16 @@
       "tracking": "Sekojums",
       "changes": "Maines",
       "compare": "Salīdzināt",
-      "history": "Paraksts"
+      "history": "Paraksts",
+      "redaction": "Aizklāšana"
     }
   },
   "classicMenu": {
     "review": "Pārskatīšana"
   },
   "classicToolbar": {
-    "reviewing": "Atzinumu paneļa josla"
+    "reviewing": "Atzinumu paneļa josla",
+    "redaction": "Aizklāšanas rīkjosla"
   },
   "compare": {
     "title": "Saskaņā ar dokumentiem",

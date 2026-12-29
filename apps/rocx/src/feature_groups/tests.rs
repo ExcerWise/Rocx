@@ -266,7 +266,7 @@ fn panel_and_dialog_mappings_work() {
     assert!(minimal.is_dialog_visible(ActiveDialog::Settings));
     assert!(minimal.is_dialog_visible(ActiveDialog::OnboardingWizard));
     assert_eq!(
-        feature_group_for_dialog(ActiveDialog::Redaction),
+        feature_group_for_panel(ActivePanel::Redaction),
         Some(FeatureGroup::SecurityPrivacy)
     );
     assert!(!minimal.is_dialog_visible(ActiveDialog::ConvertToMasterPrompt));

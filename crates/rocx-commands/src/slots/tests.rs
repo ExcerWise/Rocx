@@ -305,6 +305,7 @@ fn verify_review_chrome_structure_and_i18n()
         vec![
             "review.comments",
             "review.tracking",
+            "review.redaction",
             "review.changes",
             "review.compare",
             "review.history",

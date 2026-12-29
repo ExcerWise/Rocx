@@ -368,7 +368,6 @@ pub(super) fn allows_background_enter(dialog: ActiveDialog) -> bool {
             | ActiveDialog::ZoteroPrefs
             | ActiveDialog::ZoteroUnlinkConfirm
             | ActiveDialog::PrivacyInspector
-            | ActiveDialog::Redaction
             | ActiveDialog::RecoveryPrompt
             | ActiveDialog::BatchExport
             | ActiveDialog::UnsavedChangesPrompt

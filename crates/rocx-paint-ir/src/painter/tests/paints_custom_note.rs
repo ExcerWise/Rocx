@@ -380,6 +380,7 @@ fn multi_glyph_lrtbv_records_per_glyph_semantics_and_short_vertical_tab_leader_r
         page_break_before: false,
         vertical_mode: VerticalLayoutMode::HorizontalRotatedCcw,
         sdt_controls: Arc::from([]),
+        redacted: false,
     };
     let layout = DocumentLayout {
         pages: Arc::from([Arc::new(PageLayout {

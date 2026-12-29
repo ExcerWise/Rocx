@@ -58,16 +58,18 @@ const LEVEL_INDENT_ATTRS: [&str; 8] = [
 ];
 
 mod w14_typography_elems;
-use self::w14_typography_elems::{
-    build_rocx_font_vars_elem, build_w14_typography_elems, resolve_typography_prefixes,
-    rewrite_run_language, rewrite_run_rpr, validate_optional_lang_tag, wrap_run_rpr,
-};
 pub(crate) use self::w14_typography_elems::{
-    merged_property_children, sort_property_children, validate_properties,
+    build_prefixed_elem, merged_property_children, resolve_typography_prefixes,
+    sort_property_children, validate_properties,
+};
+use self::w14_typography_elems::{
+    build_rocx_font_vars_elem, build_w14_typography_elems, rewrite_run_language, rewrite_run_rpr,
+    validate_optional_lang_tag, wrap_run_rpr,
 };
 pub use self::w14_typography_elems::{read_rpr_opentype, read_rpr_variations};
 
 mod root_typography_namespaces;
+pub(crate) use self::root_typography_namespaces::ensure_root_typography_namespaces;
 use self::root_typography_namespaces::{
     apply_set_document_language, apply_set_emphasis_mark, apply_set_run_language,
     apply_set_run_properties, apply_set_run_typography, build_ruby_elem,
@@ -123,10 +125,10 @@ const W14_TYPO_LOCALS: [&str; 5] = [
     "cntxtAlts",
 ];
 
-struct TypographyPrefixes {
+pub(crate) struct TypographyPrefixes {
     w14: String,
-    rocx: String,
-    mc: String,
+    pub(crate) rocx: String,
+    pub(crate) mc: String,
 }
 
 struct RunTypographySpec<'a> {

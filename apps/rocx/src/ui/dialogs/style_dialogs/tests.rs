@@ -822,3 +822,47 @@ fn table_style_region_dropdown_and_valign_icon_options_work() {
         assert!(!label.is_empty());
     }
 }
+
+#[test]
+fn style_dialogs_serialize_paragraph_redact_direct_inherited_override_and_clear() {
+    let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    let cat = rocx_i18n::catalog(rocx_i18n::Locale::En);
+
+    // Direct redact: true on NewStyle.
+    let mut ns = NewStyleDialogState::from_session(&session);
+    ns.style_id = "SecretBase".to_owned();
+    ns.name = "Secret Base".to_owned();
+    ns.redact = true;
+    let create_cmd = ns.to_command(cat).expect("create SecretBase");
+    assert_eq!(create_cmd.params["redact"], serde_json::json!(true));
+    session
+        .execute_command(create_cmd)
+        .expect("exec create SecretBase");
+
+    // Inherited from SecretBase: parent_redacts=true, redact=true.
+    let mut child = ModifyStyleDialogState::from_session(&session, Some("SecretBase"));
+    assert!(child.redact);
+    assert!(!child.parent_redacts);
+
+    // Explicit false override when parent_redacts=true.
+    let mut ns_override = NewStyleDialogState::from_session(&session);
+    ns_override.style_id = "VisibleChild".to_owned();
+    ns_override.name = "Visible Child".to_owned();
+    ns_override.based_on = Some("SecretBase".to_owned());
+    ns_override.parent_redacts = true;
+    ns_override.redact = false;
+    let override_cmd = ns_override.to_command(cat).expect("create VisibleChild");
+    assert_eq!(override_cmd.params["redact"], serde_json::json!(false));
+
+    // Unchecked with no parent redaction emits null on modify (clearing explicit override).
+    child.redact = false;
+    child.parent_redacts = false;
+    let clear_cmd = child.to_command(&session, cat).expect("clear SecretBase");
+    assert_eq!(clear_cmd.params["redact"], serde_json::Value::Null);
+
+    // Non-paragraph styles never emit redact.
+    ns_override.kind = rocx_store::StyleKind::Character;
+    ns_override.redact = true;
+    let char_cmd = ns_override.to_command(cat).expect("char style cmd");
+    assert!(char_cmd.params.get("redact").is_none());
+}

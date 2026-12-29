@@ -213,6 +213,7 @@ mod replace_loaded_document;
 mod finish_sandboxed_open;
 
 mod save_path_format;
+pub use self::save_path_format::StyleRedactedParagraph;
 
 mod snapshot;
 
@@ -231,7 +232,7 @@ pub(crate) use self::commit_ime_ops::{
 };
 pub use self::commit_ime_ops::{
     compute_package_text_summary, compute_package_text_summary_with_method,
-    resolve_redaction_rects_for_layout,
+    resolve_redaction_rects_for_layout, resolve_redaction_rects_for_layout_with_style,
 };
 
 mod tree_op_target;
@@ -521,6 +522,9 @@ pub struct SessionSnapshot {
     pub comments_pane_open: bool,
     /// `true` when the Version History pane is open.
     pub version_history_pane_open: bool,
+    /// `true` when the Redaction pane is open.
+    #[serde(default)]
+    pub redaction_pane_open: bool,
 }
 
 /// Live state for one expanded subdocument inside an [`EditorSession`].
@@ -613,6 +617,7 @@ pub struct EditorSession {
     reviewing_pane_open: bool,
     comments_pane_open: bool,
     version_history_pane_open: bool,
+    redaction_pane_open: bool,
     version_store: Option<Arc<VersionStore>>,
     pending_compare_package: Option<OoxmlPackage>,
     last_versioning_warning: Option<String>,
@@ -747,6 +752,7 @@ struct SessionMutationBackup {
     reviewing_pane_open: bool,
     comments_pane_open: bool,
     version_history_pane_open: bool,
+    redaction_pane_open: bool,
     pending_compare_package: Option<OoxmlPackage>,
     last_versioning_warning: Option<String>,
     last_signature_warning: Option<String>,
@@ -851,6 +857,8 @@ struct ImeCommitOps<'a> {
 struct SessionHistoryEntry {
     master: MasterExpansionState,
     applied_marks: Vec<RedactionMark>,
+    marks_before: Option<Vec<RedactionMark>>,
+    marks_after: Option<Vec<RedactionMark>>,
 }
 
 #[cfg(test)]

@@ -101,7 +101,6 @@ fn dialog_resizability_defaults_to_false_with_explicit_exceptions() {
                 | ActiveDialog::Tabs
                 | ActiveDialog::ManageSources
                 | ActiveDialog::PrivacyInspector
-                | ActiveDialog::Redaction
                 | ActiveDialog::BatchExport
         );
         assert_eq!(
@@ -465,7 +464,6 @@ fn dialog_persistence_keys_and_width_budgets_cover_chrome_and_scrollbar_gutter()
         ActiveDialog::Hyphenation,
         ActiveDialog::MergeDocuments,
         ActiveDialog::PrivacyInspector,
-        ActiveDialog::Redaction,
         ActiveDialog::ExportLossPrompt,
         ActiveDialog::ColorPicker,
         ActiveDialog::BatchExport,

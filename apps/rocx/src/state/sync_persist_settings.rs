@@ -186,6 +186,7 @@ impl DocumentWindowState {
         self.chrome.show_classic_standard_toolbar = self.settings.show_classic_standard_toolbar;
         self.chrome.show_classic_formatting_toolbar = self.settings.show_classic_formatting_toolbar;
         self.chrome.show_classic_reviewing_toolbar = self.settings.show_classic_reviewing_toolbar;
+        self.chrome.show_classic_redaction_toolbar = self.settings.show_classic_redaction_toolbar;
         self.chrome.feature_visibility = self.settings.feature_visibility;
         self.sync_chrome_from_session();
     }
@@ -913,6 +914,7 @@ impl DocumentWindowState {
         self.settings.show_classic_standard_toolbar = self.chrome.show_classic_standard_toolbar;
         self.settings.show_classic_formatting_toolbar = self.chrome.show_classic_formatting_toolbar;
         self.settings.show_classic_reviewing_toolbar = self.chrome.show_classic_reviewing_toolbar;
+        self.settings.show_classic_redaction_toolbar = self.chrome.show_classic_redaction_toolbar;
         self.chrome.classic_toolbar_rows =
             crate::ui::classic::sanitize_classic_toolbar_rows(&self.chrome.classic_toolbar_rows);
         self.settings.classic_toolbar_rows = self.chrome.classic_toolbar_rows.clone();
@@ -964,6 +966,9 @@ impl DocumentWindowState {
         }
         self.reconcile_pane_docks();
 
+        if !vis.is_enabled(FeatureGroup::SecurityPrivacy) {
+            self.chrome.show_classic_redaction_toolbar = false;
+        }
         if !vis.is_enabled(FeatureGroup::Reviewing) {
             self.chrome.show_classic_reviewing_toolbar = false;
             if self.session.editor_mode() == EditorMode::Reviewing

@@ -1459,14 +1459,16 @@
       "tracking": "Παρακολούθηση",
       "changes": "Τροποποιήσεις",
       "compare": "Σύγκριση",
-      "history": "Ιστορικό"
+      "history": "Ιστορικό",
+      "redaction": "Απόκρυψη"
     }
   },
   "classicMenu": {
     "review": "Αναθεώρηση"
   },
   "classicToolbar": {
-    "reviewing": "Μπάρα εργαλείων αναθεώρησης"
+    "reviewing": "Μπάρα εργαλείων αναθεώρησης",
+    "redaction": "Γραμμή απόκρυψης"
   },
   "compare": {
     "title": "Συγκρίνετε τα έγγραφα",

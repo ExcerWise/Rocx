@@ -652,7 +652,8 @@ pub(super) fn build_slot_params(
         | "review.prev_change"
         | "review.next_change"
         | "review.inspectPrivacy"
-        | "review.redact"
+        | "review.redactSelection"
+        | "review.redactPreview"
         | "comment.prev"
         | "comment.next"
         | "outline.promote"
@@ -660,6 +661,15 @@ pub(super) fn build_slot_params(
         | "outline.demoteToBody"
         | "outline.moveUp"
         | "outline.moveDown" => object_or_default(slot_id, value, json!({})),
+        "review.redact" => match value {
+            None | Some(Value::Null) => Ok(json!({})),
+            Some(Value::Bool(open)) => Ok(json!({ "open": open })),
+            Some(obj @ Value::Object(_)) => Ok(obj),
+            Some(_) => Err(CommandError::BadRequest(format!(
+                "slot `{slot_id}` expects an optional boolean or object parameter"
+            ))),
+        },
+        "review.redactExportPdf" => require_object_params(slot_id, value),
         "style.updateFromSelection" => {
             wrap_scalar_or_object(slot_id, "styleId", value, false, false, true)
         }

@@ -591,7 +591,9 @@ pub(super) use self::confirm_non_form_dialog::{
 use self::confirm_non_form_dialog::{clear_dialog_validation_error, set_dialog_error_on_host};
 
 mod dropdown_menu_label;
-pub(crate) use self::dropdown_menu_label::dropdown_presets_with_custom;
+pub(crate) use self::dropdown_menu_label::{
+    dropdown_item_right_padding, dropdown_presets_with_custom, dropdown_scroll_max_height,
+};
 
 pub(super) use self::dropdown_menu_label::{
     configure_dialog_single_line_input, dialog_footer_close_only, dialog_footer_ok_cancel,
@@ -607,8 +609,7 @@ pub(super) use self::dropdown_menu_label::{
 #[cfg(test)]
 pub(super) use self::dropdown_menu_label::{
     dialog_single_line_input_metrics, dialog_single_line_input_padding_x_px,
-    dropdown_item_right_padding, dropdown_scroll_max_height, resolve_disabled_flags,
-    selected_option_label, selected_option_label_by_index,
+    resolve_disabled_flags, selected_option_label, selected_option_label_by_index,
 };
 
 mod normalize;

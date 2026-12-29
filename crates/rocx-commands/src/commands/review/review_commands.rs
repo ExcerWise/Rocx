@@ -297,6 +297,30 @@ pub(super) fn register_privacy_and_redaction_commands(
         can_always,
         exec_redact_export_flattened_pdf,
     );
+    register_cmd(
+        entries,
+        "redact.togglePane",
+        false,
+        false,
+        can_redaction_pane,
+        exec_redact_toggle_pane,
+    );
+}
+
+pub(super) fn can_redaction_pane(session: &EditorSession) -> CanExecuteState {
+    enabled_state(session.redaction_pane_open())
+}
+
+pub(super) fn exec_redact_toggle_pane(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(map, &["open"])?;
+    let prev = session.redaction_pane_open();
+    let next = opt_bool(map, "open")?.unwrap_or(!prev);
+    session.set_redaction_pane_open(next);
+    Ok((prev != next, json!({ "open": next })))
 }
 
 pub(super) fn can_always(_session: &EditorSession) -> CanExecuteState {

@@ -94,6 +94,7 @@ pub(super) fn render_classic_toolbar_segment(
         "standard" => "classic-tb-std",
         "formatting" => "classic-tb-fmt",
         "reviewing" => "classic-tb-rev",
+        "redaction" => "classic-tb-red",
         _ => "classic-tb",
     };
     tb_ctx.compact = true;

@@ -110,13 +110,7 @@ impl AppWorkspaceView {
         let (_, visible_range) = self.visible_thumbnail_window(layout.pages.len(), window);
         let pkg = self.state.session.package();
         let mut paint_options = canvas_paint_options_for_package(&self.state, pkg);
-        apply_redaction_preview_to_paint_options(
-            &mut paint_options,
-            &self.state,
-            &layout,
-            pkg,
-            self.dialog_host.redaction.show_preview,
-        );
+        apply_redaction_preview_to_paint_options(&mut paint_options, &self.state, &layout, pkg);
         let rev = self.state.session.store().revision();
         self.paint_cache
             .sync_revision_arc(rev, &layout, &paint_options);

@@ -84,7 +84,6 @@ Thesaurus,
 Hyphenation,
 MergeDocuments,
 PrivacyInspector,
-Redaction,
 ExportLossPrompt,
 ColorPicker,
 BatchExport,
@@ -366,7 +365,6 @@ fn dialog_confirm_commands_cover_form_dialogs_and_reject_invalid_inputs() {
         ActiveDialog::CompareDocuments,
         ActiveDialog::MergeDocuments,
         ActiveDialog::PrivacyInspector,
-        ActiveDialog::Redaction,
         ActiveDialog::WordCount,
         ActiveDialog::About,
         ActiveDialog::MarkdownSaveLossPrompt,
@@ -389,10 +387,6 @@ fn dialog_confirm_commands_cover_form_dialogs_and_reject_invalid_inputs() {
     assert_eq!(
         dialog_title_for_kind(&ActiveDialog::PrivacyInspector, cat),
         cat.translate("dialogs.privacy.title")
-    );
-    assert_eq!(
-        dialog_title_for_kind(&ActiveDialog::Redaction, cat),
-        cat.translate("dialogs.redaction.title")
     );
     assert_eq!(
         dialog_title_for_kind(&ActiveDialog::ExportLossPrompt, cat),
@@ -670,7 +664,6 @@ fn consequential_actions_require_a_focused_control() {
     for dialog in [
         ActiveDialog::PrivacyInspector,
         ActiveDialog::RecoveryPrompt,
-        ActiveDialog::Redaction,
         ActiveDialog::MarkdownSaveLossPrompt,
         ActiveDialog::OdtSaveLossPrompt,
         ActiveDialog::ExportLossPrompt,

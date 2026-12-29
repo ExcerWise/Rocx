@@ -58,6 +58,7 @@ pub fn is_known_toolbar_id(toolbar_id: &str) -> bool {
         "standard"
             | "formatting"
             | "reviewing"
+            | "redaction"
             | "qat"
             | "picture"
             | "shape"

@@ -111,6 +111,7 @@ pub(super) fn apply_ppr_patch_to_style(
         && patches.p_borders.is_none()
         && patches.p_tabs.is_none()
         && patches.p_num_pr.is_none()
+        && patches.redact.is_none()
     {
         return;
     }
@@ -118,7 +119,23 @@ pub(super) fn apply_ppr_patch_to_style(
         .iter()
         .filter_map(OoxmlNode::as_element)
         .find(|e| e.is_wml("pPr"))
-        .cloned();
+        .cloned()
+        .map(|ppr| {
+            if patches.redact.is_some() {
+                let filtered: Vec<OoxmlNode> = ppr
+                    .children
+                    .iter()
+                    .filter(|n| {
+                        n.as_element()
+                            .is_none_or(|e| !crate::styles::model::is_rocx_redact_elem(e))
+                    })
+                    .cloned()
+                    .collect();
+                ppr.with_children(filtered)
+            } else {
+                ppr
+            }
+        });
     children.retain(|n| n.as_element().is_none_or(|e| !e.is_wml("pPr")));
 
     let mut managed_complex = Vec::new();
@@ -147,6 +164,15 @@ pub(super) fn apply_ppr_patch_to_style(
                 alloc,
             )));
         }
+    }
+    if let Some(Some(redact_val)) = patches.redact {
+        extra_complex.push(OoxmlNode::Element(
+            super::style_element_def::build_rocx_redact_elem(
+                redact_val,
+                patches.rocx_prefix,
+                alloc,
+            ),
+        ));
     }
 
     if let Some(updated_ppr) = update_simple_container(
@@ -271,9 +297,15 @@ pub(super) fn apply_modify_style(
     if let Some(Some(base_id)) = &patch.based_on {
         validate_based_on_no_cycle(&part, style_id, style_kind_of(&style_elem), base_id)?;
     }
+    if matches!(patch.redact, Some(Some(_))) && style_kind_of(&style_elem) != StyleKind::Paragraph {
+        return Err(StoreRejection::InvalidArgs(
+            "style `redact` flag is only supported on paragraph styles".to_owned(),
+        ));
+    }
 
     let mut alloc = NodeIdAllocator::from_part(&part);
     let builder = WmlBuilder::for_part(&part);
+    let prefixes = crate::ops::formatting::resolve_typography_prefixes(&part.root);
     let mut children = style_elem.children.to_vec();
 
     apply_style_metadata_patch(&mut children, &patch, &builder, &mut alloc);
@@ -284,6 +316,8 @@ pub(super) fn apply_modify_style(
             p_borders: patch.p_borders.as_deref(),
             p_tabs: patch.p_tabs.as_deref(),
             p_num_pr: patch.p_num_pr.as_ref().map(|o| o.as_ref()),
+            redact: patch.redact,
+            rocx_prefix: &prefixes.rocx,
         },
         &builder,
         &mut alloc,
@@ -294,6 +328,16 @@ pub(super) fn apply_modify_style(
     let updated_style = style_elem.with_children(sorted);
     let dirty_id = updated_style.id;
     let updated_part = replace_style_in_part(&part, style_id, Some(updated_style));
+    let updated_part = if matches!(patch.redact, Some(Some(_))) {
+        crate::ops::formatting::ensure_root_typography_namespaces(
+            updated_part,
+            &prefixes,
+            false,
+            true,
+        )
+    } else {
+        updated_part
+    };
     let updated_part = if let Some(typo) = &patch.typography {
         crate::ops::formatting::apply_style_typography(updated_part, style_id, typo, &mut alloc)?
     } else {

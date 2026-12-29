@@ -621,6 +621,7 @@ fn issue1_lightweight_headers_and_single_projections_match_full_projections() {
     chrome.show_classic_standard_toolbar = true;
     chrome.show_classic_formatting_toolbar = false;
     chrome.show_classic_reviewing_toolbar = true;
+    chrome.show_classic_redaction_toolbar = false;
 
     let full_tabs = HostChromeRouter::project_ribbon_tabs(&session, &chrome);
     let headers = HostChromeRouter::visible_ribbon_tab_headers(&session);

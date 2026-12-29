@@ -31,6 +31,7 @@ pub(super) struct ControlPollMarker {
     pub(super) reviewing_pane_open: bool,
     pub(super) comments_pane_open: bool,
     pub(super) version_history_pane_open: bool,
+    pub(super) redaction_pane_open: bool,
     pub(super) has_pending_compare: bool,
     pub(super) ui_theme_preference: UiThemePreference,
     pub(super) dark_canvas: bool,
@@ -41,6 +42,7 @@ pub(super) struct ControlPollMarker {
     pub(super) grid_spacing_bits: u32,
     pub(super) baseline_step_bits: u32,
     pub(super) redaction_marks_len: usize,
+    pub(super) redaction_fingerprint: u64,
 }
 
 impl ControlPollMarker {
@@ -77,6 +79,7 @@ impl ControlPollMarker {
             reviewing_pane_open: snap.reviewing_pane_open,
             comments_pane_open: snap.comments_pane_open,
             version_history_pane_open: snap.version_history_pane_open,
+            redaction_pane_open: snap.redaction_pane_open,
             has_pending_compare: session.pending_compare_package().is_some(),
             ui_theme_preference: session.ui_theme_preference(),
             dark_canvas: session.dark_canvas(),
@@ -87,6 +90,7 @@ impl ControlPollMarker {
             grid_spacing_bits: session.grid_config().grid_spacing_pt.to_bits(),
             baseline_step_bits: session.grid_config().baseline_step_pt.to_bits(),
             redaction_marks_len: session.redaction_marks().len(),
+            redaction_fingerprint: session.redaction_state_fingerprint(),
         }
     }
 }

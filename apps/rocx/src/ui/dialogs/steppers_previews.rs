@@ -203,6 +203,7 @@ pub struct StylePreviewInput<'a> {
     pub alignment: &'a str,
     pub space_before_pt: &'a str,
     pub space_after_pt: &'a str,
+    pub redacted: bool,
     pub summary: Option<&'a str>,
 }
 
@@ -229,6 +230,7 @@ impl<'a> StylePreviewInput<'a> {
             alignment: &st.alignment,
             space_before_pt: &st.space_before_pt,
             space_after_pt: &st.space_after_pt,
+            redacted: st.kind == rocx_store::StyleKind::Paragraph && st.redact,
             summary: None,
         }
     }
@@ -255,6 +257,7 @@ impl<'a> StylePreviewInput<'a> {
             alignment: &st.alignment,
             space_before_pt: &st.space_before_pt,
             space_after_pt: &st.space_after_pt,
+            redacted: st.kind == rocx_store::StyleKind::Paragraph && st.redact,
             summary: None,
         }
     }
@@ -277,6 +280,7 @@ pub struct StylePreviewSpec {
     pub alignment: String,
     pub space_before_px: f32,
     pub space_after_px: f32,
+    pub redacted: bool,
     pub summary_override: Option<String>,
 }
 

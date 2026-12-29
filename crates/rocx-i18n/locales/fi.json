@@ -1459,14 +1459,16 @@
       "tracking": "Seuranta",
       "changes": "Muutokset",
       "compare": "Vertaile",
-      "history": "Historia"
+      "history": "Historia",
+      "redaction": "Peittäminen"
     }
   },
   "classicMenu": {
     "review": "Tarkista"
   },
   "classicToolbar": {
-    "reviewing": "Tarkistustyökalurivi"
+    "reviewing": "Tarkistustyökalurivi",
+    "redaction": "Peittämistyökalurivi"
   },
   "compare": {
     "title": "Vertaa asiakirjoja",

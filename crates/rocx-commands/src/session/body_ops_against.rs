@@ -48,6 +48,8 @@ impl EditorSession {
                 .push_back(super::SessionHistoryEntry {
                     master: before,
                     applied_marks: Vec::new(),
+                    marks_before: None,
+                    marks_after: None,
                 });
         }
         if !package_wide && let (Some(s), Some(g)) = (story, history_group) {
@@ -277,9 +279,29 @@ impl EditorSession {
         let hint_owner = before_body_blocks
             .as_ref()
             .and_then(|_| self.resolve_ops_hint_owner(ops_slice));
-        let story_part_id_before = (self.master_expansion.expanded || opts.records_history)
-            .then(|| story_part(self.store.package(), &scope).map(|p| p.part_id.clone()))
-            .flatten();
+        let story_part_id_before = (self.master_expansion.expanded
+            || opts.records_history
+            || !self.redaction_marks.is_empty())
+        .then(|| story_part(self.store.package(), &scope).map(|p| p.part_id.clone()))
+        .flatten();
+        let mut pre_join_first_lens: BTreeMap<rocx_contracts::NodeId, u32> = BTreeMap::new();
+        if !self.redaction_marks.is_empty()
+            && let Some(part) = story_part(self.store.package(), &scope)
+        {
+            for op in ops_slice {
+                if let TreeDocOp::JoinParagraphs { first_id, .. } = op
+                    && let Some(first_para) = rocx_store::ops::find_element_in_part(part, *first_id)
+                {
+                    let len = u32::try_from(
+                        self.project_paragraph_text(first_para)
+                            .encode_utf16()
+                            .count(),
+                    )
+                    .unwrap_or(0);
+                    pre_join_first_lens.insert(*first_id, len);
+                }
+            }
+        }
         let records_history = opts.records_history;
         let history_group = opts.history_group;
         let force_package_wide = ops_slice.iter().any(|op| {
@@ -313,6 +335,14 @@ impl EditorSession {
         let change = res?;
         let changed =
             change.from_revision != change.to_revision || !change.touched_parts.is_empty();
+        let marks_before =
+            (changed && !self.redaction_marks.is_empty()).then(|| self.redaction_marks.clone());
+        if changed && let Some(ref pid) = story_part_id_before {
+            self.adjust_redaction_marks_after_ops(pid, ops_slice, &change, &pre_join_first_lens);
+        }
+        let marks_after = marks_before.as_ref().and_then(|before| {
+            (before != &self.redaction_marks).then(|| self.redaction_marks.clone())
+        });
         if changed && let Some(ref before_blocks) = before_body_blocks {
             let _ = reconcile_master_expansion_after_body_edit(
                 &mut self.master_expansion,
@@ -333,8 +363,184 @@ impl EditorSession {
             changed,
             force_package_wide || touched_non_story,
         );
+        if let (Some(before), Some(after)) = (marks_before, marks_after)
+            && let Some(entry) = self.master_expansion_undo.back_mut()
+        {
+            if entry.marks_before.is_none() {
+                entry.marks_before = Some(before);
+            }
+            entry.marks_after = Some(after);
+        }
         self.record_committed_change(&change);
         Ok(change)
+    }
+
+    fn adjust_redaction_marks_after_ops(
+        &mut self,
+        part_id: &rocx_contracts::PartId,
+        ops: &[TreeDocOp],
+        change: &rocx_store::ModelChange,
+        pre_join_first_lens: &BTreeMap<rocx_contracts::NodeId, u32>,
+    ) {
+        use rocx_contracts::RedactionTarget;
+
+        let mut next_marks = Vec::with_capacity(self.redaction_marks.len());
+        'mark_loop: for mut mark in self.redaction_marks.drain(..) {
+            for op in ops {
+                match (&mut mark.target, op) {
+                    (
+                        RedactionTarget::ParagraphRange {
+                            part_id: m_part,
+                            paragraph_id: m_pid,
+                            utf16_start,
+                            utf16_end,
+                        },
+                        TreeDocOp::InsertText {
+                            paragraph_id,
+                            offset,
+                            text,
+                        },
+                    ) if m_part == part_id && m_pid == paragraph_id => {
+                        let off = u32::try_from(*offset).unwrap_or(u32::MAX);
+                        let delta = u32::try_from(text.encode_utf16().count()).unwrap_or(0);
+                        if off <= *utf16_start {
+                            *utf16_start = utf16_start.saturating_add(delta);
+                            *utf16_end = utf16_end.saturating_add(delta);
+                        } else if off < *utf16_end {
+                            *utf16_end = utf16_end.saturating_add(delta);
+                        }
+                    }
+                    (
+                        RedactionTarget::ParagraphRange {
+                            part_id: m_part,
+                            paragraph_id: m_pid,
+                            utf16_start,
+                            utf16_end,
+                        },
+                        TreeDocOp::DeleteText {
+                            paragraph_id,
+                            start,
+                            end,
+                        },
+                    ) if m_part == part_id && m_pid == paragraph_id => {
+                        let ds = u32::try_from(*start).unwrap_or(u32::MAX);
+                        let de = u32::try_from(*end).unwrap_or(u32::MAX);
+                        if de <= ds {
+                            continue;
+                        }
+                        let del_len = de.saturating_sub(ds);
+                        if de <= *utf16_start {
+                            *utf16_start = utf16_start.saturating_sub(del_len);
+                            *utf16_end = utf16_end.saturating_sub(del_len);
+                        } else if ds >= *utf16_end {
+                            // Unchanged.
+                        } else {
+                            let new_s = (*utf16_start).min(ds);
+                            let overlap =
+                                (*utf16_end).min(de).saturating_sub((*utf16_start).max(ds));
+                            let new_len = utf16_end
+                                .saturating_sub(*utf16_start)
+                                .saturating_sub(overlap);
+                            if new_len == 0 {
+                                continue 'mark_loop;
+                            }
+                            *utf16_start = new_s;
+                            *utf16_end = new_s.saturating_add(new_len);
+                        }
+                    }
+                    (
+                        RedactionTarget::ParagraphRange {
+                            part_id: m_part,
+                            paragraph_id: m_pid,
+                            utf16_start,
+                            utf16_end,
+                        },
+                        TreeDocOp::SplitParagraph {
+                            paragraph_id,
+                            offset,
+                            ..
+                        },
+                    ) if m_part == part_id && m_pid == paragraph_id => {
+                        let split_at = u32::try_from(*offset).unwrap_or(u32::MAX);
+                        if *utf16_start >= split_at {
+                            let new_para = self.store.package().part(part_id).and_then(|part| {
+                                change.created_nodes.iter().copied().find(|&id| {
+                                    rocx_store::ops::find_element_in_part(part, id)
+                                        .is_some_and(|e| e.kind == NodeKind::Paragraph)
+                                })
+                            });
+                            if let Some(new_pid) = new_para {
+                                *m_pid = new_pid;
+                                *utf16_start = utf16_start.saturating_sub(split_at);
+                                *utf16_end = utf16_end.saturating_sub(split_at);
+                            } else {
+                                continue 'mark_loop;
+                            }
+                        } else if *utf16_end > split_at {
+                            *utf16_end = split_at;
+                        }
+                    }
+                    (
+                        RedactionTarget::ParagraphRange {
+                            part_id: m_part,
+                            paragraph_id: m_pid,
+                            utf16_start,
+                            utf16_end,
+                        },
+                        TreeDocOp::JoinParagraphs {
+                            first_id,
+                            second_id,
+                        },
+                    ) if m_part == part_id && m_pid == second_id => {
+                        if let Some(&shift) = pre_join_first_lens.get(first_id) {
+                            *m_pid = *first_id;
+                            *utf16_start = utf16_start.saturating_add(shift);
+                            *utf16_end = utf16_end.saturating_add(shift);
+                        }
+                    }
+                    (
+                        RedactionTarget::ParagraphRange {
+                            part_id: m_part,
+                            paragraph_id: m_pid,
+                            ..
+                        },
+                        TreeDocOp::DeleteBlock { block_id },
+                    ) if m_part == part_id && m_pid == block_id => {
+                        continue 'mark_loop;
+                    }
+                    (
+                        RedactionTarget::BlockNode {
+                            part_id: m_part,
+                            node_id,
+                        },
+                        TreeDocOp::DeleteBlock { block_id },
+                    ) if m_part == part_id && node_id == block_id => {
+                        continue 'mark_loop;
+                    }
+                    (
+                        RedactionTarget::BlockNode {
+                            part_id: m_part,
+                            node_id,
+                        },
+                        TreeDocOp::DeleteDrawing { drawing_id },
+                    ) if m_part == part_id && node_id == drawing_id => {
+                        continue 'mark_loop;
+                    }
+                    (
+                        RedactionTarget::BlockNode {
+                            part_id: m_part,
+                            node_id,
+                        },
+                        TreeDocOp::DeleteEmbeddedObject { node_id: del_id },
+                    ) if m_part == part_id && node_id == del_id => {
+                        continue 'mark_loop;
+                    }
+                    _ => {}
+                }
+            }
+            next_marks.push(mark);
+        }
+        self.redaction_marks = next_marks;
     }
 
     /// Applies one [`StyleOp`] atomically against `word/styles.xml`.
@@ -603,7 +809,9 @@ impl EditorSession {
         if let Some(prev_master) = self.master_expansion_undo.pop_back() {
             let mut entry = prev_master;
             std::mem::swap(&mut self.master_expansion, &mut entry.master);
-            if !entry.applied_marks.is_empty() {
+            if let Some(before) = entry.marks_before.clone() {
+                self.redaction_marks = before;
+            } else if !entry.applied_marks.is_empty() {
                 self.redaction_marks
                     .extend(entry.applied_marks.iter().cloned());
                 self.redaction_marks.sort_by_key(|m| m.id);
@@ -628,7 +836,9 @@ impl EditorSession {
         if let Some(next_master) = self.master_expansion_redo.pop_back() {
             let mut cur = next_master;
             std::mem::swap(&mut self.master_expansion, &mut cur.master);
-            if !cur.applied_marks.is_empty() {
+            if let Some(after) = cur.marks_after.clone() {
+                self.redaction_marks = after;
+            } else if !cur.applied_marks.is_empty() {
                 let ids: std::collections::BTreeSet<_> =
                     cur.applied_marks.iter().map(|m| m.id).collect();
                 let active: std::collections::BTreeSet<_> =

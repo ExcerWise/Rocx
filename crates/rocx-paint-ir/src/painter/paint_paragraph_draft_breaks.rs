@@ -1,10 +1,11 @@
 use super::{
     AuthorColorIndex, BlockBox, CHANGE_BAR_OFFSET_PT, CHANGE_BAR_WIDTH_PT, DARK_CANVAS_PAPER_RGBA,
     DisplayCommand, EmphasisMark, FORMATTING_MARK_RGBA, FontRegistry, FormattingMarkBox,
-    FormattingMarkKind, MAX_BLOCK_DEPTH, MAX_REDACTION_HATCH_LINES, MarkupViewMode, MathLayoutBox,
-    PageDisplayList, PageLayout, PaintCtx, PaintError, PaintOptions, ParagraphBox, PositionedRun,
-    REDACTION_BORDER_WIDTH_PT, REDACTION_HATCH_STEP_PT, REDACTION_PREVIEW_BLACK_FILL_RGBA,
-    REDACTION_PREVIEW_BORDER_RGBA, REDACTION_PREVIEW_HATCH_RGBA, REDACTION_PREVIEW_WHITE_FILL_RGBA,
+    FormattingMarkKind, MAX_BLOCK_DEPTH, MarkupViewMode, MathLayoutBox, PageDisplayList,
+    PageLayout, PaintCtx, PaintError, PaintOptions, ParagraphBox, PositionedRun,
+    REDACTION_BORDER_WIDTH_PT, REDACTION_PREVIEW_BORDER_WIDTH_PT,
+    REDACTION_PREVIEW_DARK_BORDER_RGBA, REDACTION_PREVIEW_DARK_FILL_RGBA,
+    REDACTION_PREVIEW_LIGHT_BORDER_RGBA, REDACTION_PREVIEW_LIGHT_FILL_RGBA,
     REDACTION_WHITE_BORDER_RGBA, RedactionStyle, Rgba8, RunPaintEnv, SemanticCollector,
     VerticalLayoutMode, adapt_color_for_dark_canvas, author_markup_color, circle_bez_path,
     comment_highlight_fill, emit_break_rule, emit_formatting_mark_with_color, fill_positive_rect,
@@ -424,7 +425,7 @@ pub(super) fn paint_page_redaction_overlays(
             continue;
         }
         if options.redaction_preview_mode {
-            paint_redaction_preview_rect(rect, style, list);
+            paint_redaction_preview_rect(rect, options.dark_canvas, list);
         } else {
             paint_redaction_opaque_rect(rect, style, list);
         }
@@ -468,54 +469,29 @@ pub(super) fn paint_redaction_opaque_rect(
 
 pub(super) fn paint_redaction_preview_rect(
     rect: kurbo::Rect,
-    style: RedactionStyle,
+    dark_canvas: bool,
     list: &mut PageDisplayList,
 ) {
-    let fill_color = match style {
-        RedactionStyle::Black => REDACTION_PREVIEW_BLACK_FILL_RGBA,
-        RedactionStyle::White => REDACTION_PREVIEW_WHITE_FILL_RGBA,
+    let (fill_color, border_color) = if dark_canvas {
+        (
+            REDACTION_PREVIEW_DARK_FILL_RGBA,
+            REDACTION_PREVIEW_DARK_BORDER_RGBA,
+        )
+    } else {
+        (
+            REDACTION_PREVIEW_LIGHT_FILL_RGBA,
+            REDACTION_PREVIEW_LIGHT_BORDER_RGBA,
+        )
     };
     list.push(DisplayCommand::FillRect {
         rect,
         color: fill_color,
     });
-    let hatch = build_redaction_hatch_path(rect);
-    if !hatch.elements().is_empty() {
-        list.push(DisplayCommand::StrokePath {
-            path: hatch,
-            color: REDACTION_PREVIEW_HATCH_RGBA,
-            width_pt: REDACTION_BORDER_WIDTH_PT,
-        });
-    }
     list.push(DisplayCommand::StrokeRect {
         rect,
-        color: REDACTION_PREVIEW_BORDER_RGBA,
-        width_pt: REDACTION_BORDER_WIDTH_PT,
+        color: border_color,
+        width_pt: REDACTION_PREVIEW_BORDER_WIDTH_PT,
     });
-}
-
-pub(super) fn build_redaction_hatch_path(rect: kurbo::Rect) -> kurbo::BezPath {
-    let mut path = kurbo::BezPath::new();
-    let span = (rect.x1 - rect.x0) + (rect.y1 - rect.y0);
-    if !span.is_finite() || span <= 0.0 {
-        return path;
-    }
-    let step = REDACTION_HATCH_STEP_PT.max(span / MAX_REDACTION_HATCH_LINES as f64);
-    let min_k = rect.x0 + rect.y0;
-    let max_k = rect.x1 + rect.y1;
-    let mut count = 0_usize;
-    let mut k = min_k + step;
-    while k < max_k && count < MAX_REDACTION_HATCH_LINES {
-        let xa = rect.x0.max(k - rect.y1);
-        let xb = rect.x1.min(k - rect.y0);
-        if xb - xa > 1e-3 {
-            path.move_to((xa, k - xa));
-            path.line_to((xb, k - xb));
-        }
-        k += step;
-        count += 1;
-    }
-    path
 }
 
 pub(super) fn paint_page_formatting_marks(

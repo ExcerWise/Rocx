@@ -1459,14 +1459,16 @@
       "tracking": "Проследяване",
       "changes": "Промени",
       "compare": "Сравнение",
-      "history": "История"
+      "history": "История",
+      "redaction": "Заличаване"
     }
   },
   "classicMenu": {
     "review": "Преглед"
   },
   "classicToolbar": {
-    "reviewing": "Лента за проверка"
+    "reviewing": "Лента за проверка",
+    "redaction": "Лента за заличаване"
   },
   "compare": {
     "title": "Сравнете документите",

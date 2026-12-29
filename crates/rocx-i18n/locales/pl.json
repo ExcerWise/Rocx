@@ -1459,14 +1459,16 @@
       "tracking": "Śledzenie",
       "changes": "Zmiany",
       "compare": "Porównaj",
-      "history": "Historia"
+      "history": "Historia",
+      "redaction": "Zaciemnianie"
     }
   },
   "classicMenu": {
     "review": "Recenzja"
   },
   "classicToolbar": {
-    "reviewing": "Pasek narzędzi Recenzja"
+    "reviewing": "Pasek narzędzi Recenzja",
+    "redaction": "Pasek zaciemniania"
   },
   "compare": {
     "title": "Porównaj dokumenty",

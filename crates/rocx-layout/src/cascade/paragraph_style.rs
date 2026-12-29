@@ -4,11 +4,12 @@ use super::{
     PARA_FLAG_EXPLICIT_TEXT_DIRECTION, PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM,
     PARA_FLAG_INDENT_LEFT_OVERRIDES_NUM, PARA_FLAG_INDENT_RIGHT_OVERRIDES_NUM,
     PARA_FLAG_KEEP_LINES, PARA_FLAG_KEEP_NEXT, PARA_FLAG_KINSOKU, PARA_FLAG_MIRROR_INDENTS,
-    PARA_FLAG_OVERFLOW_PUNCT, PARA_FLAG_PAGE_BREAK_BEFORE, PARA_FLAG_SNAP_TO_GRID,
-    PARA_FLAG_SUPPRESS_AUTO_HYPHENS, PARA_FLAG_SUPPRESS_LINE_NUMBERS, PARA_FLAG_TOP_LINE_PUNCT,
-    PARA_FLAG_WIDOW_CONTROL, PARA_FLAG_WORD_WRAP, PARA_TEXT_DIRECTION_MASK,
-    PARA_TEXT_DIRECTION_SHIFT, ParagraphAlignment, ParagraphStyleExtra, ParagraphTextAlignment,
-    ResolvedFramePr, ResolvedParagraphStyle, ResolvedRunStyle, clamp_pt, clamp_signed_pt,
+    PARA_FLAG_OVERFLOW_PUNCT, PARA_FLAG_PAGE_BREAK_BEFORE, PARA_FLAG_REDACTED,
+    PARA_FLAG_SNAP_TO_GRID, PARA_FLAG_SUPPRESS_AUTO_HYPHENS, PARA_FLAG_SUPPRESS_LINE_NUMBERS,
+    PARA_FLAG_TOP_LINE_PUNCT, PARA_FLAG_WIDOW_CONTROL, PARA_FLAG_WORD_WRAP,
+    PARA_TEXT_DIRECTION_MASK, PARA_TEXT_DIRECTION_SHIFT, ParagraphAlignment, ParagraphStyleExtra,
+    ParagraphTextAlignment, ResolvedFramePr, ResolvedParagraphStyle, ResolvedRunStyle, clamp_pt,
+    clamp_signed_pt,
 };
 
 impl Default for ResolvedParagraphStyle {
@@ -165,6 +166,12 @@ impl ResolvedParagraphStyle {
     #[must_use]
     pub const fn adjust_right_ind(&self) -> bool {
         (self.flags & PARA_FLAG_ADJUST_RIGHT_IND) != 0
+    }
+
+    /// Returns `true` when this paragraph's style marks it for automatic redaction.
+    #[must_use]
+    pub const fn redacted(&self) -> bool {
+        (self.flags & PARA_FLAG_REDACTED) != 0
     }
 
     #[must_use]

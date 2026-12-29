@@ -40,7 +40,8 @@ use rocx_io::FormatId;
 use rocx_proof::{
     DownloadablePackSpec, EXTENDED_PACK_CATALOG, LanguageTag, LanguageToolTransport,
     LoopbackHttpTransport, PackKind, ProofCategory, ProofRunInput, builtin_rule_metadata,
-    check_paragraph_with_languagetool, validate_languagetool_endpoint,
+    catalog_language_display_name, check_paragraph_with_languagetool,
+    validate_languagetool_endpoint,
 };
 use rocx_store::{DocumentProtectionEdit, read_document_protection, read_paragraph_composer};
 use serde_json::{Value, json};
@@ -109,6 +110,10 @@ use self::import_notices_dialog::{
 
 mod settings;
 pub(super) use self::settings::build_settings_dialog;
+#[cfg(test)]
+pub(super) use self::settings::build_settings_proofing_tab;
+#[cfg(test)]
+use self::settings::{dictionary_list_scroll_viewport, wrap_dictionary_list_outer_frame};
 
 mod settings_references;
 use self::settings_references::build_settings_references_tab;
@@ -335,6 +340,7 @@ impl ImportNoticesDialogState {
 }
 
 const IMPORT_NOTICES_LIST_MAX_HEIGHT_PX: f32 = 280.0;
+const DICTIONARY_LIST_MAX_HEIGHT_PX: f32 = 180.0;
 
 /// Host-only preference changes produced by [`SettingsDialogState`].
 #[derive(Debug, Clone, PartialEq)]

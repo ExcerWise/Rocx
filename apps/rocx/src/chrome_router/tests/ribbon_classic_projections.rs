@@ -255,10 +255,7 @@ fn export_slots_route_to_host_requested_actions_including_export_odt() {
         super::super::dialog_for_slot("review.inspectPrivacy"),
         Some(ActiveDialog::PrivacyInspector)
     );
-    assert_eq!(
-        super::super::dialog_for_slot("review.redact"),
-        Some(ActiveDialog::Redaction)
-    );
+    assert_eq!(super::super::dialog_for_slot("review.redact"), None);
     let _ = std::fs::remove_dir_all(state.profile.root());
 }
 

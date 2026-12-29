@@ -1459,14 +1459,16 @@
       "tracking": "Suivi",
       "changes": "Modifications",
       "compare": "Comparer",
-      "history": "Historique"
+      "history": "Historique",
+      "redaction": "Caviardage"
     }
   },
   "classicMenu": {
     "review": "Révision"
   },
   "classicToolbar": {
-    "reviewing": "Barre d’outils Révision"
+    "reviewing": "Barre d’outils Révision",
+    "redaction": "Barre d'outils Caviardage"
   },
   "compare": {
     "title": "Comparer des documents",

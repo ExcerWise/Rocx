@@ -601,6 +601,18 @@ pub(super) fn build_canvas_context_menu(
     } else {
         menu
     };
+    let menu = if vis.is_enabled(FeatureGroup::SecurityPrivacy) {
+        add_slot_menu_item(
+            menu,
+            &ws.state,
+            cat,
+            "review.redactSelection",
+            ws_weak.clone(),
+            canvas_weak.clone(),
+        )
+    } else {
+        menu
+    };
     add_drawing_menu_items(menu, &ws.state, cat, snap.has_drawing, ws_weak, canvas_weak)
 }
 

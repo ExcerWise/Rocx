@@ -24,6 +24,8 @@ pub(super) fn apply_table_style_containers(
             p_borders: None,
             p_tabs: None,
             p_num_pr: None,
+            redact: None,
+            rocx_prefix: "rocx",
         },
         builder,
         alloc,
@@ -179,7 +181,64 @@ pub(super) fn merge_needed_root_bindings(
             added = true;
         }
     }
-    if !added {
+
+    let source_ignorable: Vec<&str> = source_root
+        .attributes
+        .iter()
+        .find(|a| a.namespace == XmlNamespace::Mc && a.local_name.as_ref() == "Ignorable")
+        .map(|a| a.value.split_whitespace().collect())
+        .unwrap_or_default();
+    let needed_ignorable: Vec<&str> = source_ignorable
+        .into_iter()
+        .filter(|tok| used_prefixes.contains(*tok))
+        .collect();
+    let mut attrs = target_root.attributes.to_vec();
+    let mut ignorable_changed = false;
+    if !needed_ignorable.is_empty() {
+        let prefixes = crate::ops::formatting::resolve_typography_prefixes(target_root);
+        if !bindings
+            .iter()
+            .any(|b| b.prefix == prefixes.mc && b.namespace == XmlNamespace::Mc)
+        {
+            bindings.push(crate::xml::NamespaceBinding {
+                prefix: prefixes.mc.clone(),
+                namespace: XmlNamespace::Mc,
+            });
+            added = true;
+        }
+        let existing_idx = attrs
+            .iter()
+            .position(|a| a.namespace == XmlNamespace::Mc && a.local_name.as_ref() == "Ignorable");
+        let mut tokens: Vec<String> = existing_idx
+            .map(|idx| {
+                attrs[idx]
+                    .value
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for tok in needed_ignorable {
+            if !tokens.iter().any(|t| t == tok) {
+                tokens.push(tok.to_owned());
+                ignorable_changed = true;
+            }
+        }
+        if ignorable_changed {
+            let attr = crate::tree::OoxmlAttribute::new(
+                XmlNamespace::Mc,
+                "Ignorable",
+                (!prefixes.mc.is_empty()).then(|| Arc::from(prefixes.mc.as_str())),
+                tokens.join(" "),
+            );
+            match existing_idx {
+                Some(idx) => attrs[idx] = attr,
+                None => attrs.push(attr),
+            }
+        }
+    }
+
+    if !added && !ignorable_changed {
         return Arc::clone(target_root);
     }
     let custom_prefix = target_root
@@ -193,7 +252,7 @@ pub(super) fn merge_needed_root_bindings(
         namespace: target_root.namespace.clone(),
         local_name: Arc::clone(&target_root.local_name),
         meta: ElementMeta::from_parts(custom_prefix, Arc::from(bindings)),
-        attributes: target_root.attributes.clone(),
+        attributes: attrs.into_boxed_slice(),
         children: target_root.children.clone(),
     })
 }

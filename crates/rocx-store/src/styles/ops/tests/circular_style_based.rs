@@ -798,3 +798,181 @@ fn imports_25000_node_acyclic_based_on_chain_without_stack_overflow() {
     ));
     assert_d9_roundtrip(&doc_pkg);
 }
+
+#[test]
+fn paragraph_style_redact_flag_roundtrips_and_validates() {
+    let mut store = TreePackageStore::new(OoxmlPackage::new_blank());
+
+    // Untouched blank package must not declare xmlns:rocx on styles.xml.
+    let styles_part_id =
+        crate::package_edit::styles_part_id(store.package()).expect("blank styles part");
+    let raw_styles = crate::serialize::serialize_ooxml_element(
+        &store
+            .package()
+            .parts
+            .get(&styles_part_id)
+            .expect("styles")
+            .root,
+    )
+    .expect("serialize untouched styles");
+    assert!(
+        !raw_styles.contains(crate::namespaces::ROCX_EXT_NS),
+        "untouched styles.xml must not emit ROCX_EXT_NS: {raw_styles}"
+    );
+
+    // Non-paragraph styles must reject redact flag on create.
+    let mut bad_char = StyleDefinition::new(StyleKind::Character, "BadChar", "Bad Char");
+    bad_char.redact = Some(true);
+    assert!(
+        store
+            .apply_style_op(StyleOp::CreateStyle(bad_char))
+            .is_err(),
+        "character style must reject redact flag"
+    );
+
+    let mut bad_tbl = StyleDefinition::new(StyleKind::Table, "BadTbl", "Bad Table");
+    bad_tbl.redact = Some(true);
+    assert!(
+        store.apply_style_op(StyleOp::CreateStyle(bad_tbl)).is_err(),
+        "table style must reject redact flag"
+    );
+
+    // Create paragraph style with redact: Some(true) and verify DOCX round-trip.
+    let mut secret = StyleDefinition::new(StyleKind::Paragraph, "SecretPara", "Secret Paragraph");
+    secret.based_on = Some("Normal".to_owned());
+    secret.redact = Some(true);
+    store
+        .apply_style_op(StyleOp::CreateStyle(secret))
+        .expect("create SecretPara with redact");
+
+    let styles_xml = crate::serialize::serialize_ooxml_element(
+        &store
+            .package()
+            .parts
+            .get(&styles_part_id)
+            .expect("styles")
+            .root,
+    )
+    .expect("serialize styles with rocx:redact");
+    assert!(styles_xml.contains(crate::namespaces::ROCX_EXT_NS));
+    assert!(styles_xml.contains("mc:Ignorable="));
+    assert!(styles_xml.contains("rocx"));
+
+    // Modifying another p_pr property with redact: None must preserve <rocx:redact/>.
+    store
+        .apply_style_op(StyleOp::ModifyStyle {
+            style_id: "SecretPara".to_owned(),
+            patch: StylePatch {
+                p_pr: Some(vec![crate::ops::OoxmlProperty::flag("keepNext")]),
+                ..Default::default()
+            },
+        })
+        .expect("modify p_pr without touching redact");
+    assert_eq!(
+        get_style(store.package(), "SecretPara")
+            .expect("SecretPara after p_pr edit")
+            .redact,
+        Some(true)
+    );
+
+    let saved = store.package().to_bytes().expect("save docx");
+    let (reopened, warnings) =
+        OoxmlPackage::from_bytes(&saved, &ResourceLimits::DEFAULT).expect("reopen docx");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(
+        get_style(&reopened, "SecretPara")
+            .expect("SecretPara after roundtrip")
+            .redact,
+        Some(true)
+    );
+
+    // Reject setting redact on existing non-paragraph style.
+    let char_style = StyleDefinition::new(StyleKind::Character, "PlainChar", "Plain Char");
+    store
+        .apply_style_op(StyleOp::CreateStyle(char_style))
+        .expect("create PlainChar");
+    assert!(
+        store
+            .apply_style_op(StyleOp::ModifyStyle {
+                style_id: "PlainChar".to_owned(),
+                patch: StylePatch {
+                    redact: Some(Some(true)),
+                    ..Default::default()
+                },
+            })
+            .is_err(),
+        "modifying character style with redact must fail"
+    );
+
+    // Modify to explicit false override and verify round-trip.
+    store
+        .apply_style_op(StyleOp::ModifyStyle {
+            style_id: "SecretPara".to_owned(),
+            patch: StylePatch {
+                redact: Some(Some(false)),
+                ..Default::default()
+            },
+        })
+        .expect("set redact=false");
+    let saved_false = store.package().to_bytes().expect("save docx false");
+    let (reopened_false, _) =
+        OoxmlPackage::from_bytes(&saved_false, &ResourceLimits::DEFAULT).expect("reopen false");
+    assert_eq!(
+        get_style(&reopened_false, "SecretPara")
+            .expect("SecretPara false")
+            .redact,
+        Some(false)
+    );
+
+    // Template import preserves xmlns:rocx, xmlns:mc, and mc:Ignorable.
+    let mut target = OoxmlPackage::new_blank();
+    let report = import_styles_from_template(
+        &mut target,
+        &reopened,
+        Some(&["SecretPara".to_owned()]),
+        false,
+        false,
+    )
+    .expect("import SecretPara from template");
+    assert!(
+        report
+            .imported_style_ids
+            .iter()
+            .any(|id| id == "SecretPara")
+    );
+    assert_eq!(
+        get_style(&target, "SecretPara")
+            .expect("imported SecretPara")
+            .redact,
+        Some(true)
+    );
+    let target_styles_id = crate::package_edit::styles_part_id(&target).expect("target styles");
+    let target_styles_xml = crate::serialize::serialize_ooxml_element(
+        &target
+            .parts
+            .get(&target_styles_id)
+            .expect("target styles")
+            .root,
+    )
+    .expect("serialize target styles");
+    assert!(target_styles_xml.contains(crate::namespaces::ROCX_EXT_NS));
+    assert!(target_styles_xml.contains("mc:Ignorable"));
+
+    // Modify to Some(None) removes the explicit flag.
+    store
+        .apply_style_op(StyleOp::ModifyStyle {
+            style_id: "SecretPara".to_owned(),
+            patch: StylePatch {
+                redact: Some(None),
+                ..Default::default()
+            },
+        })
+        .expect("clear redact");
+    assert_eq!(
+        get_style(store.package(), "SecretPara")
+            .expect("SecretPara cleared")
+            .redact,
+        None
+    );
+    assert_d9_roundtrip(store.package());
+}

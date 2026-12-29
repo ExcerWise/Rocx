@@ -43,7 +43,6 @@ pub const fn dialog_footer_kind(dialog: ActiveDialog) -> DialogFooterKind {
         | ActiveDialog::ConvertToMasterDocument
         | ActiveDialog::MultiOpenPrompt
         | ActiveDialog::PrivacyInspector
-        | ActiveDialog::Redaction
         | ActiveDialog::Compliance
         | ActiveDialog::ComplianceCorrect
         | ActiveDialog::LanguagesOverview
@@ -394,33 +393,6 @@ pub fn mnemonic_entries_for_dialog(
             DialogMnemonicEntry {
                 key: 'C',
                 label_key: "common.cancel",
-                action: DialogMnemonicAction::Cancel,
-            },
-        ]),
-        ActiveDialog::Redaction => entries.extend([
-            DialogMnemonicEntry {
-                key: 'Q',
-                label_key: "findReplace.findWhat",
-                action: DialogMnemonicAction::FocusInput("redact.search"),
-            },
-            DialogMnemonicEntry {
-                key: 'F',
-                label_key: "findReplace.findTab",
-                action: DialogMnemonicAction::RedactionFindMark,
-            },
-            DialogMnemonicEntry {
-                key: 'M',
-                label_key: "dialogs.redaction.markSelection",
-                action: DialogMnemonicAction::RedactionMarkSelection,
-            },
-            DialogMnemonicEntry {
-                key: 'E',
-                label_key: "dialogs.redaction.applyAndExport",
-                action: DialogMnemonicAction::RedactionExportPdf,
-            },
-            DialogMnemonicEntry {
-                key: 'C',
-                label_key: "common.close",
                 action: DialogMnemonicAction::Cancel,
             },
         ]),

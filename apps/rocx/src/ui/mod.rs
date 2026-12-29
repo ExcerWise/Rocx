@@ -15,6 +15,7 @@ pub mod mini_toolbar;
 pub mod object_navigator;
 pub mod outline_view;
 pub mod print_preview;
+pub mod redaction_pane;
 pub mod regex_help;
 pub mod review_panes;
 pub mod ribbon;
@@ -386,7 +387,7 @@ struct CanvasPipelineKey {
     form_design_mode: bool,
     grid_config: rocx_contracts::GridConfig,
     show_redaction_preview: bool,
-    redaction_count: usize,
+    redaction_fingerprint: u64,
     print_preview_page: usize,
     print_preview_grid: PrintPreviewGrid,
     active_split_pane: SplitPaneFocus,

@@ -363,6 +363,61 @@ pub(super) fn build_character_style_ops(
     Ok(ops)
 }
 
+fn effective_style_redact(pkg: &rocx_store::OoxmlPackage, style_id: &str) -> bool {
+    let mut cur = Some(style_id.to_owned());
+    let mut seen = BTreeSet::new();
+    for _ in 0..32 {
+        let Some(id) = cur.take() else {
+            break;
+        };
+        if !seen.insert(id.clone()) {
+            break;
+        }
+        let Some(def) = get_style(pkg, &id) else {
+            break;
+        };
+        if let Some(redact) = def.redact {
+            return redact;
+        }
+        cur = def.based_on;
+    }
+    false
+}
+
+fn enrich_style_redact_fields(
+    pkg: &rocx_store::OoxmlPackage,
+    def: &StyleDefinition,
+    value: &mut Value,
+) {
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "redact".to_owned(),
+            match def.redact {
+                Some(b) => Value::Bool(b),
+                None => Value::Null,
+            },
+        );
+        obj.insert(
+            "effectiveRedact".to_owned(),
+            Value::Bool(effective_style_redact(pkg, &def.style_id)),
+        );
+    }
+}
+
+fn parse_opt_style_redact(
+    map: &serde_json::Map<String, Value>,
+) -> Result<Option<Option<bool>>, CommandError> {
+    let Some(raw) = map.get("redact") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(Some(None));
+    }
+    raw.as_bool()
+        .map(|b| Some(Some(b)))
+        .ok_or_else(|| CommandError::BadRequest("`redact` must be a boolean or null".to_owned()))
+}
+
 pub(super) fn exec_style_list(
     session: &mut EditorSession,
     params: &Value,
@@ -376,8 +431,13 @@ pub(super) fn exec_style_list(
         .into_iter()
         .filter(|s| kind_filter.is_none_or(|k| s.kind == k))
         .collect();
-    let payload = serde_json::to_value(&styles)
+    let mut payload = serde_json::to_value(&styles)
         .map_err(|e| CommandError::InternalError(format!("style serialization error: {e}")))?;
+    if let Some(arr) = payload.as_array_mut() {
+        for (def, item) in styles.iter().zip(arr.iter_mut()) {
+            enrich_style_redact_fields(session.package(), def, item);
+        }
+    }
     Ok((false, json!({ "styles": payload })))
 }
 
@@ -389,8 +449,9 @@ pub(super) fn exec_style_get(
     let style_id = req_str(map, "styleId")?;
     let def = get_style(session.package(), style_id)
         .ok_or_else(|| CommandError::BadRequest(format!("style `{style_id}` does not exist")))?;
-    let payload = serde_json::to_value(&def)
+    let mut payload = serde_json::to_value(&def)
         .map_err(|e| CommandError::InternalError(format!("style serialization error: {e}")))?;
+    enrich_style_redact_fields(session.package(), &def, &mut payload);
     let shortcut = session
         .style_shortcuts()
         .into_iter()
@@ -574,6 +635,7 @@ pub(super) fn exec_style_create(
     if let Some(opt_num) = parse_opt_style_num_pr(map)? {
         def.p_num_pr = opt_num;
     }
+    def.redact = opt_bool(map, "redact")?;
     let preset_req = parse_opt_numbering_preset(map)?;
     let shortcut_req = parse_opt_style_shortcut(map)?;
 
@@ -630,6 +692,7 @@ pub(super) fn exec_style_modify(
         p_borders: parse_opt_style_borders(map)?,
         p_tabs: parse_opt_style_tabs(map)?,
         p_num_pr: parse_opt_style_num_pr(map)?,
+        redact: parse_opt_style_redact(map)?,
     };
     let preset_req = parse_opt_numbering_preset(map)?;
     let shortcut_req = parse_opt_style_shortcut(map)?;

@@ -86,6 +86,11 @@ pub(super) fn validate_style_definition(def: &StyleDefinition) -> Result<(), Sto
     if let Some(ref num_pr) = def.p_num_pr {
         validate_style_num_pr(num_pr)?;
     }
+    if def.redact.is_some() && def.kind != StyleKind::Paragraph {
+        return Err(StoreRejection::InvalidArgs(
+            "style `redact` flag is only supported on paragraph styles".to_owned(),
+        ));
+    }
     validate_simple_properties(&def.tbl_pr, "tblPr")?;
     validate_table_borders(&def.tbl_borders, false)?;
     validate_simple_properties(&def.tr_pr, "trPr")?;
@@ -258,6 +263,7 @@ pub(super) fn set_or_clear_shd_child(
 
 pub(super) fn build_style_element_from_def(
     def: &StyleDefinition,
+    rocx_prefix: &str,
     builder: &WmlBuilder,
     alloc: &mut NodeIdAllocator,
 ) -> Arc<OoxmlElement> {
@@ -326,6 +332,13 @@ pub(super) fn build_style_element_from_def(
             num_pr.ilvl,
             &num_pr.num_id,
             builder,
+            alloc,
+        )));
+    }
+    if let Some(redact_val) = def.redact {
+        p_extra.push(OoxmlNode::Element(build_rocx_redact_elem(
+            redact_val,
+            rocx_prefix,
             alloc,
         )));
     }
@@ -514,6 +527,32 @@ pub(super) fn build_tbl_style_pr_from_spec(
     ))
 }
 
+pub(super) fn build_rocx_redact_elem(
+    redact: bool,
+    rocx_prefix: &str,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let rocx_ns = XmlNamespace::from_uri(crate::namespaces::ROCX_EXT_NS);
+    let attrs = if redact {
+        Vec::new()
+    } else {
+        vec![OoxmlAttribute::new(
+            rocx_ns.clone(),
+            "val",
+            (!rocx_prefix.is_empty()).then(|| Arc::from(rocx_prefix)),
+            "0",
+        )]
+    };
+    crate::ops::formatting::build_prefixed_elem(
+        alloc,
+        rocx_prefix,
+        rocx_ns,
+        "redact",
+        attrs,
+        Vec::new(),
+    )
+}
+
 pub(super) fn find_style_elem<'a>(
     part: &'a OoxmlPart,
     style_id: &str,
@@ -601,8 +640,9 @@ pub(super) fn apply_create_style(
         .clone();
     let mut alloc = NodeIdAllocator::from_part(&part);
     let builder = WmlBuilder::for_part(&part);
+    let prefixes = crate::ops::formatting::resolve_typography_prefixes(&part.root);
 
-    let new_style = build_style_element_from_def(&def, &builder, &mut alloc);
+    let new_style = build_style_element_from_def(&def, &prefixes.rocx, &builder, &mut alloc);
     let created_id = new_style.id;
 
     let mut next_children = if def.is_default {
@@ -616,6 +656,16 @@ pub(super) fn apply_create_style(
         part_id: part.part_id.clone(),
         content_type: part.content_type.clone(),
         root: part.root.with_children(sorted),
+    };
+    let updated_part = if def.redact.is_some() {
+        crate::ops::formatting::ensure_root_typography_namespaces(
+            updated_part,
+            &prefixes,
+            false,
+            true,
+        )
+    } else {
+        updated_part
     };
     let updated_part = if def.typography == Default::default() {
         updated_part

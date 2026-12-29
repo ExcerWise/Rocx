@@ -55,6 +55,7 @@ pub(in crate::ui) fn verify_dialog_builders_in_app(cx: &mut App) {
         verify_privacy_clean_copy_and_redaction(ws, root.path(), cx);
         verify_save_loss_dialogs_and_mnemonics(ws, root.path(), cx);
         verify_find_sync_and_merge_diagnostics(ws, root.path(), cx);
+        verify_proofing_tab_and_shared_find_history(ws, cx);
 
         ws.state.pending_export_loss = None;
         ws.state.chrome.active_dialog = ActiveDialog::BatchExport;
@@ -185,7 +186,7 @@ fn verify_privacy_clean_copy_and_redaction(
             .is_some_and(|msg| msg.contains("(0)"))
     );
 
-    ws.state.chrome.active_dialog = ActiveDialog::Redaction;
+    ws.state.chrome.active_panel = crate::state::ActivePanel::Redaction;
     ws.state
         .session
         .execute_command(rocx_commands::CommandRequest::new(
@@ -215,12 +216,25 @@ fn verify_privacy_clean_copy_and_redaction(
     ws.dialog_host
         .redaction
         .sync_marks_from_session(&ws.state.session);
-    let (body, _) = build_dialog_content_and_footer(ws, ActiveDialog::Redaction, weak, cat, cx);
-    assert!(!body.is_empty());
-    assert_eq!(
-        ws.state.session.redaction_eligibility().unwrap(),
-        (true, 13, 0)
-    );
+    let (can_apply, excluded_rects, excluded_nodes) =
+        ws.state.session.redaction_eligibility().unwrap();
+    assert_eq!((can_apply, excluded_rects, excluded_nodes), (true, 13, 0));
+    let pane_props = crate::ui::redaction_pane::RedactionPaneProps {
+        dialog_host: &ws.dialog_host,
+        style_redacted: ws.state.session.style_redacted_paragraphs(),
+        mark_summaries: crate::ui::redaction_pane::build_mark_summaries(
+            ws.state.session.package(),
+            ws.state.session.redaction_marks(),
+            cat,
+        ),
+        can_mark_selection: false,
+        show_preview: ws.state.chrome.show_redaction_preview,
+        can_apply,
+        excluded_rects: excluded_rects as u64,
+        excluded_nodes: excluded_nodes as u64,
+        weak,
+    };
+    let _body = crate::ui::redaction_pane::render_redaction_pane_body(&pane_props, cat, cx);
     super::super::privacy_dialogs::privacy::execute_apply_redactions_command(ws, cat, cx);
     assert!(ws.dialog_host.redaction.status_message.is_some());
     assert_eq!(
@@ -498,4 +512,104 @@ fn verify_batch_retry(
     assert_eq!(ws.dialog_host.batch_export.report.written.len(), 2);
     assert_eq!(std::fs::read(&existing).unwrap(), b"external edit");
     assert!(blocked.is_file());
+}
+
+fn verify_proofing_tab_and_shared_find_history(
+    ws: &mut AppWorkspaceView,
+    cx: &mut gpui_kit::Context<AppWorkspaceView>,
+) {
+    let cat = catalog(Locale::En);
+    let weak = cx.entity().downgrade();
+
+    // 1. Proofing tab uses a single-column vertical list (Grammar & Style Rules below dicts).
+    ws.dialog_host.settings =
+        super::super::shell_dialogs::SettingsDialogState::from_state(&ws.state);
+    ws.dialog_host.settings.tab = super::super::shell_dialogs::SettingsTab::Proofing;
+    ws.dialog_host
+        .settings
+        .dictionary_packs
+        .push(rocx_contracts::DictionaryPackInfo {
+            language: "pt-BR".to_owned(),
+            source: rocx_contracts::DictionaryPackSource::User,
+            word_count: 1234,
+            has_hyphenation: true,
+            has_thesaurus: true,
+        });
+    ws.dialog_host.settings.pack_catalog_open = false;
+    let closed_items = super::super::shell_dialogs::build_settings_proofing_tab(ws, &weak, cat, cx);
+    assert!(
+        closed_items.len() > 2,
+        "Proofing tab must stack sections vertically in one column, got {} top-level items",
+        closed_items.len()
+    );
+    ws.dialog_host.settings.pack_catalog_open = true;
+    let open_items = super::super::shell_dialogs::build_settings_proofing_tab(ws, &weak, cat, cx);
+    assert!(
+        open_items.len() > closed_items.len(),
+        "Opening pack catalog should append catalog rows directly in the single-column Proofing tab"
+    );
+    ws.dialog_host.settings.pack_catalog_open = false;
+
+    // 2. Navigation Pane Find shares recent_find_queries with the Find & Replace dialog.
+    ws.state
+        .session
+        .execute_command(rocx_commands::CommandRequest::new(
+            rocx_contracts::CommandId::new("edit.insertText").unwrap(),
+            serde_json::json!({ "text": "hello world alpha beta hello" }),
+        ))
+        .expect("insert searchable text");
+    ws.state
+        .chrome
+        .feature_visibility
+        .set_enabled(crate::feature_groups::FeatureGroup::Reviewing, true);
+    ws.state.chrome.active_panel = ActivePanel::Navigation;
+    ws.nav_tab = crate::ui::NavigationTabKind::Find;
+    ws.state.settings.recent_find_queries.clear();
+
+    // Empty query is never recorded.
+    ws.find_query.clear();
+    assert!(!ws.record_nav_find_history());
+    assert!(ws.state.settings.recent_find_queries.is_empty());
+
+    // Pressing Enter / stepping records query and persists to settings.json; repeating returns false.
+    ws.find_query = "hello".to_owned();
+    ws.find_key = None;
+    ws.step_find_match(1, cx);
+    assert_eq!(ws.state.settings.recent_find_queries, vec!["hello"]);
+    assert!(!ws.record_nav_find_history());
+    let reloaded = DesktopSettings::load(&ws.state.profile.settings_path()).expect("load settings");
+    assert_eq!(reloaded.recent_find_queries, vec!["hello"]);
+
+    // Clicking a live match card records the active query in shared history.
+    ws.find_query = "world".to_owned();
+    ws.find_key = None;
+    let doc_id = ws.state.session.document_id().clone();
+    let rev = ws.state.session.store().revision();
+    ws.sync_find_matches(doc_id.clone(), rev);
+    assert!(!ws.find_matches.is_empty());
+    ws.jump_to_find_index(0, cx);
+    assert_eq!(
+        ws.state.settings.recent_find_queries,
+        vec!["world", "hello"]
+    );
+
+    // Find & Replace dialog writes into the exact same recent_find_queries list.
+    ws.dialog_host.find_replace.find_text = "alpha".to_owned();
+    super::super::find_replace::record_find_replace_history(ws, false);
+    assert_eq!(
+        ws.state.settings.recent_find_queries,
+        vec!["alpha", "world", "hello"]
+    );
+
+    // Selecting a history entry updates nav find state, promotes it to index 0, and refreshes hits.
+    ws.apply_nav_find_history_query_state("hello".to_owned());
+    assert_eq!(ws.find_query, "hello");
+    assert!(ws.find_key.is_none());
+    assert_eq!(ws.active_find_index, 0);
+    assert_eq!(
+        ws.state.settings.recent_find_queries,
+        vec!["hello", "alpha", "world"]
+    );
+    ws.sync_find_matches(doc_id, rev);
+    assert_eq!(ws.find_matches.len(), 2);
 }

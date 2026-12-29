@@ -1459,14 +1459,16 @@
       "tracking": "Sledování změn",
       "changes": "Změny",
       "compare": "Porovnat",
-      "history": "Historie"
+      "history": "Historie",
+      "redaction": "Začernění"
     }
   },
   "classicMenu": {
     "review": "Revize"
   },
   "classicToolbar": {
-    "reviewing": "Kontrola"
+    "reviewing": "Kontrola",
+    "redaction": "Panel začernění"
   },
   "compare": {
     "title": "Srovnání dokumentů",

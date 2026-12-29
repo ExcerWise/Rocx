@@ -237,14 +237,15 @@ fn canvas_redaction_preview_injects_paint_options() {
     let layout = state.session.ensure_layout().unwrap().clone();
     let pkg = state.session.package().clone();
 
+    state.chrome.show_redaction_preview = false;
     let mut opts_off = canvas_paint_options_for_package(&state, &pkg);
-    apply_redaction_preview_to_paint_options(&mut opts_off, &state, &layout, &pkg, false);
+    apply_redaction_preview_to_paint_options(&mut opts_off, &state, &layout, &pkg);
     assert!(!opts_off.redaction_preview_mode);
     assert!(opts_off.redaction_rects.is_empty());
 
     state.chrome.show_redaction_preview = true;
     let mut opts_on = canvas_paint_options_for_package(&state, &pkg);
-    apply_redaction_preview_to_paint_options(&mut opts_on, &state, &layout, &pkg, true);
+    apply_redaction_preview_to_paint_options(&mut opts_on, &state, &layout, &pkg);
     assert!(opts_on.redaction_preview_mode);
     assert_eq!(opts_on.redaction_rects.len(), 1);
 
@@ -254,9 +255,52 @@ fn canvas_redaction_preview_injects_paint_options() {
         .expect("paint redacted preview");
     assert!(
         redacted_pages[0].commands.len() > base_pages[0].commands.len(),
-        "redaction preview overlay should append hatched overlay display commands"
+        "redaction preview overlay should append reddish overlay display commands"
     );
     let _ = Rgba8::WHITE;
+
+    // Style-redacted paragraphs must also paint in preview mode when manual marks are empty.
+    state
+        .session
+        .execute_command(CommandRequest::new(
+            CommandId::new("redact.clearMarks").unwrap(),
+            serde_json::json!({}),
+        ))
+        .unwrap();
+    state
+        .session
+        .execute_command(CommandRequest::new(
+            CommandId::new("style.create").unwrap(),
+            serde_json::json!({
+                "styleId": "AutoSecret",
+                "name": "Auto Secret",
+                "kind": "paragraph",
+                "basedOn": "Normal",
+                "redact": true
+            }),
+        ))
+        .unwrap();
+    let p0 = state.session.store().body().index().paragraphs()[0];
+    state
+        .session
+        .transact_story(
+            rocx_store::StoryScope::Body,
+            [rocx_store::TreeDocOp::SetParagraphProperties {
+                paragraph_id: p0,
+                properties: vec![rocx_store::OoxmlProperty::val("pStyle", "AutoSecret")],
+                suppress_line_numbers: None,
+                suppress_auto_hyphens: None,
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .unwrap();
+    let style_layout = state.session.ensure_layout().unwrap().clone();
+    let style_pkg = state.session.package().clone();
+    let mut style_opts = canvas_paint_options_for_package(&state, &style_pkg);
+    apply_redaction_preview_to_paint_options(&mut style_opts, &state, &style_layout, &style_pkg);
+    assert!(state.session.redaction_marks().is_empty());
+    assert!(style_opts.redaction_preview_mode);
+    assert!(!style_opts.redaction_rects.is_empty());
 }
 
 #[test]

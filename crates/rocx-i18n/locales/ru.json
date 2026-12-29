@@ -1459,14 +1459,16 @@
       "tracking": "Отслеживание",
       "changes": "Изменения",
       "compare": "Сравнить",
-      "history": "История"
+      "history": "История",
+      "redaction": "Редактирование"
     }
   },
   "classicMenu": {
     "review": "Рецензирование"
   },
   "classicToolbar": {
-    "reviewing": "Панель «Рецензирование»"
+    "reviewing": "Панель «Рецензирование»",
+    "redaction": "Панель скрытия данных"
   },
   "compare": {
     "title": "Сравнить документы",

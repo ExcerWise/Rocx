@@ -232,7 +232,7 @@ pub(in super::super) fn option_pill_with_icon_and_mnemonic(
 }
 
 #[must_use]
-pub(in super::super) const fn dropdown_scroll_max_height(option_count: usize) -> Option<f32> {
+pub(crate) const fn dropdown_scroll_max_height(option_count: usize) -> Option<f32> {
     if option_count > DROPDOWN_SCROLL_THRESHOLD {
         Some(DROPDOWN_MAX_HEIGHT_PX)
     } else {
@@ -241,7 +241,7 @@ pub(in super::super) const fn dropdown_scroll_max_height(option_count: usize) ->
 }
 
 #[must_use]
-pub(in super::super) const fn dropdown_item_right_padding(option_count: usize) -> f32 {
+pub(crate) const fn dropdown_item_right_padding(option_count: usize) -> f32 {
     if dropdown_scroll_max_height(option_count).is_some() {
         DROPDOWN_SCROLLBAR_GUTTER_PX
     } else {

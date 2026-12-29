@@ -1459,14 +1459,16 @@
       "tracking": "Sledilo",
       "changes": "Spremembe",
       "compare": "Primerjava",
-      "history": "Zgodovina"
+      "history": "Zgodovina",
+      "redaction": "Prikrivanje"
     }
   },
   "classicMenu": {
     "review": "Pregled"
   },
   "classicToolbar": {
-    "reviewing": "Pregled orodja"
+    "reviewing": "Pregled orodja",
+    "redaction": "Orodna vrstica za prikrivanje"
   },
   "compare": {
     "title": "Primerjajte dokumente",

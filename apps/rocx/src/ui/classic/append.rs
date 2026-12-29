@@ -513,10 +513,15 @@ pub(super) fn append_view_toolbars_submenu(
     let show_standard = data.show_standard;
     let show_formatting = data.show_formatting;
     let show_reviewing = data.show_reviewing;
+    let show_redaction = data.show_redaction;
     let allow_reviewing = data.feature_visibility.is_enabled(FeatureGroup::Reviewing);
+    let allow_redaction = data
+        .feature_visibility
+        .is_enabled(FeatureGroup::SecurityPrivacy);
     let std_label = data.toolbar_standard_label.clone();
     let fmt_label = data.toolbar_formatting_label.clone();
     let rev_label = data.toolbar_reviewing_label.clone();
+    let red_label = data.toolbar_redaction_label.clone();
     let reset_label = data.toolbar_reset_positions_label.clone();
     let on_toggle = Rc::clone(&data.on_toggle_toolbar);
     let on_reset = Rc::clone(&data.on_reset_toolbar_rows);
@@ -525,6 +530,7 @@ pub(super) fn append_view_toolbars_submenu(
             let toggle_std = Rc::clone(&on_toggle);
             let toggle_fmt = Rc::clone(&on_toggle);
             let toggle_rev = Rc::clone(&on_toggle);
+            let toggle_red = Rc::clone(&on_toggle);
             let reset_cb = Rc::clone(&on_reset);
             let mut popup = sub
                 .item(
@@ -547,6 +553,15 @@ pub(super) fn append_view_toolbars_submenu(
                         .checked(show_reviewing)
                         .on_click(move |_, win, app| {
                             toggle_rev(ClassicToolbarKind::Reviewing, win, app);
+                        }),
+                );
+            }
+            if allow_redaction {
+                popup = popup.item(
+                    PopupMenuItem::new(red_label.clone())
+                        .checked(show_redaction)
+                        .on_click(move |_, win, app| {
+                            toggle_red(ClassicToolbarKind::Redaction, win, app);
                         }),
                 );
             }

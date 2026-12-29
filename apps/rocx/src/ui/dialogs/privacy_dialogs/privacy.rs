@@ -461,7 +461,7 @@ pub(in super::super) fn build_privacy_inspector_dialog(
     )
 }
 
-pub(in super::super) fn execute_redact_command(
+pub(crate) fn execute_redact_command(
     ws: &mut AppWorkspaceView,
     cmd_result: Result<CommandRequest, String>,
     success_msg: Option<String>,
@@ -494,7 +494,7 @@ pub(in super::super) fn execute_redact_command(
     cx.notify();
 }
 
-pub(in super::super) fn execute_apply_redactions_command(
+pub(crate) fn execute_apply_redactions_command(
     ws: &mut AppWorkspaceView,
     cat: &Catalog,
     cx: &mut Context<AppWorkspaceView>,
@@ -641,7 +641,7 @@ fn clean_copy(
     .detach();
 }
 
-pub(in super::super) fn exclusions(cat: &Catalog, rects: u64, nodes: u64) -> String {
+pub(crate) fn exclusions(cat: &Catalog, rects: u64, nodes: u64) -> String {
     let mut result = Vec::new();
     if rects != 0 {
         result.push(format!(

@@ -701,6 +701,7 @@ pub(super) fn layout_vertical_cell_blocks(
                 keep_next: p.para_style.keep_next(),
                 keep_lines: p.para_style.keep_lines(),
                 page_break_before: p.para_style.page_break_before(),
+                redacted: p.para_style.redacted(),
                 vertical_mode: v_mode,
                 sdt_controls: Arc::from(Vec::new()),
             };
@@ -748,6 +749,7 @@ pub(super) fn layout_vertical_cell_blocks(
                 keep_next: p.para_style.keep_next(),
                 keep_lines: p.para_style.keep_lines(),
                 page_break_before: p.para_style.page_break_before(),
+                redacted: p.para_style.redacted(),
                 vertical_mode: v_mode,
                 sdt_controls: Arc::from(Vec::new()),
             };

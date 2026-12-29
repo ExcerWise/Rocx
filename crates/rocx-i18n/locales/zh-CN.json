@@ -1459,14 +1459,16 @@
       "tracking": "修订",
       "changes": "更改",
       "compare": "比较",
-      "history": "历史记录"
+      "history": "历史记录",
+      "redaction": "密文"
     }
   },
   "classicMenu": {
     "review": "审阅"
   },
   "classicToolbar": {
-    "reviewing": "审阅工具栏"
+    "reviewing": "审阅工具栏",
+    "redaction": "密文工具栏"
   },
   "compare": {
     "title": "比较文档",

@@ -470,6 +470,8 @@ pub struct DesktopSettings {
     pub show_classic_standard_toolbar: bool,
     pub show_classic_formatting_toolbar: bool,
     pub show_classic_reviewing_toolbar: bool,
+    #[serde(default = "default_show_classic_redaction_toolbar")]
+    pub show_classic_redaction_toolbar: bool,
     #[serde(default = "crate::ui::classic::default_classic_toolbar_rows")]
     pub classic_toolbar_rows: Vec<Vec<String>>,
     pub reviewer_author: Option<String>,
@@ -527,6 +529,10 @@ pub struct DesktopSettings {
     pub dismissed_update_version: Option<String>,
 }
 
+const fn default_show_classic_redaction_toolbar() -> bool {
+    true
+}
+
 impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
@@ -564,6 +570,7 @@ impl Default for DesktopSettings {
             show_classic_standard_toolbar: true,
             show_classic_formatting_toolbar: true,
             show_classic_reviewing_toolbar: false,
+            show_classic_redaction_toolbar: true,
             classic_toolbar_rows: crate::ui::classic::default_classic_toolbar_rows(),
             reviewer_author: None,
             recent_files: Vec::new(),

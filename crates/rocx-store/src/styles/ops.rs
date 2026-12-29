@@ -68,6 +68,9 @@ pub struct StylePatch {
     pub p_tabs: Option<Vec<TabStopWrite>>,
     /// `None` keeps existing `<w:numPr>`; `Some(None)` removes it; `Some(Some(n))` replaces it.
     pub p_num_pr: Option<Option<StyleNumPr>>,
+    /// `None` preserves existing `<rocx:redact/>`; `Some(None)` removes it; `Some(Some(b))` sets it.
+    #[serde(default)]
+    pub redact: Option<Option<bool>>,
 }
 
 /// Partial patch applied to a table style (`w:type="table"`) or conditional `<w:tblStylePr>`.
@@ -226,6 +229,8 @@ struct StylePPrPatchRef<'a> {
     p_borders: Option<&'a [BorderEdgeWrite]>,
     p_tabs: Option<&'a [TabStopWrite]>,
     p_num_pr: Option<Option<&'a StyleNumPr>>,
+    redact: Option<Option<bool>>,
+    rocx_prefix: &'a str,
 }
 
 /// Imports styles (including transitive `basedOn`/`next`/`link` dependencies) and optional

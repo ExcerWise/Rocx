@@ -527,7 +527,7 @@ pub(super) fn find_nonempty_prefix(
         .map_or_else(|| fallback.to_owned(), |b| b.prefix.clone())
 }
 
-pub(super) fn resolve_typography_prefixes(root: &OoxmlElement) -> TypographyPrefixes {
+pub(crate) fn resolve_typography_prefixes(root: &OoxmlElement) -> TypographyPrefixes {
     TypographyPrefixes {
         w14: find_nonempty_prefix(root, &XmlNamespace::W14, "w14"),
         rocx: find_nonempty_prefix(root, &XmlNamespace::from_uri(ROCX_EXT_NS), "rocx"),
@@ -535,7 +535,7 @@ pub(super) fn resolve_typography_prefixes(root: &OoxmlElement) -> TypographyPref
     }
 }
 
-pub(super) fn build_prefixed_elem(
+pub(crate) fn build_prefixed_elem(
     alloc: &mut NodeIdAllocator,
     prefix: &str,
     ns: XmlNamespace,

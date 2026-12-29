@@ -69,6 +69,7 @@ impl AppWorkspaceView {
         let w_case = weak.clone();
         let w_word = weak.clone();
         let w_mode = weak.clone();
+        let w_find_hist = weak.clone();
         let w_regex_help = weak.clone();
         let w_comments = weak.clone();
         let w_imp = weak.clone();
@@ -85,6 +86,32 @@ impl AppWorkspaceView {
         let zotero_pane_props = crate::ui::zotero_pane::ZoteroPaneProps {
             zotero: &self.dialog_host.zotero,
             weak: weak.clone(),
+        };
+        let redaction_pane_props = {
+            let can_mark_selection = rocx_contracts::CommandId::new("redact.addSelection")
+                .ok()
+                .is_some_and(|cmd| self.state.session.can_execute(&cmd).enabled);
+            let (can_apply, excluded_rects, excluded_nodes) = self
+                .state
+                .session
+                .redaction_eligibility()
+                .unwrap_or((false, 0, 0));
+            let cat = catalog(self.state.session.locale());
+            crate::ui::redaction_pane::RedactionPaneProps {
+                dialog_host: &self.dialog_host,
+                style_redacted: self.state.session.style_redacted_paragraphs(),
+                mark_summaries: crate::ui::redaction_pane::build_mark_summaries(
+                    self.state.session.package(),
+                    self.state.session.redaction_marks(),
+                    cat,
+                ),
+                can_mark_selection,
+                show_preview: self.state.chrome.show_redaction_preview,
+                can_apply,
+                excluded_rects: excluded_rects as u64,
+                excluded_nodes: excluded_nodes as u64,
+                weak: weak.clone(),
+            }
         };
         let edition_side_pane_props = crate::ui::edition_side_pane::EditionSidePaneProps {
             descriptor: edition_panel_desc.as_ref(),
@@ -134,6 +161,7 @@ impl AppWorkspaceView {
             table_pane: &table_props,
             edition_side_pane: &edition_side_pane_props,
             zotero_pane: &zotero_pane_props,
+            redaction_pane: &redaction_pane_props,
             on_slot: Rc::clone(&inputs.on_slot),
             on_pane_command: Rc::new(move |cmd_str, params, window, app| {
                 let _ = w_pane_cmd.update(app, |view, cx| {
@@ -212,6 +240,11 @@ impl AppWorkspaceView {
                     view.find_match_mode = mode;
                     view.find_key = None;
                     cx.notify();
+                });
+            }),
+            on_select_find_history: Rc::new(move |query, window, app| {
+                let _ = w_find_hist.update(app, |view, cx| {
+                    view.select_nav_find_history_query(query, window, cx);
                 });
             }),
             on_open_regex_help: Rc::new(move |window, app| {

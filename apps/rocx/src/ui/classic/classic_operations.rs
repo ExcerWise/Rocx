@@ -61,6 +61,11 @@ pub fn toggle_classic_toolbar_visibility(
                 !state.chrome.show_classic_reviewing_toolbar;
             state.chrome.show_classic_reviewing_toolbar
         }
+        ClassicToolbarKind::Redaction => {
+            state.chrome.show_classic_redaction_toolbar =
+                !state.chrome.show_classic_redaction_toolbar;
+            state.chrome.show_classic_redaction_toolbar
+        }
     };
     let _ = state.sync_and_persist_settings();
     new_visible
@@ -85,6 +90,7 @@ pub fn all_classic_menu_label_keys() -> Vec<&'static str> {
         "classicMenu.toolbarStandard",
         "classicMenu.toolbarFormatting",
         "classicToolbar.reviewing",
+        "classicToolbar.redaction",
         "review.allMarkup",
         "review.simpleMarkup",
         "review.noMarkup",

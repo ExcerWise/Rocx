@@ -67,7 +67,7 @@ fn classic_menus_and_toolbars_project_identical_slot_states_to_modern_ribbon() {
     assert!(menus.iter().any(|m| m.id.eq_ignore_ascii_case("review")));
 
     let toolbar_ids: Vec<&str> = toolbars.iter().map(|t| t.id).collect();
-    assert_eq!(toolbar_ids, vec!["standard", "formatting"]);
+    assert_eq!(toolbar_ids, vec!["standard", "formatting", "redaction"]);
 
     let mut ribbon_states: BTreeMap<String, SlotState> = BTreeMap::new();
     for tab in &ribbon {
@@ -136,7 +136,7 @@ fn classic_toolbar_visibility_toggles_standard_and_formatting_bars_independently
             .iter()
             .map(|t| t.id)
             .collect::<Vec<_>>(),
-        vec!["standard", "formatting"]
+        vec!["standard", "formatting", "redaction"]
     );
 
     let std_visible = toggle_classic_toolbar_visibility(&mut state, ClassicToolbarKind::Standard);
@@ -148,7 +148,7 @@ fn classic_toolbar_visibility_toggles_standard_and_formatting_bars_independently
             .iter()
             .map(|t| t.id)
             .collect::<Vec<_>>(),
-        vec!["formatting"]
+        vec!["formatting", "redaction"]
     );
 
     let reloaded_1 = DesktopSettings::load(&profile.settings_path()).expect("reload 1");
@@ -157,11 +157,26 @@ fn classic_toolbar_visibility_toggles_standard_and_formatting_bars_independently
 
     let fmt_visible = toggle_classic_toolbar_visibility(&mut state, ClassicToolbarKind::Formatting);
     assert!(!fmt_visible);
-    assert!(visible_classic_toolbars(&state.session, &state.chrome).is_empty());
+    assert_eq!(
+        visible_classic_toolbars(&state.session, &state.chrome)
+            .iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>(),
+        vec!["redaction"]
+    );
 
     let reloaded_2 = DesktopSettings::load(&profile.settings_path()).expect("reload 2");
     assert!(!reloaded_2.show_classic_standard_toolbar);
     assert!(!reloaded_2.show_classic_formatting_toolbar);
+    assert!(reloaded_2.show_classic_redaction_toolbar);
+
+    let redact_visible =
+        toggle_classic_toolbar_visibility(&mut state, ClassicToolbarKind::Redaction);
+    assert!(!redact_visible);
+    assert!(visible_classic_toolbars(&state.session, &state.chrome).is_empty());
+
+    let reloaded_3 = DesktopSettings::load(&profile.settings_path()).expect("reload 3");
+    assert!(!reloaded_3.show_classic_redaction_toolbar);
 
     let std_restored = toggle_classic_toolbar_visibility(&mut state, ClassicToolbarKind::Standard);
     assert!(std_restored);
@@ -617,6 +632,49 @@ fn classic_review_menu_and_reviewing_toolbar_toggle_and_wrap_at_ten_menus() {
     assert!(!reloaded_off.show_classic_reviewing_toolbar);
 
     all_classic_menu_and_submenu_labels_resolve_non_missing_across_all_14_locales();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn classic_redaction_toolbar_defaults_visible_and_toggles_with_persistence() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("rocx-classic-red-{nanos}"));
+    let profile = ProfilePaths::from_root(root.clone());
+    let settings = profile.ensure_initialized().expect("init profile");
+    let session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    let mut state = DocumentWindowState::from_startup(
+        session,
+        profile.clone(),
+        settings,
+        TemplateUpdateOutcome::NoAttachedTemplate,
+        false,
+    );
+
+    assert!(state.chrome.show_classic_redaction_toolbar);
+    assert!(
+        visible_classic_toolbars(&state.session, &state.chrome)
+            .iter()
+            .any(|tb| tb.id == "redaction")
+    );
+    assert!(
+        HostChromeRouter::slot_state(&state.session, &state.chrome, "review.redactPreview").enabled
+    );
+    assert!(
+        HostChromeRouter::slot_state(&state.session, &state.chrome, "review.redactPreview").active
+    );
+
+    let hidden = toggle_classic_toolbar_visibility(&mut state, ClassicToolbarKind::Redaction);
+    assert!(!hidden);
+    let reloaded_off = DesktopSettings::load(&profile.settings_path()).expect("reload off");
+    assert!(!reloaded_off.show_classic_redaction_toolbar);
+
+    let shown = toggle_classic_toolbar_visibility(&mut state, ClassicToolbarKind::Redaction);
+    assert!(shown);
+    let reloaded_on = DesktopSettings::load(&profile.settings_path()).expect("reload on");
+    assert!(reloaded_on.show_classic_redaction_toolbar);
     let _ = std::fs::remove_dir_all(&root);
 }
 

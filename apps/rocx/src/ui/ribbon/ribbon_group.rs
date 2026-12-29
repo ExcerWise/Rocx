@@ -276,6 +276,7 @@ pub fn ribbon_group_layout_spec(group_id: &str) -> Option<&'static [RibbonItemSp
         "references.master" => REFERENCES_MASTER_LAYOUT,
         "review.comments" => REVIEW_COMMENTS_LAYOUT,
         "review.tracking" => REVIEW_TRACKING_LAYOUT,
+        "review.redaction" => REVIEW_REDACTION_LAYOUT,
         "review.changes" => REVIEW_CHANGES_LAYOUT,
         "review.compare" => REVIEW_COMPARE_LAYOUT,
         "review.history" => REVIEW_HISTORY_LAYOUT,

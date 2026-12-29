@@ -112,6 +112,8 @@ pub type PathCallback = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 pub type NavTabCallback = Rc<dyn Fn(NavigationTabKind, &mut Window, &mut App)>;
 /// Callback selecting the match mode in Navigation Quick Find.
 pub type FindMatchModeCallback = Rc<dyn Fn(FindMatchMode, &mut Window, &mut App)>;
+/// Callback selecting a query from the shared Find history in Navigation Quick Find.
+pub type FindHistorySelectCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 /// Callback taking a document paragraph node ID.
 pub type NodeIdCallback = Rc<dyn Fn(NodeId, &mut Window, &mut App)>;
 /// Callback taking a zero-based list or page index.
@@ -424,9 +426,9 @@ use self::tab_layouts::{
     REFERENCES_CAPTIONS_LAYOUT, REFERENCES_CITATIONS_LAYOUT, REFERENCES_FOOTNOTES_LAYOUT,
     REFERENCES_INDEX_LAYOUT, REFERENCES_MASTER_LAYOUT, REFERENCES_TOC_LAYOUT,
     REFERENCES_ZOTERO_LAYOUT, REVIEW_CHANGES_LAYOUT, REVIEW_COMMENTS_LAYOUT, REVIEW_COMPARE_LAYOUT,
-    REVIEW_HISTORY_LAYOUT, REVIEW_TRACKING_LAYOUT, TOOLS_MASTER_LAYOUT, TOOLS_PROOFING_LAYOUT,
-    TOOLS_SETTINGS_LAYOUT, TOOLS_UTILITIES_LAYOUT, VIEW_APPEARANCE_LAYOUT, VIEW_SHOW_LAYOUT,
-    VIEW_VIEWS_LAYOUT, VIEW_WINDOW_LAYOUT, VIEW_ZOOM_LAYOUT,
+    REVIEW_HISTORY_LAYOUT, REVIEW_REDACTION_LAYOUT, REVIEW_TRACKING_LAYOUT, TOOLS_MASTER_LAYOUT,
+    TOOLS_PROOFING_LAYOUT, TOOLS_SETTINGS_LAYOUT, TOOLS_UTILITIES_LAYOUT, VIEW_APPEARANCE_LAYOUT,
+    VIEW_SHOW_LAYOUT, VIEW_VIEWS_LAYOUT, VIEW_WINDOW_LAYOUT, VIEW_ZOOM_LAYOUT,
 };
 
 mod contextual_layouts;
@@ -520,6 +522,7 @@ pub struct SidePaneProps<'a> {
     pub table_pane: &'a TablePaneProps<'a>,
     pub edition_side_pane: &'a crate::ui::edition_side_pane::EditionSidePaneProps<'a>,
     pub zotero_pane: &'a crate::ui::zotero_pane::ZoteroPaneProps<'a>,
+    pub(crate) redaction_pane: &'a crate::ui::redaction_pane::RedactionPaneProps<'a>,
     pub on_slot: SlotDispatcher,
     pub on_pane_command: PaneCommandDispatcher,
     pub on_select_styles_filter: StylesFilterCallback,
@@ -536,6 +539,7 @@ pub struct SidePaneProps<'a> {
     pub on_toggle_match_case: CustomUiDispatcher,
     pub on_toggle_whole_word: CustomUiDispatcher,
     pub on_select_find_match_mode: FindMatchModeCallback,
+    pub on_select_find_history: FindHistorySelectCallback,
     pub on_open_regex_help: CustomUiDispatcher,
     pub on_toggle_find_search_comments: CustomUiDispatcher,
     pub on_import_styles: CustomUiDispatcher,
@@ -577,7 +581,8 @@ impl SidePaneLogicalDividerEdge {
             | ActivePanel::ImageSettings
             | ActivePanel::TableSettings
             | ActivePanel::EditionSidePanel
-            | ActivePanel::Zotero => Some(Self::Start),
+            | ActivePanel::Zotero
+            | ActivePanel::Redaction => Some(Self::Start),
         }
     }
 

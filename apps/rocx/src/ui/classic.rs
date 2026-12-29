@@ -70,6 +70,7 @@ pub enum ClassicToolbarKind {
     Standard = 0,
     Formatting = 1,
     Reviewing = 2,
+    Redaction = 3,
 }
 
 /// Outcome of a keyboard or pointer navigation step on the Classic top menu bar.
@@ -453,12 +454,14 @@ pub(crate) struct ClassicMenuBuildData {
     pub show_standard: bool,
     pub show_formatting: bool,
     pub show_reviewing: bool,
+    pub show_redaction: bool,
     pub manage_styles_label: String,
     pub manage_styles_enabled: bool,
     pub toolbars_label: String,
     pub toolbar_standard_label: String,
     pub toolbar_formatting_label: String,
     pub toolbar_reviewing_label: String,
+    pub toolbar_redaction_label: String,
     pub toolbar_reset_positions_label: String,
     pub recent_label: String,
     pub save_template_label: String,
@@ -529,6 +532,7 @@ impl ClassicMenuBuildData {
             show_standard: state.chrome.show_classic_standard_toolbar,
             show_formatting: state.chrome.show_classic_formatting_toolbar,
             show_reviewing: state.chrome.show_classic_reviewing_toolbar,
+            show_redaction: state.chrome.show_classic_redaction_toolbar,
             manage_styles_label: cat.translate("stylesDialog.manageStyles"),
             manage_styles_enabled: HostChromeRouter::slot_state(
                 &state.session,
@@ -540,6 +544,7 @@ impl ClassicMenuBuildData {
             toolbar_standard_label: cat.translate("classicMenu.toolbarStandard"),
             toolbar_formatting_label: cat.translate("classicMenu.toolbarFormatting"),
             toolbar_reviewing_label: cat.translate("classicToolbar.reviewing"),
+            toolbar_redaction_label: cat.translate("classicToolbar.redaction"),
             toolbar_reset_positions_label: cat.translate("classicMenu.resetToolbarPositions"),
             recent_label: cat.translate("desktop.recentFiles"),
             save_template_label: cat.translate("desktop.saveAsTemplate"),

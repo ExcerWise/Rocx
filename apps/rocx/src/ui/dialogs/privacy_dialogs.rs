@@ -5,23 +5,21 @@ use std::path::Path;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement as _, SharedString, Styled as _,
-    WeakEntity, px,
+    AnyElement, App, Context, IntoElement, ParentElement as _, Styled as _, WeakEntity, px,
 };
 use rocx_commands::{CommandRequest, EditorSession};
 use rocx_contracts::{
     CommandId, PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport, RedactionMark,
-    RedactionPdfOptions, RedactionStyle, RedactionTarget,
+    RedactionPdfOptions, RedactionStyle,
 };
 use rocx_i18n::Catalog;
 use serde_json::{Value, json};
 
 use crate::ui::AppWorkspaceView;
 use crate::ui::dialogs::{
-    close_active_modal, error_banner, fmt_key, form_row, info_banner, input_control,
-    render_checkbox_line, render_radio_selector, section_heading,
+    close_active_modal, error_banner, fmt_key, info_banner, render_checkbox_line,
 };
 use crate::ui::slot_widgets::lucide_15_icon;
 
@@ -125,6 +123,7 @@ pub struct RedactionDialogState {
     pub strip_all_metadata: bool,
     pub marks: Vec<RedactionMark>,
     pub show_preview: bool,
+    pub area_expanded: bool,
     pub status_message: Option<String>,
     pub validation_error: Option<String>,
 }
@@ -145,6 +144,7 @@ impl Default for RedactionDialogState {
             strip_all_metadata: true,
             marks: Vec::new(),
             show_preview: true,
+            area_expanded: false,
             status_message: None,
             validation_error: None,
         }
@@ -282,16 +282,13 @@ impl RedactionDialogState {
 pub(super) mod privacy;
 #[cfg(not(test))]
 mod privacy;
-pub(crate) use self::privacy::apply_picked_redacted_pdf_path;
-use self::privacy::execute_apply_redactions_command;
 #[cfg(test)]
 use self::privacy::privacy_custom_props_label;
-pub(super) use self::privacy::{
-    build_privacy_inspector_dialog, execute_privacy_strip_dialog, execute_redact_command,
+pub(crate) use self::privacy::{
+    apply_picked_redacted_pdf_path, exclusions as redaction_exclusions,
+    execute_apply_redactions_command, execute_redact_command,
 };
-
-mod redaction;
-pub(super) use self::redaction::build_redaction_dialog;
+pub(super) use self::privacy::{build_privacy_inspector_dialog, execute_privacy_strip_dialog};
 
 struct PrivacyFindingRowSpec {
     id: &'static str,

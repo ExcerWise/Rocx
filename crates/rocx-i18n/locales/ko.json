@@ -1460,14 +1460,16 @@
       "tracking": "변경 내용 추적",
       "changes": "변경 내용",
       "compare": "비교",
-      "history": "기록"
+      "history": "기록",
+      "redaction": "가리기"
     }
   },
   "classicMenu": {
     "review": "검토"
   },
   "classicToolbar": {
-    "reviewing": "검토 도구 모음"
+    "reviewing": "검토 도구 모음",
+    "redaction": "가리기 도구 모음"
   },
   "compare": {
     "title": "문서 비교",

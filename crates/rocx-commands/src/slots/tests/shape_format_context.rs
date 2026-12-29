@@ -439,6 +439,8 @@ fn m20_slots_have_dual_chrome_parity_and_sandbox_rejects_escapes() {
         ("review.merge", false),
         ("review.inspectPrivacy", false),
         ("review.redact", false),
+        ("review.redactSelection", false),
+        ("review.redactExportPdf", false),
     ];
 
     for (slot_id, is_export) in new_slots {

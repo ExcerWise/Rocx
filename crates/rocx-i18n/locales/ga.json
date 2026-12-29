@@ -1459,14 +1459,16 @@
       "tracking": "Treoiráil",
       "changes": "Athruithe",
       "compare": "Comparaigh",
-      "history": "Stairíocht"
+      "history": "Stairíocht",
+      "redaction": "Ceiltiú"
     }
   },
   "classicMenu": {
     "review": "Athbhreithniú"
   },
   "classicToolbar": {
-    "reviewing": "Barra Uirlisí Athbhreithnithe"
+    "reviewing": "Barra Uirlisí Athbhreithnithe",
+    "redaction": "Barra Uirlisí Ceiltithe"
   },
   "compare": {
     "title": "Cuir Cáipéisí i gComparáid",

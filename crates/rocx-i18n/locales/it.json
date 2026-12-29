@@ -1459,14 +1459,16 @@
       "tracking": "Tracciamento",
       "changes": "Modifiche",
       "compare": "Confronta",
-      "history": "Cronologia"
+      "history": "Cronologia",
+      "redaction": "Oscuramento"
     }
   },
   "classicMenu": {
     "review": "Revisione"
   },
   "classicToolbar": {
-    "reviewing": "Revisione"
+    "reviewing": "Revisione",
+    "redaction": "Barra Oscuramento"
   },
   "compare": {
     "title": "Confronto dei documenti",

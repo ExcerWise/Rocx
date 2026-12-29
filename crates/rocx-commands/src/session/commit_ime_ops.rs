@@ -106,13 +106,31 @@ pub(super) fn points_to_raster_pixels(pt: f64, scale: f64) -> Result<u32, Comman
 }
 
 /// Resolves queued [`RedactionMark`] entries against `layout` into `(page_index, rect_pt, style)`
-/// tuples covering paragraph ranges, block/table nodes, inline drawing spacers, floating anchors,
-/// and explicit page rectangles.
+/// tuples covering paragraph ranges, block/table nodes, content controls, inline drawing spacers,
+/// floating anchors, explicit page rectangles, and style-redacted paragraphs (using
+/// `RedactionStyle::Black` for style-redacted bars).
 #[must_use]
 pub fn resolve_redaction_rects_for_layout(
     layout: &DocumentLayout,
     main_part_id: &PartId,
     marks: &[RedactionMark],
+) -> Vec<(usize, Rect, RedactionStyle)> {
+    resolve_redaction_rects_for_layout_with_style(
+        layout,
+        main_part_id,
+        marks,
+        RedactionStyle::Black,
+    )
+}
+
+/// Resolves queued [`RedactionMark`] entries and style-redacted paragraphs against `layout`
+/// into `(page_index, rect_pt, style)` tuples.
+#[must_use]
+pub fn resolve_redaction_rects_for_layout_with_style(
+    layout: &DocumentLayout,
+    main_part_id: &PartId,
+    marks: &[RedactionMark],
+    style_redaction_bar: RedactionStyle,
 ) -> Vec<(usize, Rect, RedactionStyle)> {
     let mut out = Vec::new();
     for mark in marks {
@@ -169,7 +187,88 @@ pub fn resolve_redaction_rects_for_layout(
             }
         }
     }
+    for page in layout.pages.iter() {
+        let mut style_rects = Vec::new();
+        for col in page.columns.iter() {
+            collect_style_redacted_rects_in_slice(&col.blocks, page.page_index, &mut style_rects);
+        }
+        collect_style_redacted_rects_in_slice(&page.footnotes, page.page_index, &mut style_rects);
+        collect_style_redacted_rects_in_slice(&page.endnotes, page.page_index, &mut style_rects);
+        for hf in page.headers.iter().chain(page.footers.iter()) {
+            collect_style_redacted_rects_in_slice(&hf.blocks, page.page_index, &mut style_rects);
+        }
+        for anchor in page.floating_anchors.iter() {
+            if let Some(drawing) = &anchor.drawing {
+                collect_style_redacted_rects_in_slice(
+                    &drawing.textbox_blocks,
+                    page.page_index,
+                    &mut style_rects,
+                );
+            }
+        }
+        for (page_index, rect) in style_rects {
+            if rect.width() > 0.0 && rect.height() > 0.0 {
+                out.push((page_index, rect, style_redaction_bar));
+            }
+        }
+    }
     out
+}
+
+fn collect_style_redacted_rects_in_slice(
+    blocks: &[BlockBox],
+    page_index: usize,
+    out: &mut Vec<(usize, Rect)>,
+) {
+    for blk in blocks {
+        match blk {
+            BlockBox::Paragraph(para) => {
+                if para.redacted {
+                    if para.lines.is_empty() {
+                        let h = if para.empty_line_height_pt.is_finite()
+                            && para.empty_line_height_pt > 0.0
+                        {
+                            para.empty_line_height_pt.max(11.0)
+                        } else {
+                            11.0
+                        };
+                        let x0 = para.content_rect.x0;
+                        let x1 = para.content_rect.x1;
+                        let y0 = para.content_rect.y0;
+                        if x0.is_finite() && x1.is_finite() && y0.is_finite() && x1 > x0 {
+                            out.push((page_index, Rect::new(x0, y0, x1, y0 + h)));
+                        }
+                    } else {
+                        for line in para.lines.iter() {
+                            if line.rect.width() > 0.0 && line.rect.height() > 0.0 {
+                                out.push((page_index, line.rect));
+                            }
+                        }
+                    }
+                }
+                for line in para.lines.iter() {
+                    for spacer in line.spacers.iter() {
+                        if let rocx_layout::InlineSpacerKind::InlineDrawing(Some(db)) = &spacer.kind
+                        {
+                            collect_style_redacted_rects_in_slice(
+                                &db.textbox_blocks,
+                                page_index,
+                                out,
+                            );
+                        }
+                    }
+                }
+            }
+            BlockBox::Table(table) => {
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_style_redacted_rects_in_slice(&cell.blocks, page_index, out);
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
 }
 
 pub(super) fn collect_block_node_rects(
@@ -197,6 +296,15 @@ pub(super) fn collect_block_node_rects(
             if matches_drawing || matches_anchor {
                 out.push((page.page_index, anchor.rect));
             }
+            if let Some(drawing) = &anchor.drawing {
+                collect_block_rects_in_slice(
+                    &drawing.textbox_blocks,
+                    part_id,
+                    node_id,
+                    page.page_index,
+                    out,
+                );
+            }
         }
     }
 }
@@ -214,6 +322,11 @@ pub(super) fn collect_block_rects_in_slice(
         }
         match blk {
             BlockBox::Paragraph(para) => {
+                for sdt in para.sdt_controls.iter() {
+                    if &para.part_id == part_id && sdt.node_id == node_id {
+                        out.push((page_index, sdt.rect));
+                    }
+                }
                 collect_spacer_rects_in_para(para, part_id, node_id, page_index, out);
             }
             BlockBox::Table(table) => {
@@ -257,6 +370,9 @@ pub(super) fn collect_spacer_rects_in_para(
                     spacer.y_pt + spacer.height_pt,
                 );
                 out.push((page_index, rect));
+            }
+            if let rocx_layout::InlineSpacerKind::InlineDrawing(Some(db)) = &spacer.kind {
+                collect_block_rects_in_slice(&db.textbox_blocks, part_id, node_id, page_index, out);
             }
         }
     }

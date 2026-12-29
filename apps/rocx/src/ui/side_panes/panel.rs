@@ -55,7 +55,8 @@ pub const fn default_dock_for_panel(panel: ActivePanel) -> PaneDockSide {
         | ActivePanel::ImageSettings
         | ActivePanel::TableSettings
         | ActivePanel::EditionSidePanel
-        | ActivePanel::Zotero => PaneDockSide::Right,
+        | ActivePanel::Zotero
+        | ActivePanel::Redaction => PaneDockSide::Right,
     }
 }
 
@@ -332,7 +333,7 @@ pub(super) fn open_image_settings_on_right(
     panel_before: &mut Option<ActivePanel>,
     always_record_before: bool,
 ) -> bool {
-    if layout.contains(ActivePanel::ImageSettings) {
+    if layout.contains(ActivePanel::ImageSettings) || layout.contains(ActivePanel::Redaction) {
         return false;
     }
     if always_record_before || panel_before.is_none() {
@@ -408,7 +409,10 @@ pub fn reconcile_table_caret_layout(
     }
 
     tracker.last_table_id = Some(tid);
-    if layout.contains(ActivePanel::TableSettings) || layout.contains(ActivePanel::ImageSettings) {
+    if layout.contains(ActivePanel::TableSettings)
+        || layout.contains(ActivePanel::ImageSettings)
+        || layout.contains(ActivePanel::Redaction)
+    {
         return false;
     }
     if tracker.panel_before.is_none() && is_non_contextual_panel(layout.right) {
@@ -725,6 +729,11 @@ pub(super) fn render_panel_body(
             cat,
             cx,
         )),
+        ActivePanel::Redaction => Some(crate::ui::redaction_pane::render_redaction_pane_body(
+            props.redaction_pane,
+            cat,
+            cx,
+        )),
     }
 }
 
@@ -743,6 +752,7 @@ pub fn panel_title(panel: ActivePanel, cat: &Catalog) -> String {
         ActivePanel::TableSettings => cat.translate("tableSidebar.title"),
         ActivePanel::EditionSidePanel => "Smart Document".to_owned(),
         ActivePanel::Zotero => cat.translate("desktop.zoteroPane"),
+        ActivePanel::Redaction => cat.translate("dialogs.redaction.paneTitle"),
     }
 }
 

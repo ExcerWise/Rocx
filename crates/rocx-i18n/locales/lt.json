@@ -1459,14 +1459,16 @@
       "tracking": "Seukimas",
       "changes": "Pokyčiai",
       "compare": "Palydėti",
-      "history": "Istorija"
+      "history": "Istorija",
+      "redaction": "Užtušavimas"
     }
   },
   "classicMenu": {
     "review": "Peržiūra"
   },
   "classicToolbar": {
-    "reviewing": "Peržiūros įrankio juosta"
+    "reviewing": "Peržiūros įrankio juosta",
+    "redaction": "Užtušavimo juosta"
   },
   "compare": {
     "title": "Palyginkite dokumentus",

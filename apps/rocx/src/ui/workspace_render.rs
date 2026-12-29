@@ -33,6 +33,11 @@ impl Render for AppWorkspaceView {
         self.maybe_evaluate_master_conversion_offer(window, cx);
         self.sync_mini_toolbar_after_pipeline(window, cx);
         self.sync_task5_caches(window, cx);
+        if self.state.chrome.is_panel_open(ActivePanel::Redaction)
+            && !self.dialog_host.inputs.contains_key("redact.search")
+        {
+            crate::ui::redaction_pane::ensure_redaction_pane_inputs(self, window, cx);
+        }
         let caret_formatting: CaretResolvedFormatting =
             self.caret_cache.formatting().cloned().unwrap_or_default();
         let banners = collect_document_banners(&self.state, &self.missing_fonts);

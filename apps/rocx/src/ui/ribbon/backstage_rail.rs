@@ -1171,6 +1171,11 @@ pub fn render_active_side_pane(props: &SidePaneProps<'_>, cx: &App) -> Option<An
             cat,
             cx,
         )),
+        ActivePanel::Redaction => Some(crate::ui::redaction_pane::render_redaction_pane_body(
+            props.redaction_pane,
+            cat,
+            cx,
+        )),
     }
 }
 

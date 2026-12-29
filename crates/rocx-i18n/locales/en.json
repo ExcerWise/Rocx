@@ -1459,14 +1459,16 @@
       "tracking": "Tracking",
       "changes": "Changes",
       "compare": "Compare",
-      "history": "History"
+      "history": "History",
+      "redaction": "Redaction"
     }
   },
   "classicMenu": {
     "review": "Review"
   },
   "classicToolbar": {
-    "reviewing": "Reviewing Toolbar"
+    "reviewing": "Reviewing Toolbar",
+    "redaction": "Redaction Toolbar"
   },
   "compare": {
     "title": "Compare Documents",
