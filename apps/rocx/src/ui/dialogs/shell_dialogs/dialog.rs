@@ -762,8 +762,10 @@ pub(in super::super) fn build_document_properties_dialog(
                             c,
                         ) {
                             Ok(()) => {
-                                view.state.chrome.last_status_banner =
-                                    Some("Linked document properties saved.".to_owned());
+                                view.state.chrome.set_status_banner(
+                                    crate::state::StatusBannerKind::Success,
+                                    "Linked document properties saved.",
+                                );
                                 close_active_modal(view, window, cx);
                             }
                             Err(err) => {

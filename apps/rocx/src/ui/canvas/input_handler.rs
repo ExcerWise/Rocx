@@ -300,7 +300,10 @@ impl DocumentCanvasView {
                     }
                     Ok(false) => false,
                     Err(err) => {
-                        ws.state.chrome.last_status_banner = Some(err.to_string());
+                        ws.state.chrome.set_status_banner(
+                            crate::state::StatusBannerKind::Error,
+                            err.to_string(),
+                        );
                         ws_cx.notify();
                         false
                     }
@@ -409,7 +412,10 @@ impl EntityInputHandler for DocumentCanvasView {
                     }
                     Err(NativeIoError::ClipboardUnavailable(_)) => false,
                     Err(err) => {
-                        ws.state.chrome.last_status_banner = Some(err.to_string());
+                        ws.state.chrome.set_status_banner(
+                            crate::state::StatusBannerKind::Error,
+                            err.to_string(),
+                        );
                         ws_cx.notify();
                         true
                     }

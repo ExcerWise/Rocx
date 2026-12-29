@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Taulukon solu",
   "dialogs.redaction.markKindParagraph": "Kappale",
   "dialogs.redaction.markKindContentControl": "Sisältöobjekti",
-  "dialogs.redaction.markKindEmbeddedObject": "Upotettu objekti"
+  "dialogs.redaction.markKindEmbeddedObject": "Upotettu objekti",
+  "ribbon.slots.redactArea": "Peitä alue",
+  "dialogs.redaction.exportDialogTitle": "Vie peitetty PDF",
+  "dialogs.redaction.outputLocation": "Tulostetiedosto"
 }

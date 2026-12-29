@@ -62,6 +62,7 @@ fn embedded_object_suppresses_transform_handles_on_frame() {
         selected_drawing_rotation_deg: 0.0,
         selected_drawing_unrotated_rect: None,
         image_crop_mode: false,
+        redaction_area_draw_mode: false,
         table_handles: Vec::new(),
         active_table_id: None,
         ruler_unit: super::super::RulerUnit::Inches,

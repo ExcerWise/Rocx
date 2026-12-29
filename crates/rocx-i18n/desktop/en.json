@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Table Cell",
   "dialogs.redaction.markKindParagraph": "Paragraph",
   "dialogs.redaction.markKindContentControl": "Content Control",
-  "dialogs.redaction.markKindEmbeddedObject": "Embedded Object"
+  "dialogs.redaction.markKindEmbeddedObject": "Embedded Object",
+  "ribbon.slots.redactArea": "Redact Area",
+  "dialogs.redaction.exportDialogTitle": "Export Redacted PDF",
+  "dialogs.redaction.outputLocation": "Output file"
 }

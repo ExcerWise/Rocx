@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Tabelcelle",
   "dialogs.redaction.markKindParagraph": "Afsnit",
   "dialogs.redaction.markKindContentControl": "Indholdskontrol",
-  "dialogs.redaction.markKindEmbeddedObject": "Integreret objekt"
+  "dialogs.redaction.markKindEmbeddedObject": "Integreret objekt",
+  "ribbon.slots.redactArea": "Rediger område",
+  "dialogs.redaction.exportDialogTitle": "Eksporter redigeret PDF",
+  "dialogs.redaction.outputLocation": "Outputfil"
 }

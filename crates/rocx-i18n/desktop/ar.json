@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "خلية جدول",
   "dialogs.redaction.markKindParagraph": "فقرة",
   "dialogs.redaction.markKindContentControl": "عنصر تحكم بالمحتوى",
-  "dialogs.redaction.markKindEmbeddedObject": "كائن مضمن"
+  "dialogs.redaction.markKindEmbeddedObject": "كائن مضمن",
+  "ribbon.slots.redactArea": "تنقيح منطقة",
+  "dialogs.redaction.exportDialogTitle": "تصدير PDF منقّح",
+  "dialogs.redaction.outputLocation": "ملف الإخراج"
 }

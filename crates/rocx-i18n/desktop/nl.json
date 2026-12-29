@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Tabelcel",
   "dialogs.redaction.markKindParagraph": "Alinea",
   "dialogs.redaction.markKindContentControl": "Inhoudsbesturingselement",
-  "dialogs.redaction.markKindEmbeddedObject": "Ingesloten object"
+  "dialogs.redaction.markKindEmbeddedObject": "Ingesloten object",
+  "ribbon.slots.redactArea": "Gebied zwartmaken",
+  "dialogs.redaction.exportDialogTitle": "Geredigeerde PDF exporteren",
+  "dialogs.redaction.outputLocation": "Uitvoerbestand"
 }

@@ -442,6 +442,24 @@ impl AppWorkspaceView {
         }
     }
 
+    fn reconcile_canvas_draw_modes(&mut self) -> bool {
+        if should_exit_image_crop_mode(&self.state.session) {
+            self.state.chrome.image_crop_mode = false;
+        }
+        if is_canvas_read_only(&self.state.session)
+            || self.state.chrome.backstage_open
+            || matches!(
+                self.state.session.view_mode(),
+                DocumentViewMode::Outline
+                    | DocumentViewMode::PrintPreview
+                    | DocumentViewMode::ReadMode
+            )
+        {
+            self.state.chrome.redaction_area_draw_mode = false;
+        }
+        self.state.chrome.redaction_area_draw_mode
+    }
+
     pub(super) fn sync_document_pipeline(
         &mut self,
         window: &mut Window,
@@ -522,6 +540,7 @@ impl AppWorkspaceView {
             direction: self.state.session.direction(),
             locale: self.state.session.locale(),
             image_crop_mode: self.state.chrome.image_crop_mode,
+            redaction_area_draw_mode: self.state.chrome.redaction_area_draw_mode,
             ruler_drag: self.ruler_drag,
             ruler_tab_alignment: self.ruler_tab_alignment,
             active_comment_id: self.state.session.active_comment_id().map(str::to_owned),
@@ -765,9 +784,7 @@ impl AppWorkspaceView {
             };
             (ime, drawing)
         };
-        if should_exit_image_crop_mode(&self.state.session) {
-            self.state.chrome.image_crop_mode = false;
-        }
+        let redaction_area_draw_mode = self.reconcile_canvas_draw_modes();
         let selected_drawing_is_shape = selected_drawing.is_some()
             && rocx_commands::selected_drawing_is_shape(&self.state.session);
         let selected_drawing_is_embedded_object = selected_drawing.is_some()
@@ -857,6 +874,7 @@ impl AppWorkspaceView {
             selected_drawing_rotation_deg,
             selected_drawing_unrotated_rect,
             image_crop_mode,
+            redaction_area_draw_mode,
             active_table_id,
             ruler_unit,
             comment_icons,

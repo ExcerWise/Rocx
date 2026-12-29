@@ -716,15 +716,19 @@ pub(super) fn render_library_scroll_body(
     let mut inner = v_flex().size_full().p(px(24.)).gap_6();
 
     if let Some(ref banner) = props.state.chrome.last_status_banner {
+        let accent = props
+            .tokens
+            .status_banner_fg(props.state.chrome.last_status_banner_kind);
         inner = inner.child(
             div()
                 .px_3()
                 .py_2()
                 .rounded_sm()
                 .border_1()
-                .border_color(cx.theme().warning)
-                .bg(cx.theme().warning.opacity(0.08))
+                .border_color(accent)
+                .bg(accent.opacity(0.10))
                 .text_xs()
+                .text_color(accent)
                 .line_height(relative(1.35))
                 .child(banner.clone()),
         );

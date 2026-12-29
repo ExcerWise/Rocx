@@ -295,7 +295,10 @@ pub fn render_qat_title_header(props: &QatHeaderProps<'_>, cx: &App) -> AnyEleme
         .gap_2()
         .items_center()
         .when_some(props.state.chrome.last_status_banner.clone(), |row, msg| {
-            row.child(div().text_xs().text_color(cx.theme().danger).child(msg))
+            let color = props
+                .tokens
+                .status_banner_fg(props.state.chrome.last_status_banner_kind);
+            row.child(div().text_xs().text_color(color).child(msg))
         })
         .when_some(props.state.chrome.control_badge.clone(), |row, badge| {
             row.child(

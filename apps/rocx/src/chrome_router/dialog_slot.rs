@@ -336,6 +336,13 @@ pub(super) fn try_host_view_toggle(
             state.chrome.show_paragraph_marks = !state.chrome.show_paragraph_marks;
             state.chrome.show_paragraph_marks
         }
+        "review.redactArea" => {
+            state.chrome.redaction_area_draw_mode = !state.chrome.redaction_area_draw_mode;
+            if state.chrome.redaction_area_draw_mode {
+                state.chrome.image_crop_mode = false;
+            }
+            state.chrome.redaction_area_draw_mode
+        }
         "review.redactPreview" => {
             state.chrome.show_redaction_preview = !state.chrome.show_redaction_preview;
             state.chrome.show_redaction_preview
@@ -424,7 +431,9 @@ pub(super) fn sync_status_after_slot_exec(
         let msg = cat
             .format("forms.validatePassed", &[("count", count.as_str())])
             .unwrap_or_else(|_| cat.translate("forms.validatePassed"));
-        state.chrome.last_status_banner = Some(msg);
+        state
+            .chrome
+            .set_status_banner(crate::state::StatusBannerKind::Success, msg);
         return;
     }
     let count = data
@@ -453,7 +462,9 @@ pub(super) fn sync_status_after_slot_exec(
             &[("count", count.as_str()), ("first", first.as_str())],
         )
         .unwrap_or_else(|_| cat.translate("forms.validateErrors"));
-    state.chrome.last_status_banner = Some(msg);
+    state
+        .chrome
+        .set_status_banner(crate::state::StatusBannerKind::Error, msg);
 }
 
 pub(super) fn try_host_action(

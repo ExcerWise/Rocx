@@ -561,31 +561,6 @@ pub(super) fn sync_input_to_dialog_state(
             h.redaction.validation_error = None;
             h.redaction.status_message = None;
         }
-        "redact.rect_page" => {
-            h.redaction.rect_page = val;
-            h.redaction.validation_error = None;
-            h.redaction.status_message = None;
-        }
-        "redact.rect_x" => {
-            h.redaction.rect_x_pt = val;
-            h.redaction.validation_error = None;
-            h.redaction.status_message = None;
-        }
-        "redact.rect_y" => {
-            h.redaction.rect_y_pt = val;
-            h.redaction.validation_error = None;
-            h.redaction.status_message = None;
-        }
-        "redact.rect_w" => {
-            h.redaction.rect_width_pt = val;
-            h.redaction.validation_error = None;
-            h.redaction.status_message = None;
-        }
-        "redact.rect_h" => {
-            h.redaction.rect_height_pt = val;
-            h.redaction.validation_error = None;
-            h.redaction.status_message = None;
-        }
         "version.save_label" => {
             h.save_named_version.label = val;
             h.save_named_version.validation_error = None;

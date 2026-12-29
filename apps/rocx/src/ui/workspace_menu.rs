@@ -55,7 +55,10 @@ impl WorkspaceSubmenu {
                                     view.library_due_picker = None;
                                     view.trigger_library_folder_scan(cx);
                                 }
-                                Err(err) => view.state.chrome.last_status_banner = Some(err),
+                                Err(err) => view
+                                    .state
+                                    .chrome
+                                    .set_status_banner(crate::state::StatusBannerKind::Error, err),
                             }
                             cx.notify();
                         });
@@ -146,7 +149,10 @@ impl AppWorkspaceView {
             path,
         ) {
             Ok(path) => self.spawn_workspace_window(path),
-            Err(err) => self.state.chrome.last_status_banner = Some(err),
+            Err(err) => self
+                .state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err),
         }
         cx.notify();
     }

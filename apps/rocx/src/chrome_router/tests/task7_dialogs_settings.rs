@@ -652,3 +652,55 @@ fn issue1_lightweight_headers_and_single_projections_match_full_projections() {
     let ids: Vec<&str> = visible_toolbars.iter().map(|t| t.id).collect();
     assert_eq!(ids, vec!["standard", "reviewing"]);
 }
+
+#[test]
+fn redact_area_slot_projects_view_mode_gating_and_clears_image_crop_mode() {
+    let root = std::env::temp_dir().join("rocx-redact-area-slot-test");
+    let _ = std::fs::remove_dir_all(&root);
+    let tpl = rocx_store::embedded_default_normal_dotx();
+    let pkg = rocx_store::new_document_from_template(&tpl, None, true).expect("template");
+    let session =
+        EditorSession::from_package(pkg, None, SessionConfig::default()).expect("session");
+    let profile = crate::profile::ProfilePaths::from_root(root.clone());
+    let mut state = DocumentWindowState::from_startup(
+        session,
+        profile,
+        crate::profile::DesktopSettings::default(),
+        TemplateUpdateOutcome::NoAttachedTemplate,
+        false,
+    );
+    let mut cb = RecordingCallbacks::default();
+
+    let initial = HostChromeRouter::slot_state(&state.session, &state.chrome, "review.redactArea");
+    assert!(initial.enabled);
+    assert!(!initial.active);
+
+    state.chrome.image_crop_mode = true;
+    let res = HostChromeRouter::activate_slot(&mut state, "review.redactArea", None, &mut cb);
+    assert_eq!(
+        res,
+        ChromeActivationResult::HostViewToggled {
+            slot_id: "review.redactArea",
+            active: true,
+        }
+    );
+    assert!(state.chrome.redaction_area_draw_mode);
+    assert!(!state.chrome.image_crop_mode);
+    assert!(
+        HostChromeRouter::slot_state(&state.session, &state.chrome, "review.redactArea").active
+    );
+
+    for disabled_mode in [
+        rocx_contracts::DocumentViewMode::Outline,
+        rocx_contracts::DocumentViewMode::PrintPreview,
+        rocx_contracts::DocumentViewMode::ReadMode,
+    ] {
+        state.session.set_view_mode(disabled_mode);
+        let projected =
+            HostChromeRouter::slot_state(&state.session, &state.chrome, "review.redactArea");
+        assert!(!projected.enabled, "expected disabled in {disabled_mode:?}");
+        assert!(!projected.active, "expected inactive in {disabled_mode:?}");
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}

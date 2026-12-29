@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Celda de tabla",
   "dialogs.redaction.markKindParagraph": "Párrafo",
   "dialogs.redaction.markKindContentControl": "Control de contenido",
-  "dialogs.redaction.markKindEmbeddedObject": "Objeto incrustado"
+  "dialogs.redaction.markKindEmbeddedObject": "Objeto incrustado",
+  "ribbon.slots.redactArea": "Censurar área",
+  "dialogs.redaction.exportDialogTitle": "Exportar PDF censurado",
+  "dialogs.redaction.outputLocation": "Archivo de salida"
 }

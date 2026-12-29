@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "表格单元格",
   "dialogs.redaction.markKindParagraph": "段落",
   "dialogs.redaction.markKindContentControl": "内容控件",
-  "dialogs.redaction.markKindEmbeddedObject": "嵌入对象"
+  "dialogs.redaction.markKindEmbeddedObject": "嵌入对象",
+  "ribbon.slots.redactArea": "密文区域",
+  "dialogs.redaction.exportDialogTitle": "导出密文 PDF",
+  "dialogs.redaction.outputLocation": "输出文件"
 }

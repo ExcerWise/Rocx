@@ -268,7 +268,10 @@ impl AppWorkspaceView {
             } => {
                 self.open_document_path(doc_path, window, cx);
                 if self.state.chrome.last_status_banner.is_none() {
-                    self.state.chrome.last_status_banner = rejected_banner;
+                    self.state.chrome.set_status_banner_opt(
+                        crate::state::StatusBannerKind::Warning,
+                        rejected_banner,
+                    );
                 }
             }
             DroppedPathsExecOutcome::InsertedImages => {

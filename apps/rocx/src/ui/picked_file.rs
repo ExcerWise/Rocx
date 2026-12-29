@@ -67,14 +67,16 @@ impl AppWorkspaceView {
         match execute_new_blank_document(&mut self.state) {
             Ok(()) => {
                 let focus_target = dismiss_start_screen_state(&mut self.state.chrome);
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 self.reset_document_switch_caches();
                 self.canvas_view
                     .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
                 self.apply_backstage_focus(focus_target, window, cx);
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             }
         }
         cx.notify();
@@ -184,18 +186,26 @@ impl AppWorkspaceView {
                 if self.state.chrome.pending_recovery_drafts.is_empty() {
                     self.state.chrome.active_dialog = ActiveDialog::None;
                 }
-                self.state.chrome.last_status_banner = if warnings.is_empty() {
-                    Some("Recovered draft opened as Untitled. Save As to keep changes.".to_owned())
+                if warnings.is_empty() {
+                    self.state.chrome.set_status_banner(
+                        crate::state::StatusBannerKind::Success,
+                        "Recovered draft opened as Untitled. Save As to keep changes.",
+                    );
                 } else {
-                    Some(warnings.join("; "))
-                };
+                    self.state.chrome.set_status_banner(
+                        crate::state::StatusBannerKind::Warning,
+                        warnings.join("; "),
+                    );
+                }
                 self.reset_document_switch_caches();
                 self.canvas_view
                     .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
             }
             Err(err) => {
                 self.dialog_host.recovery_error = Some(err.to_string());
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             }
         }
         cx.notify();
@@ -219,7 +229,9 @@ impl AppWorkspaceView {
             }
             Err(err) => {
                 self.dialog_host.recovery_error = Some(err.to_string());
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             }
         }
         cx.notify();
@@ -742,7 +754,7 @@ impl AppWorkspaceView {
         if kind == FileDialogKind::Concordance {
             match execute_apply_concordance(&mut self.state, path) {
                 Ok(()) => {
-                    self.state.chrome.last_status_banner = None;
+                    self.state.chrome.clear_status_banner();
                     self.invalidate_document_caches();
                     if self.state.chrome.active_dialog == ActiveDialog::InsertIndex {
                         self.dialog_host
@@ -756,7 +768,10 @@ impl AppWorkspaceView {
                     if self.state.chrome.active_dialog == ActiveDialog::InsertIndex {
                         self.dialog_host.insert_index.validation_error = Some(err.to_string());
                     } else {
-                        self.state.chrome.last_status_banner = Some(err.to_string());
+                        self.state.chrome.set_status_banner(
+                            crate::state::StatusBannerKind::Error,
+                            err.to_string(),
+                        );
                     }
                 }
             }
@@ -775,7 +790,7 @@ impl AppWorkspaceView {
         };
         match result {
             Ok(()) => {
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 let focus_target = if is_document_switch_file_dialog(kind) {
                     let target = dismiss_start_screen_state(&mut self.state.chrome);
                     self.reset_document_switch_caches();
@@ -797,7 +812,9 @@ impl AppWorkspaceView {
                 self.apply_backstage_focus(focus_target, window, cx);
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             }
         }
         cx.notify();
@@ -829,12 +846,21 @@ impl AppWorkspaceView {
                 spawn_sdi_window,
             )
         };
-        self.state.chrome.last_status_banner =
-            Some(dialogs::multi_open_dialog::format_opened_editors_banner(
+        let kind = if errors.is_empty() {
+            crate::state::StatusBannerKind::Success
+        } else if opened > 0 {
+            crate::state::StatusBannerKind::Warning
+        } else {
+            crate::state::StatusBannerKind::Error
+        };
+        self.state.chrome.set_status_banner(
+            kind,
+            dialogs::multi_open_dialog::format_opened_editors_banner(
                 self.state.session.locale(),
                 opened,
                 &errors,
-            ));
+            ),
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -918,12 +944,17 @@ impl AppWorkspaceView {
                         match outcome {
                             Ok(out) => {
                                 if let Some(msg) = out.status_message {
-                                    view.state.chrome.last_status_banner = Some(msg);
+                                    view.state.chrome.set_status_banner(
+                                        crate::state::StatusBannerKind::Success,
+                                        msg,
+                                    );
                                 }
                                 view.state.sync_chrome_from_session();
                             }
                             Err(err) => {
-                                view.state.chrome.last_status_banner = Some(err);
+                                view.state
+                                    .chrome
+                                    .set_status_banner(crate::state::StatusBannerKind::Error, err);
                             }
                         }
                     }

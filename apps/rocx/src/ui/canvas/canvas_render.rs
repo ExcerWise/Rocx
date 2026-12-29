@@ -121,6 +121,23 @@ impl Render for DocumentCanvasView {
             }) => Some((*page_index, (**preview).clone())),
             _ => None,
         };
+        let redaction_area_preview = match &self.pointer_drag {
+            Some(CanvasPointerDrag::RedactionArea {
+                page_index,
+                start_page_pt,
+                current_page_pt,
+            }) => frame.geometry.page_screen_rect(*page_index).map(|page| {
+                (
+                    *page_index,
+                    normalized_redaction_area_rect(
+                        *start_page_pt,
+                        *current_page_pt,
+                        (page.width_pt, page.height_pt),
+                    ),
+                )
+            }),
+            _ => None,
+        };
         let hovered_table_inserter = if table_resize_preview.is_none() {
             self.hovered_table_inserter
         } else {
@@ -147,6 +164,7 @@ impl Render for DocumentCanvasView {
                 hovered_table_inserter,
                 hovered_hf_target: self.hovered_hf_target,
                 text_drop_caret,
+                redaction_area_preview,
             },
             caret_visible: self.caret_visible
                 && self.focus_handle.is_focused(window)
@@ -234,6 +252,7 @@ pub(super) struct CanvasOverlayExtras {
     pub(super) hovered_table_inserter: Option<(usize, TableHandleKind)>,
     pub(super) hovered_hf_target: Option<(usize, HeaderFooterKind)>,
     pub(super) text_drop_caret: Option<TextDropCaretOverlay>,
+    pub(super) redaction_area_preview: Option<(usize, kurbo::Rect)>,
 }
 
 pub(super) struct DocumentCanvasElement {

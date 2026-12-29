@@ -218,9 +218,42 @@ impl DocumentCanvasView {
         if !ime_active && is_escape_key(&event.keystroke.key) {
             if matches!(
                 self.pointer_drag,
-                Some(CanvasPointerDrag::TableResize { .. } | CanvasPointerDrag::TextMove(_))
+                Some(
+                    CanvasPointerDrag::TableResize { .. }
+                        | CanvasPointerDrag::TextMove(_)
+                        | CanvasPointerDrag::RedactionArea { .. }
+                )
             ) {
+                let was_redact = matches!(
+                    self.pointer_drag,
+                    Some(CanvasPointerDrag::RedactionArea { .. })
+                );
                 self.pointer_drag = None;
+                self.hover_cursor = CursorStyle::IBeam;
+                if was_redact {
+                    let _ = self.workspace.update(cx, |ws, ws_cx| {
+                        ws.state.chrome.redaction_area_draw_mode = false;
+                        ws_cx.notify();
+                    });
+                }
+                cx.stop_propagation();
+                window.prevent_default();
+                cx.notify();
+                return;
+            }
+            let exited_redact_mode = self
+                .workspace
+                .update(cx, |ws, ws_cx| {
+                    if ws.state.chrome.redaction_area_draw_mode {
+                        ws.state.chrome.redaction_area_draw_mode = false;
+                        ws_cx.notify();
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if exited_redact_mode {
                 self.hover_cursor = CursorStyle::IBeam;
                 cx.stop_propagation();
                 window.prevent_default();
@@ -481,6 +514,25 @@ impl DocumentCanvasView {
             ws.pending_mini_toolbar_show = false;
         });
         if let Some((page_idx, page_pt)) = self.window_point_to_page(event.position) {
+            if !self.is_read_only_workspace(cx)
+                && let Some(frame) = self.frame.as_ref()
+                && frame.redaction_area_draw_mode
+                && let Some(page) = frame.geometry.page_screen_rect(page_idx)
+            {
+                let clamped = (
+                    page_pt.0.clamp(0.0, page.width_pt),
+                    page_pt.1.clamp(0.0, page.height_pt),
+                );
+                self.pointer_drag = Some(CanvasPointerDrag::RedactionArea {
+                    page_index: page_idx,
+                    start_page_pt: clamped,
+                    current_page_pt: clamped,
+                });
+                self.hover_cursor = CursorStyle::Crosshair;
+                self.cancel_active_ime_if_needed(window, cx);
+                cx.notify();
+                return;
+            }
             if !self.is_read_only_workspace(cx)
                 && self.try_start_drawing_handle_drag(page_idx, page_pt, &event.modifiers, cx)
             {

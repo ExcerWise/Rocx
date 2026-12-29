@@ -43,6 +43,7 @@ pub const fn dialog_footer_kind(dialog: ActiveDialog) -> DialogFooterKind {
         | ActiveDialog::ConvertToMasterDocument
         | ActiveDialog::MultiOpenPrompt
         | ActiveDialog::PrivacyInspector
+        | ActiveDialog::ExportRedactedPdf
         | ActiveDialog::Compliance
         | ActiveDialog::ComplianceCorrect
         | ActiveDialog::LanguagesOverview
@@ -381,6 +382,18 @@ pub fn mnemonic_entries_for_dialog(
             DialogMnemonicEntry {
                 key: 'C',
                 label_key: "common.close",
+                action: DialogMnemonicAction::Cancel,
+            },
+        ]),
+        ActiveDialog::ExportRedactedPdf => entries.extend([
+            DialogMnemonicEntry {
+                key: 'E',
+                label_key: "dialogs.redaction.applyAndExport",
+                action: DialogMnemonicAction::Confirm,
+            },
+            DialogMnemonicEntry {
+                key: 'C',
+                label_key: "common.cancel",
                 action: DialogMnemonicAction::Cancel,
             },
         ]),

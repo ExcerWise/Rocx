@@ -488,10 +488,13 @@ impl AppWorkspaceView {
                 let spec = sdi_spec_from_state(&self.state);
                 match spawn_sdi_window(&spec) {
                     Ok(_) => {
-                        self.state.chrome.last_status_banner = None;
+                        self.state.chrome.clear_status_banner();
                     }
                     Err(err) => {
-                        self.state.chrome.last_status_banner = Some(err.to_string());
+                        self.state.chrome.set_status_banner(
+                            crate::state::StatusBannerKind::Error,
+                            err.to_string(),
+                        );
                     }
                 }
                 cx.notify();
@@ -639,15 +642,17 @@ impl AppWorkspaceView {
             self.reset_document_switch_caches();
             self.canvas_view
                 .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
-            self.state.chrome.last_status_banner =
-                Some(catalog(self.state.session.locale()).translate(banner_key));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Warning,
+                catalog(self.state.session.locale()).translate(banner_key),
+            );
         } else if synced_hwpx {
             self.reset_document_switch_caches();
             self.canvas_view
                 .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
-            self.state.chrome.last_status_banner = None;
+            self.state.chrome.clear_status_banner();
         } else {
-            self.state.chrome.last_status_banner = None;
+            self.state.chrome.clear_status_banner();
         }
         self.bump_version_history_epoch();
         self.finish_pending_after_save(window, cx);
@@ -657,7 +662,9 @@ impl AppWorkspaceView {
         match execute_save_direct_detailed(&mut self.state) {
             Ok(outcome) => self.finish_committed_save(&outcome, window, cx),
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
                 self.state.pending_lifecycle_action = None;
             }
         }

@@ -325,6 +325,7 @@ const fn dialog_slug(dialog: ActiveDialog) -> Option<&'static str> {
         ActiveDialog::Hyphenation => Some("hyphenation"),
         ActiveDialog::MergeDocuments => Some("merge-documents"),
         ActiveDialog::PrivacyInspector => Some("privacy-inspector"),
+        ActiveDialog::ExportRedactedPdf => Some("export-redacted-pdf"),
         ActiveDialog::ExportLossPrompt => Some("export-loss-prompt"),
         ActiveDialog::ColorPicker => Some("color-picker"),
         ActiveDialog::BatchExport => Some("batch-export"),

@@ -45,7 +45,8 @@ pub(super) fn project_drag_target_point(
             geometry.window_to_nearest_page_point(viewport_origin_px, (0.0, 0.0), window_pt)
         }
         CanvasPointerDrag::Drawing { page_index, .. }
-        | CanvasPointerDrag::TableResize { page_index, .. } => geometry
+        | CanvasPointerDrag::TableResize { page_index, .. }
+        | CanvasPointerDrag::RedactionArea { page_index, .. } => geometry
             .project_window_point_to_page(
                 viewport_origin_px,
                 (0.0, 0.0),
@@ -94,7 +95,7 @@ pub(super) fn prepare_paste_with_backend(
     session: &rocx_commands::EditorSession,
     req: &mut CommandRequest,
     backend: &mut dyn OsClipboardBackend,
-    last_status_banner: &mut Option<String>,
+    chrome: &mut crate::state::DesktopChromeState,
 ) -> PastePrepareResult {
     let mode = match req.params["mode"].as_str() {
         Some("keepTextOnly" | "plainText") => PasteMode::KeepTextOnly,
@@ -108,7 +109,7 @@ pub(super) fn prepare_paste_with_backend(
         }
         Err(NativeIoError::ClipboardUnavailable(_)) => PastePrepareResult::FallbackHost,
         Err(err) => {
-            *last_status_banner = Some(err.to_string());
+            chrome.set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             PastePrepareResult::Abort
         }
     }
@@ -190,7 +191,9 @@ pub(crate) fn sync_os_clipboard_after_copy(ws: &mut AppWorkspaceView, cx: &App) 
             }
         }
         Err(err) => {
-            ws.state.chrome.last_status_banner = Some(err.to_string());
+            ws.state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
         }
     }
 }
@@ -201,12 +204,7 @@ pub(crate) fn inject_os_clipboard_if_needed(
     cx: &App,
 ) -> bool {
     let mut backend = ArboardClipboard;
-    match prepare_paste_with_backend(
-        &ws.state.session,
-        req,
-        &mut backend,
-        &mut ws.state.chrome.last_status_banner,
-    ) {
+    match prepare_paste_with_backend(&ws.state.session, req, &mut backend, &mut ws.state.chrome) {
         PastePrepareResult::Ready => true,
         PastePrepareResult::FallbackHost => {
             inject_gpui_text_fallback(&ws.state, req, cx);

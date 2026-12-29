@@ -441,7 +441,10 @@ impl AppWorkspaceView {
                         };
                         view.dialog_host.release_convert_master_previews();
                         view.state.chrome.active_dialog = ActiveDialog::None;
-                        view.state.chrome.last_status_banner = Some(summary.clone());
+                        view.state.chrome.set_status_banner(
+                            crate::state::StatusBannerKind::Success,
+                            summary.clone(),
+                        );
                         if let Some(ws_handle) = view.dialog_host.workspace_window_handle {
                             let weak_ws = cx.entity().downgrade();
                             cx.defer(move |app| {
@@ -451,7 +454,10 @@ impl AppWorkspaceView {
                                         if open_after {
                                             ws.open_document_path(target_path, ws_win, ws_cx);
                                             if ws.state.chrome.last_status_banner.is_none() {
-                                                ws.state.chrome.last_status_banner = Some(summary);
+                                                ws.state.chrome.set_status_banner(
+                                                    crate::state::StatusBannerKind::Success,
+                                                    summary,
+                                                );
                                             }
                                         }
                                         ws_cx.notify();

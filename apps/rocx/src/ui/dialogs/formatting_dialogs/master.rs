@@ -125,12 +125,17 @@ pub(crate) fn apply_picked_master_subdocs(
         view.state.sync_chrome_from_session();
     }
     if view.dialog_host.mounted_dialog != ActiveDialog::MasterDocument {
-        view.state.chrome.last_status_banner = view
-            .dialog_host
-            .master_document
-            .validation_error
-            .clone()
-            .or_else(|| view.dialog_host.master_document.status_summary.clone());
+        if let Some(err) = view.dialog_host.master_document.validation_error.clone() {
+            view.state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err);
+        } else if let Some(summary) = view.dialog_host.master_document.status_summary.clone() {
+            view.state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Success, summary);
+        } else {
+            view.state.chrome.clear_status_banner();
+        }
     }
     cx.notify();
 }

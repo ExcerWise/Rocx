@@ -517,7 +517,9 @@ impl AppWorkspaceView {
         match outcome {
             Ok(out) => {
                 if let Some(msg) = out.status_message {
-                    self.state.chrome.last_status_banner = Some(msg);
+                    self.state
+                        .chrome
+                        .set_status_banner(crate::state::StatusBannerKind::Success, msg);
                 }
                 if let Some(effect) = out.effect {
                     self.apply_edition_side_panel_effect(panel_id, effect, window, cx);
@@ -525,7 +527,9 @@ impl AppWorkspaceView {
                 self.state.sync_chrome_from_session();
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err);
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err);
             }
         }
         cx.notify();

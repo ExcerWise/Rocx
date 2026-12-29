@@ -81,13 +81,17 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) -> bool {
         if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            self.state.chrome.last_status_banner =
-                Some(catalog(self.state.session.locale()).translate("canvas.dropReasonSymlink"));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Error,
+                catalog(self.state.session.locale()).translate("canvas.dropReasonSymlink"),
+            );
             cx.notify();
             return false;
         }
         if let Err(err) = self.state.session.sandbox().resolve_read_path(path) {
-            self.state.chrome.last_status_banner = Some(err.to_string());
+            self.state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             cx.notify();
             return false;
         }
@@ -175,7 +179,7 @@ impl AppWorkspaceView {
     ) {
         match execute_open_file_as_copy(&mut self.state, path) {
             Ok(_) => {
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 let focus_target = dismiss_start_screen_state(&mut self.state.chrome);
                 self.state.chrome.document_library.return_to_start_screen = false;
                 self.reset_document_switch_caches();
@@ -184,7 +188,9 @@ impl AppWorkspaceView {
                 self.apply_backstage_focus(focus_target, window, cx);
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             }
         }
         cx.notify();
@@ -206,7 +212,8 @@ impl AppWorkspaceView {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
         });
         if !has_docx {
-            self.state.chrome.last_status_banner = Some(
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Warning,
                 catalog(self.state.session.locale())
                     .translate("documentLibrary.createMasterNoDocx"),
             );
@@ -242,14 +249,18 @@ impl AppWorkspaceView {
                 self.canvas_view
                     .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
                 self.apply_backstage_focus(focus_target, window, cx);
-                self.state.chrome.last_status_banner =
-                    Some(dialogs::multi_open_dialog::format_created_master_banner(
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Success,
+                    dialogs::multi_open_dialog::format_created_master_banner(
                         self.state.session.locale(),
                         count,
-                    ));
+                    ),
+                );
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err);
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err);
             }
         }
         cx.notify();
@@ -291,13 +302,17 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            self.state.chrome.last_status_banner =
-                Some(catalog(self.state.session.locale()).translate("canvas.dropReasonSymlink"));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Error,
+                catalog(self.state.session.locale()).translate("canvas.dropReasonSymlink"),
+            );
             cx.notify();
             return;
         }
         if let Err(err) = self.state.session.sandbox().resolve_read_path(&path) {
-            self.state.chrome.last_status_banner = Some(err.to_string());
+            self.state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             cx.notify();
             return;
         }
@@ -318,7 +333,9 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if let Err(err) = jump_caret_to_heading(&mut self.state.session, para_id) {
-            self.state.chrome.last_status_banner = Some(err.to_string());
+            self.state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             cx.notify();
             return;
         }
@@ -345,7 +362,10 @@ impl AppWorkspaceView {
         };
         match jump_caret_to_page(&mut self.state.session, &layout, page_index) {
             Ok(_) => self.scroll_to_page_index(&layout, page_index),
-            Err(err) => self.state.chrome.last_status_banner = Some(err.to_string()),
+            Err(err) => self
+                .state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string()),
         }
         window.refresh();
         cx.notify();
@@ -367,7 +387,10 @@ impl AppWorkspaceView {
                     self.scroll_to_page_index(&layout, page_idx);
                 }
             }
-            Err(err) => self.state.chrome.last_status_banner = Some(err.to_string()),
+            Err(err) => self
+                .state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string()),
         }
         window.refresh();
         cx.notify();
@@ -717,7 +740,9 @@ impl AppWorkspaceView {
                 }
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             }
         }
         cx.notify();

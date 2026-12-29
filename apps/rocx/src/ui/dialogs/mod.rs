@@ -661,7 +661,9 @@ fn confirm_dialog_state_transition(
         }
         Err(err) => {
             if let Some(banner_err) = set_dialog_error_on_host(host, dialog, err) {
-                state.chrome.last_status_banner = Some(banner_err);
+                state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, banner_err);
             }
             false
         }

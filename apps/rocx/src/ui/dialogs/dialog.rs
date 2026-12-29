@@ -79,6 +79,7 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
         ActiveDialog::Hyphenation => "hyphenation",
         ActiveDialog::MergeDocuments => "merge_documents",
         ActiveDialog::PrivacyInspector => "privacy_inspector",
+        ActiveDialog::ExportRedactedPdf => "export_redacted_pdf",
         ActiveDialog::ExportLossPrompt => "export_loss_prompt",
         ActiveDialog::ColorPicker => "color_picker",
         ActiveDialog::BatchExport => "batch_export",
@@ -150,6 +151,7 @@ pub(super) const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32
         }
         ActiveDialog::MultiOpenPrompt => multi_open_dialog::MULTI_OPEN_PROMPT_HEIGHT_PX,
         ActiveDialog::PrivacyInspector => 450.0,
+        ActiveDialog::ExportRedactedPdf => 380.0,
         ActiveDialog::PasteSpecial => 430.0,
         ActiveDialog::Spelling => 420.0,
         ActiveDialog::InsertIndex | ActiveDialog::CrossReference => 400.0,
@@ -627,7 +629,9 @@ pub(super) fn open_deferred_dialog_window(
             workspace_entity.update(app, |ws, ws_cx| {
                 if ws.dialog_host.fail_dialog_mount(dialog, mount_gen) {
                     ws.state.chrome.active_dialog = ActiveDialog::None;
-                    ws.state.chrome.last_status_banner = Some(err.to_string());
+                    ws.state
+                        .chrome
+                        .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
                 }
                 ws_cx.notify();
             });
@@ -699,7 +703,9 @@ pub(super) fn open_deferred_modeless_edition_window(
         Err(err) => {
             workspace_entity.update(app, |ws, ws_cx| {
                 if ws.dialog_host.fail_modeless_edition_mount(mount_gen) {
-                    ws.state.chrome.last_status_banner = Some(err.to_string());
+                    ws.state
+                        .chrome
+                        .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
                 }
                 ws_cx.notify();
             });

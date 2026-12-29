@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Ячейка таблицы",
   "dialogs.redaction.markKindParagraph": "Абзац",
   "dialogs.redaction.markKindContentControl": "Элемент содержимого",
-  "dialogs.redaction.markKindEmbeddedObject": "Встроенный объект"
+  "dialogs.redaction.markKindEmbeddedObject": "Встроенный объект",
+  "ribbon.slots.redactArea": "Скрыть область",
+  "dialogs.redaction.exportDialogTitle": "Экспорт скрытого PDF",
+  "dialogs.redaction.outputLocation": "Выходной файл"
 }

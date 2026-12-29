@@ -90,6 +90,7 @@ fn canvas_render_frame_hit_tests_and_reports_rotated_handle_cursors() {
         selected_drawing_rotation_deg: 90.0,
         selected_drawing_unrotated_rect: Some(unrot),
         image_crop_mode: false,
+        redaction_area_draw_mode: false,
         table_handles: Vec::new(),
         active_table_id: None,
         ruler_unit: RulerUnit::Inches,

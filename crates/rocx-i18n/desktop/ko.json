@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "표 셀",
   "dialogs.redaction.markKindParagraph": "단락",
   "dialogs.redaction.markKindContentControl": "콘텐츠 컨트롤",
-  "dialogs.redaction.markKindEmbeddedObject": "포함된 개체"
+  "dialogs.redaction.markKindEmbeddedObject": "포함된 개체",
+  "ribbon.slots.redactArea": "영역 편집 가리기",
+  "dialogs.redaction.exportDialogTitle": "가려진 PDF 내보내기",
+  "dialogs.redaction.outputLocation": "출력 파일"
 }

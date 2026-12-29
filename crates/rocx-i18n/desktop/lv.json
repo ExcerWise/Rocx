@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Tabulas šūna",
   "dialogs.redaction.markKindParagraph": "Rindkopa",
   "dialogs.redaction.markKindContentControl": "Satura vadīkla",
-  "dialogs.redaction.markKindEmbeddedObject": "Iegults objekts"
+  "dialogs.redaction.markKindEmbeddedObject": "Iegults objekts",
+  "ribbon.slots.redactArea": "Rediģēt apgabalu",
+  "dialogs.redaction.exportDialogTitle": "Eksportēt aizklātu PDF",
+  "dialogs.redaction.outputLocation": "Izvades fails"
 }

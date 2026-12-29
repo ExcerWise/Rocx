@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "तालिका कक्ष",
   "dialogs.redaction.markKindParagraph": "अनुच्छेद",
   "dialogs.redaction.markKindContentControl": "सामग्री नियंत्रण",
-  "dialogs.redaction.markKindEmbeddedObject": "एम्बेडेड ऑब्जेक्ट"
+  "dialogs.redaction.markKindEmbeddedObject": "एम्बेडेड ऑब्जेक्ट",
+  "ribbon.slots.redactArea": "क्षेत्र हटाएँ",
+  "dialogs.redaction.exportDialogTitle": "संपादित PDF निर्यात करें",
+  "dialogs.redaction.outputLocation": "आउटपुट फ़ाइल"
 }

@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Tabellenzelle",
   "dialogs.redaction.markKindParagraph": "Absatz",
   "dialogs.redaction.markKindContentControl": "Inhaltssteuerelement",
-  "dialogs.redaction.markKindEmbeddedObject": "Eingebettetes Objekt"
+  "dialogs.redaction.markKindEmbeddedObject": "Eingebettetes Objekt",
+  "ribbon.slots.redactArea": "Bereich schwärzen",
+  "dialogs.redaction.exportDialogTitle": "Geschwärztes PDF exportieren",
+  "dialogs.redaction.outputLocation": "Ausgabedatei"
 }

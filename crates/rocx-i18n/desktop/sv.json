@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Tabellcell",
   "dialogs.redaction.markKindParagraph": "Stycke",
   "dialogs.redaction.markKindContentControl": "Innehållskontroll",
-  "dialogs.redaction.markKindEmbeddedObject": "Inbäddat objekt"
+  "dialogs.redaction.markKindEmbeddedObject": "Inbäddat objekt",
+  "ribbon.slots.redactArea": "Maskera område",
+  "dialogs.redaction.exportDialogTitle": "Exportera maskerad PDF",
+  "dialogs.redaction.outputLocation": "Utdatafil"
 }

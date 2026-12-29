@@ -293,6 +293,16 @@ pub(super) fn confirm_non_form_dialog(
             privacy_dialogs::execute_privacy_strip_dialog(ws, cat, window, cx);
             false
         }
+        ActiveDialog::ExportRedactedPdf => {
+            if privacy_dialogs::execute_export_redacted_pdf_dialog(ws, cx).is_ok() {
+                ws.state.chrome.active_dialog = ActiveDialog::None;
+                ws.dialog_host.mounted_dialog = ActiveDialog::None;
+                cx.notify();
+                true
+            } else {
+                false
+            }
+        }
         ActiveDialog::MailMerge
         | ActiveDialog::ZoteroCitation
         | ActiveDialog::ZoteroPrefs
@@ -581,6 +591,10 @@ pub(super) fn set_dialog_error_on_host(
             h.privacy.validation_error = Some(err);
             h.privacy.status_message = None;
         }
+        ActiveDialog::ExportRedactedPdf => {
+            h.redaction.validation_error = Some(err);
+            h.redaction.status_message = None;
+        }
         ActiveDialog::SaveNamedVersion => h.save_named_version.validation_error = Some(err),
         ActiveDialog::ProtectDocument => h.protect_document.validation_error = Some(err),
         ActiveDialog::InsertTable => h.insert_table_error = Some(err),
@@ -672,6 +686,7 @@ pub(super) fn clear_dialog_validation_error(h: &mut DialogHost, dialog: ActiveDi
         ActiveDialog::CompareDocuments => h.compare.validation_error = None,
         ActiveDialog::MergeDocuments => h.merge.validation_error = None,
         ActiveDialog::PrivacyInspector => h.privacy.validation_error = None,
+        ActiveDialog::ExportRedactedPdf => h.redaction.validation_error = None,
         ActiveDialog::SaveNamedVersion => h.save_named_version.validation_error = None,
         ActiveDialog::ProtectDocument => h.protect_document.validation_error = None,
         ActiveDialog::InsertTable => h.insert_table_error = None,
@@ -693,7 +708,9 @@ pub(super) fn clear_dialog_validation_error(h: &mut DialogHost, dialog: ActiveDi
 pub(super) fn set_active_dialog_error(ws: &mut AppWorkspaceView, err: String) {
     let active = ws.state.chrome.active_dialog;
     if let Some(banner_err) = set_dialog_error_on_host(&mut ws.dialog_host, active, err) {
-        ws.state.chrome.last_status_banner = Some(banner_err);
+        ws.state
+            .chrome
+            .set_status_banner(crate::state::StatusBannerKind::Error, banner_err);
     }
 }
 

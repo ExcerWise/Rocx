@@ -324,11 +324,6 @@ pub(super) fn read_host_numeric_text(host: &DialogHost, key: &str) -> Option<Str
                 },
             );
         }
-        "redact.rect_page" => &host.redaction.rect_page,
-        "redact.rect_x" => &host.redaction.rect_x_pt,
-        "redact.rect_y" => &host.redaction.rect_y_pt,
-        "redact.rect_w" => &host.redaction.rect_width_pt,
-        "redact.rect_h" => &host.redaction.rect_height_pt,
         "goto.value" => &host.go_to.input_text,
         "docprops.first_page_number" => {
             if host
@@ -648,26 +643,6 @@ pub(super) fn write_host_numeric_text(
             host.convert_text_table.recompute_preview();
         }
         "watermark.pic_scale" => host.watermark.picture_scale_pct = next,
-        "redact.rect_page" => {
-            host.redaction.rect_page = next;
-            host.redaction.validation_error = None;
-        }
-        "redact.rect_x" => {
-            host.redaction.rect_x_pt = next;
-            host.redaction.validation_error = None;
-        }
-        "redact.rect_y" => {
-            host.redaction.rect_y_pt = next;
-            host.redaction.validation_error = None;
-        }
-        "redact.rect_w" => {
-            host.redaction.rect_width_pt = next;
-            host.redaction.validation_error = None;
-        }
-        "redact.rect_h" => {
-            host.redaction.rect_height_pt = next;
-            host.redaction.validation_error = None;
-        }
         "goto.value" => {
             host.go_to_last_values
                 .insert(host.go_to.target_kind, next.clone());

@@ -621,6 +621,7 @@ pub fn slot_icon(slot_id: &str) -> IconName {
         "review.inspectPrivacy" => IconName::ShieldCheck,
         "review.redact" => IconName::ShieldAlert,
         "review.redactSelection" => IconName::EyeOff,
+        "review.redactArea" => IconName::SquareDashed,
         "review.redactPreview" => IconName::Eye,
         "review.redactExportPdf" => IconName::FileDown,
         "version.history" => IconName::FileClock,

@@ -470,6 +470,25 @@ fn m20_slots_have_dual_chrome_parity_and_sandbox_rejects_escapes() {
         }
     }
 
+    for host_toggle_slot in ["review.redactArea", "review.redactPreview"] {
+        let desc = slot_descriptor(host_toggle_slot)
+            .unwrap_or_else(|| panic!("missing slot `{host_toggle_slot}` in SLOT_REGISTRY"));
+        assert!(
+            desc.command.is_none(),
+            "host toggle slot `{host_toggle_slot}` should not bind a backend command"
+        );
+        assert!(ribbon_review_slots.contains(&host_toggle_slot));
+        assert!(classic_review_slots.contains(&host_toggle_slot));
+        for locale in Locale::ALL {
+            let text = catalog(locale).translate(desc.label_key);
+            assert!(
+                !text.trim().is_empty() && !text.starts_with("??"),
+                "missing i18n label `{}` for `{host_toggle_slot}` in {locale:?}",
+                desc.label_key
+            );
+        }
+    }
+
     let blank_bytes = OoxmlPackage::new_blank().to_bytes().expect("blank bytes");
     let safe_base = safe_read.join("base.docx");
     let safe_ours = safe_read.join("ours.docx");

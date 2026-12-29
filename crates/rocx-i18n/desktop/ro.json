@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Celulă tabel",
   "dialogs.redaction.markKindParagraph": "Paragraf",
   "dialogs.redaction.markKindContentControl": "Control de conținut",
-  "dialogs.redaction.markKindEmbeddedObject": "Obiect încorporat"
+  "dialogs.redaction.markKindEmbeddedObject": "Obiect încorporat",
+  "ribbon.slots.redactArea": "Ascunde zona",
+  "dialogs.redaction.exportDialogTitle": "Exportă PDF cenzurat",
+  "dialogs.redaction.outputLocation": "Fișier de ieșire"
 }

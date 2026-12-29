@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Celica tabele",
   "dialogs.redaction.markKindParagraph": "Odstavek",
   "dialogs.redaction.markKindContentControl": "Kontrolnik vsebine",
-  "dialogs.redaction.markKindEmbeddedObject": "Vdelani predmet"
+  "dialogs.redaction.markKindEmbeddedObject": "Vdelani predmet",
+  "ribbon.slots.redactArea": "Prekrij območje",
+  "dialogs.redaction.exportDialogTitle": "Izvozi prekrito PDF",
+  "dialogs.redaction.outputLocation": "Izhodna datoteka"
 }

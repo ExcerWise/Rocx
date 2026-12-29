@@ -73,11 +73,13 @@ impl AppWorkspaceView {
                         .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
                     self.apply_backstage_focus(focus_target, window, cx);
                 }
-                self.state.chrome.last_status_banner =
-                    Some(dialogs::multi_open_dialog::format_created_master_banner(
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Success,
+                    dialogs::multi_open_dialog::format_created_master_banner(
                         self.state.session.locale(),
                         count,
-                    ));
+                    ),
+                );
                 cx.notify();
             }
             Err(err) => {
@@ -116,7 +118,7 @@ impl AppWorkspaceView {
         };
         match execute_open_file_with_retry(&mut self.state, &path, tier, skip_embedded_media) {
             Ok(_) => {
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 self.state.chrome.backstage_open = false;
                 let focus_target = dismiss_start_screen_state(&mut self.state.chrome);
                 self.reset_document_switch_caches();
@@ -125,7 +127,9 @@ impl AppWorkspaceView {
                 self.apply_backstage_focus(focus_target, window, cx);
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             }
         }
         cx.notify();
@@ -181,7 +185,9 @@ impl AppWorkspaceView {
         match execute_save_as_detailed(&mut self.state, path, as_template) {
             Ok(outcome) => self.finish_committed_save(&outcome, window, cx),
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
                 self.state.pending_lifecycle_action = None;
             }
         }
@@ -225,11 +231,15 @@ impl AppWorkspaceView {
     ) {
         match execute_export(&mut self.state, path, format) {
             Ok(written) => {
-                self.state.chrome.last_status_banner =
-                    Some(format!("Exported to {}", written.display()));
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Success,
+                    format!("Exported to {}", written.display()),
+                );
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             }
         }
         cx.notify();
@@ -637,7 +647,9 @@ impl AppWorkspaceView {
                 cx.notify();
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
                 cx.notify();
             }
         }
@@ -694,7 +706,10 @@ impl AppWorkspaceView {
                 if let Ok(res) = result
                     && !res.outcome.status_message.trim().is_empty()
                 {
-                    view.state.chrome.last_status_banner = Some(res.outcome.status_message);
+                    view.state.chrome.set_status_banner(
+                        crate::state::StatusBannerKind::Success,
+                        res.outcome.status_message,
+                    );
                     cx.notify();
                 }
             });

@@ -464,6 +464,7 @@ fn dialog_persistence_keys_and_width_budgets_cover_chrome_and_scrollbar_gutter()
         ActiveDialog::Hyphenation,
         ActiveDialog::MergeDocuments,
         ActiveDialog::PrivacyInspector,
+        ActiveDialog::ExportRedactedPdf,
         ActiveDialog::ExportLossPrompt,
         ActiveDialog::ColorPicker,
         ActiveDialog::BatchExport,

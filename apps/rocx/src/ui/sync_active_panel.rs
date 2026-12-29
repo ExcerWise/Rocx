@@ -670,7 +670,9 @@ pub(crate) fn select_outline_row_in_session(session: &mut EditorSession, node_id
 pub(crate) fn can_open_import_styles_picker(state: &mut DocumentWindowState) -> bool {
     let st = HostChromeRouter::import_styles_state(&state.session);
     if !st.enabled {
-        state.chrome.last_status_banner = Some(st.disabled_reason);
+        state
+            .chrome
+            .set_status_banner(crate::state::StatusBannerKind::Warning, st.disabled_reason);
         return false;
     }
     true
@@ -698,7 +700,7 @@ pub(crate) fn apply_chrome_activation_outcome(
     match res {
         ChromeActivationResult::Executed { changed, .. } => {
             if slot_id != "form.validateAll" {
-                state.chrome.last_status_banner = None;
+                state.chrome.clear_status_banner();
             }
             if slot_id == "file.updateAttachedTemplate" {
                 state.template_update = TemplateUpdateOutcome::NoAttachedTemplate;
@@ -708,7 +710,9 @@ pub(crate) fn apply_chrome_activation_outcome(
             *changed && state.session.cached_layout().is_none()
         }
         ChromeActivationResult::Error { message, .. } => {
-            state.chrome.last_status_banner = Some(message.clone());
+            state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, message.clone());
             false
         }
         ChromeActivationResult::Disabled {
@@ -719,12 +723,14 @@ pub(crate) fn apply_chrome_activation_outcome(
             } else {
                 reason.clone()
             };
-            state.chrome.last_status_banner = Some(msg);
+            state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Warning, msg);
             false
         }
         ChromeActivationResult::DialogOpened { .. }
         | ChromeActivationResult::HostViewToggled { .. } => {
-            state.chrome.last_status_banner = None;
+            state.chrome.clear_status_banner();
             false
         }
         ChromeActivationResult::HostActionRequested { .. } => false,

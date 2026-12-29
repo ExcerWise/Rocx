@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Komórka tabeli",
   "dialogs.redaction.markKindParagraph": "Akapit",
   "dialogs.redaction.markKindContentControl": "Kontrolka zawartości",
-  "dialogs.redaction.markKindEmbeddedObject": "Obiekt osadzony"
+  "dialogs.redaction.markKindEmbeddedObject": "Obiekt osadzony",
+  "ribbon.slots.redactArea": "Zaczernij obszar",
+  "dialogs.redaction.exportDialogTitle": "Eksportuj zaczerniony PDF",
+  "dialogs.redaction.outputLocation": "Plik wyjściowy"
 }

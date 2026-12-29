@@ -2565,6 +2565,15 @@ pub const SLOT_REGISTRY: &[SlotDescriptor] = &[
         None,
     ),
     slot(
+        "review.redactArea",
+        SlotDispatchKind::Command,
+        SlotShape::Icon,
+        "ribbon.slots.redactArea",
+        None,
+        None,
+        None,
+    ),
+    slot(
         "review.redactPreview",
         SlotDispatchKind::Command,
         SlotShape::Icon,

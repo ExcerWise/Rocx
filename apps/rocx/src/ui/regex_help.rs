@@ -919,7 +919,9 @@ fn open_deferred_regex_help_window(
         }
         Err(err) => {
             workspace_entity.update(app, |ws, ws_cx| {
-                ws.state.chrome.last_status_banner = Some(err.to_string());
+                ws.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
                 ws_cx.notify();
             });
         }

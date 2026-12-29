@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Ċellola tat-Tabella",
   "dialogs.redaction.markKindParagraph": "Paragrafu",
   "dialogs.redaction.markKindContentControl": "Kontroll tal-Kontenut",
-  "dialogs.redaction.markKindEmbeddedObject": "Oġġett Inkorporat"
+  "dialogs.redaction.markKindEmbeddedObject": "Oġġett Inkorporat",
+  "ribbon.slots.redactArea": "Immarka żona għar-redazzjoni",
+  "dialogs.redaction.exportDialogTitle": "Esporta PDF b’redazzjoni",
+  "dialogs.redaction.outputLocation": "Fajl tal-output"
 }

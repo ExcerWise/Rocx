@@ -82,6 +82,7 @@ const ALL_DIALOGS: &[ActiveDialog] = &[
     ActiveDialog::CompareDocuments,
     ActiveDialog::MergeDocuments,
     ActiveDialog::PrivacyInspector,
+    ActiveDialog::ExportRedactedPdf,
     ActiveDialog::SaveNamedVersion,
     ActiveDialog::MarkdownSaveLossPrompt,
     ActiveDialog::OdtSaveLossPrompt,

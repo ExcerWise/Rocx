@@ -431,7 +431,9 @@ pub(super) fn add_slot_menu_item(
                         if let ChromeActivationResult::HostActionRequested { action, .. } = res {
                             ws.trigger_host_action(action, window, ws_cx);
                         } else if let ChromeActivationResult::Error { message, .. } = res {
-                            ws.state.chrome.last_status_banner = Some(message);
+                            ws.state
+                                .chrome
+                                .set_status_banner(crate::state::StatusBannerKind::Error, message);
                         } else {
                             if matches!(slot_id, "edit.cut" | "edit.copy") {
                                 sync_os_clipboard_after_copy(ws, ws_cx);
@@ -731,4 +733,24 @@ pub(super) fn paint_canvas_overlays(
         window,
         cx,
     );
+    if let Some((page_idx, rect)) = extras.redaction_area_preview
+        && let Some(page) = frame.geometry.page_screen_rect(page_idx)
+        && let Some(clipped) = clip_rect_to_visible_band(page, rect)
+        && let Some(quad_bounds) =
+            page_rect_to_window_bounds(&frame.geometry, bounds, page_idx, clipped)
+    {
+        let (fill_rgba, border_rgba) = if cx.theme().is_dark() {
+            (0xf871_7144_u32, 0xf871_71eb_u32)
+        } else {
+            (0xdc26_2638_u32, 0xb91c_1cdc_u32)
+        };
+        window.paint_quad(PaintQuad {
+            bounds: quad_bounds,
+            corner_radii: Corners::all(px(0.0)),
+            background: gpui_kit::rgba(fill_rgba).into(),
+            border_widths: Edges::all(px(1.5)),
+            border_color: gpui_kit::rgba(border_rgba).into(),
+            border_style: gpui_kit::BorderStyle::Solid,
+        });
+    }
 }

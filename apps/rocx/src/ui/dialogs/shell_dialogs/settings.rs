@@ -83,9 +83,9 @@ pub(in super::super) fn build_settings_dialog(
                                         view.invalidate_word_count_caches();
                                         view.dialog_host.settings =
                                             SettingsDialogState::from_state(&view.state);
-                                        view.state.chrome.last_status_banner = Some(
-                                            "Workspace settings reset to global defaults."
-                                                .to_owned(),
+                                        view.state.chrome.set_status_banner(
+                                            crate::state::StatusBannerKind::Success,
+                                            "Workspace settings reset to global defaults.",
                                         );
                                     }
                                     Err(err) => {

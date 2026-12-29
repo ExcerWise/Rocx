@@ -619,15 +619,19 @@ pub(super) fn render_start_screen_main(
         .child(header);
 
     if let Some(ref msg) = props.state.chrome.last_status_banner {
+        let accent = props
+            .tokens
+            .status_banner_fg(props.state.chrome.last_status_banner_kind);
         content = content.child(
             div()
                 .px_3()
                 .py_2()
                 .rounded_sm()
                 .border_1()
-                .border_color(cx.theme().danger)
-                .bg(cx.theme().danger.opacity(0.08))
+                .border_color(accent)
+                .bg(accent.opacity(0.10))
                 .text_xs()
+                .text_color(accent)
                 .child(msg.clone()),
         );
     }

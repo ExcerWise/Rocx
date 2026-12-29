@@ -563,6 +563,7 @@ pub struct CanvasRenderFrame {
     pub selected_drawing_rotation_deg: f64,
     pub selected_drawing_unrotated_rect: Option<kurbo::Rect>,
     pub image_crop_mode: bool,
+    pub redaction_area_draw_mode: bool,
     /// Precomputed direct-canvas table handles for visible editable tables.
     pub table_handles: Vec<TableOverlayHandles>,
     /// Active table enclosing the caret (always displays Select-All grip when editable).
@@ -727,6 +728,38 @@ enum CanvasPointerDrag {
         start_page_pt: (f64, f64),
         current_page_pt: (f64, f64),
     },
+    RedactionArea {
+        page_index: usize,
+        start_page_pt: (f64, f64),
+        current_page_pt: (f64, f64),
+    },
+}
+
+/// Clamps two page-space points to `(0..=page_w, 0..=page_h)` and returns a normalized rectangle.
+#[must_use]
+pub(crate) fn normalized_redaction_area_rect(
+    start: (f64, f64),
+    end: (f64, f64),
+    page_size_pt: (f64, f64),
+) -> kurbo::Rect {
+    let max_w = if page_size_pt.0.is_finite() {
+        page_size_pt.0.max(0.0)
+    } else {
+        0.0
+    };
+    let max_h = if page_size_pt.1.is_finite() {
+        page_size_pt.1.max(0.0)
+    } else {
+        0.0
+    };
+    let clamp = |p: (f64, f64)| -> (f64, f64) {
+        let x = if p.0.is_finite() { p.0 } else { 0.0 }.clamp(0.0, max_w);
+        let y = if p.1.is_finite() { p.1 } else { 0.0 }.clamp(0.0, max_h);
+        (x, y)
+    };
+    let (x0, y0) = clamp(start);
+    let (x1, y1) = clamp(end);
+    kurbo::Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
 }
 
 /// Interactive document canvas view handling selection, caret, shortcuts, IME, drawings,

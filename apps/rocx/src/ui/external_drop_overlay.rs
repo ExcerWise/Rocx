@@ -77,17 +77,21 @@ pub(crate) fn launch_master_subdoc_sdi_with(
             spec.open_path = Some(resolved);
             match spawn(&spec) {
                 Ok(_) => {
-                    state.chrome.last_status_banner = None;
+                    state.chrome.clear_status_banner();
                     true
                 }
                 Err(err) => {
-                    state.chrome.last_status_banner = Some(err.to_string());
+                    state
+                        .chrome
+                        .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
                     false
                 }
             }
         }
         Err(err) => {
-            state.chrome.last_status_banner = Some(err);
+            state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err);
             false
         }
     }
@@ -337,11 +341,14 @@ pub(super) fn dispatch_redacted_pdf_path_to_window(
     picked: Option<PathBuf>,
     app: &mut App,
 ) {
-    let _ = win_handle.update(app, |_, _, app| {
+    let _ = win_handle.update(app, |_, window, app| {
         let _ = weak.update(app, |view, cx| {
             view.async_file_dialog_active = false;
             if let Some(path) = picked {
-                dialogs::privacy_dialogs::apply_picked_redacted_pdf_path(view, &path, cx);
+                view.dialog_host.redaction.pending_export_path = Some(path);
+                view.dialog_host.redaction.validation_error = None;
+                view.dialog_host.redaction.status_message = None;
+                view.open_dialog_for_kind(ActiveDialog::ExportRedactedPdf, window, cx);
             } else {
                 cx.notify();
             }
@@ -374,14 +381,16 @@ pub(super) fn dispatch_extract_media_path_to_window(
                 match res {
                     Ok(_) => {
                         view.dialog_host.media_ole.validation_error = None;
-                        view.state.chrome.last_status_banner = None;
+                        view.state.chrome.clear_status_banner();
                     }
                     Err(err) => {
                         let msg = err.to_string();
                         if view.state.chrome.active_dialog == ActiveDialog::InsertMediaOle {
                             view.dialog_host.media_ole.validation_error = Some(msg);
                         } else {
-                            view.state.chrome.last_status_banner = Some(msg);
+                            view.state
+                                .chrome
+                                .set_status_banner(crate::state::StatusBannerKind::Error, msg);
                         }
                     }
                 }
@@ -578,7 +587,10 @@ pub fn execute_dropped_paths_on_state(
         .then(|| format_rejected_drops_banner(&plan.rejected, state.session.locale()));
 
     if let Some(doc_path) = plan.documents.into_iter().next() {
-        state.chrome.last_status_banner = rejected_banner.clone();
+        state.chrome.set_status_banner_opt(
+            crate::state::StatusBannerKind::Warning,
+            rejected_banner.clone(),
+        );
         return DroppedPathsExecOutcome::OpenDocument {
             path: doc_path,
             rejected_banner,
@@ -586,12 +598,16 @@ pub fn execute_dropped_paths_on_state(
     }
     if plan.images.is_empty() {
         if let Some(msg) = rejected_banner {
-            state.chrome.last_status_banner = Some(msg);
+            state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Warning, msg);
         }
         return DroppedPathsExecOutcome::NoOp;
     }
     if let Err(reason) = check_image_drop_permitted(state) {
-        state.chrome.last_status_banner = Some(reason);
+        state
+            .chrome
+            .set_status_banner(crate::state::StatusBannerKind::Error, reason);
         return DroppedPathsExecOutcome::NoOp;
     }
 
@@ -600,7 +616,9 @@ pub fn execute_dropped_paths_on_state(
         let _ = hit_test_and_select_at_page_point(&mut state.session, page_idx, page_pt, false);
         if let Err(reason) = check_image_drop_permitted(state) {
             let _ = state.session.set_selection(prev_selection);
-            state.chrome.last_status_banner = Some(reason);
+            state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, reason);
             return DroppedPathsExecOutcome::NoOp;
         }
     }
@@ -609,7 +627,17 @@ pub fn execute_dropped_paths_on_state(
     if !inserted_any {
         let _ = state.session.set_selection(prev_selection);
     }
-    state.chrome.last_status_banner = insert_error.or(rejected_banner);
+    if let Some(err) = insert_error {
+        state
+            .chrome
+            .set_status_banner(crate::state::StatusBannerKind::Error, err);
+    } else if let Some(warn) = rejected_banner {
+        state
+            .chrome
+            .set_status_banner(crate::state::StatusBannerKind::Warning, warn);
+    } else {
+        state.chrome.clear_status_banner();
+    }
     if inserted_any {
         DroppedPathsExecOutcome::InsertedImages
     } else {

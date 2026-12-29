@@ -142,6 +142,7 @@ impl AppWorkspaceView {
             selected_drawing_rotation_deg: shared.selected_drawing_rotation_deg,
             selected_drawing_unrotated_rect: shared.selected_drawing_unrotated_rect,
             image_crop_mode: shared.image_crop_mode,
+            redaction_area_draw_mode: shared.redaction_area_draw_mode,
             table_handles,
             active_table_id: shared.active_table_id,
             ruler_unit: shared.ruler_unit,

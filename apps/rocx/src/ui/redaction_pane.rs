@@ -13,32 +13,186 @@ use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, WeakEntity, Window, div, px,
 };
-use rocx_commands::StyleRedactedParagraph;
 use rocx_commands::commands::review::{
-    first_paragraph_descendant, move_selection_to_part_paragraph,
+    first_paragraph_descendant, move_selection_to_part_paragraph, story_scope_for_part_id,
 };
-use rocx_contracts::{NodeId, PartId, RedactionMark, RedactionStyle, RedactionTarget};
+use rocx_commands::{DocumentSelection, EditorSession, StyleRedactedParagraph};
+use rocx_contracts::{NodeId, PartId, RedactionMark, RedactionTarget};
 use rocx_i18n::Catalog;
+use rocx_layout::CaretPosition;
 use rocx_store::ops::find_element_in_part;
-use rocx_store::{NodeKind, OoxmlPackage, project_final_paragraph_text};
+use rocx_store::{NodeKind, OoxmlElement, OoxmlPackage, project_final_paragraph_text};
 
-use crate::measurement::MeasurementSystem;
 use crate::state::ActiveDialog;
 use crate::ui::AppWorkspaceView;
 use crate::ui::dialogs::privacy_dialogs::{
     RedactionDialogState, execute_apply_redactions_command, execute_redact_command,
     redaction_exclusions,
 };
-use crate::ui::dialogs::steppers_previews::{StepperValueKind, wrap_numeric_input_with_scroll};
 use crate::ui::dialogs::{
     DialogHost, error_banner, fmt_key, info_banner, input_control_full_width, render_checkbox_line,
-    render_radio_selector, section_heading, sync_input_pair,
+    section_heading, sync_input_pair,
 };
 use crate::ui::side_panes::side_pane_scroll_padding_right_px;
 use crate::ui::slot_widgets::lucide_15_icon;
 
-/// Summary entry `(mark_id, kind_badge, detail_snippet, optional_jump_target)` for a queued mark.
-pub(crate) type RedactionMarkSummary = (u64, String, String, Option<(PartId, NodeId)>);
+const MAX_SCAN_DEPTH: usize = 256;
+
+/// Target location resolved when clicking a redaction item in the side pane.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RedactionJumpTarget {
+    /// Highlighted UTF-16 range inside a paragraph.
+    ParagraphRange {
+        part_id: PartId,
+        paragraph_id: NodeId,
+        utf16_start: u32,
+        utf16_end: u32,
+    },
+    /// Whole paragraph (manual block mark, table/container fallback, or style-redacted paragraph).
+    Paragraph {
+        part_id: PartId,
+        paragraph_id: NodeId,
+    },
+    /// Inline or floating drawing / embedded object with its enclosing paragraph if known.
+    Drawing {
+        part_id: PartId,
+        node_id: NodeId,
+        enclosing_paragraph: Option<NodeId>,
+    },
+    /// Explicit rectangular page-area redaction mark.
+    PageRect { page_index: usize, y_pt: f64 },
+}
+
+/// Summary entry for a queued redaction mark shown in the side pane.
+pub(crate) struct RedactionMarkSummary {
+    pub id: u64,
+    pub kind_label: String,
+    pub detail: String,
+    pub jump: Option<RedactionJumpTarget>,
+}
+
+fn find_enclosing_paragraph_for_node(
+    elem: &OoxmlElement,
+    target_id: NodeId,
+    current_para: Option<NodeId>,
+    depth: usize,
+) -> Option<NodeId> {
+    if depth > MAX_SCAN_DEPTH {
+        return None;
+    }
+    if elem.id == target_id {
+        return current_para;
+    }
+    let next_para = if elem.kind == NodeKind::Paragraph || elem.is_wml("p") {
+        Some(elem.id)
+    } else {
+        current_para
+    };
+    for child in &elem.children {
+        if let Some(ce) = child.as_element()
+            && let Some(found) =
+                find_enclosing_paragraph_for_node(ce, target_id, next_para, depth + 1)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Updates session selection for `target` and returns the `(page_index, y_pt)` scroll anchor.
+pub(crate) fn apply_redaction_jump_selection(
+    session: &mut EditorSession,
+    target: &RedactionJumpTarget,
+) -> Option<(usize, f64)> {
+    match target {
+        RedactionJumpTarget::ParagraphRange {
+            part_id,
+            paragraph_id,
+            utf16_start,
+            utf16_end,
+        } => {
+            let story = story_scope_for_part_id(session.package(), part_id)?;
+            let max_len = session
+                .package()
+                .part(part_id)
+                .and_then(|part| find_element_in_part(part, *paragraph_id))
+                .map(|para| project_final_paragraph_text(para).encode_utf16().count())
+                .unwrap_or(0);
+            let start = (*utf16_start as usize).min(max_len);
+            let end = (*utf16_end as usize).min(max_len).max(start);
+            let start_u32 = u32::try_from(start).unwrap_or(0);
+            let end_u32 = u32::try_from(end).unwrap_or(start_u32);
+            let anchor = CaretPosition {
+                part_id: part_id.clone(),
+                paragraph_id: *paragraph_id,
+                utf16_offset: start_u32,
+            };
+            let focus = CaretPosition {
+                part_id: part_id.clone(),
+                paragraph_id: *paragraph_id,
+                utf16_offset: end_u32,
+            };
+            let sel = DocumentSelection::new(story.clone(), anchor.clone(), focus)
+                .unwrap_or_else(|_| DocumentSelection::collapsed(story, anchor));
+            let _ = session.set_selection(sel);
+            AppWorkspaceView::resolve_selection_scroll_target(session).map(|(_, p, y)| (p, y))
+        }
+        RedactionJumpTarget::Paragraph {
+            part_id,
+            paragraph_id,
+        } => {
+            move_selection_to_part_paragraph(session, part_id, *paragraph_id);
+            AppWorkspaceView::resolve_selection_scroll_target(session).map(|(_, p, y)| (p, y))
+        }
+        RedactionJumpTarget::Drawing {
+            part_id,
+            node_id,
+            enclosing_paragraph,
+        } => {
+            if let Some(pid) = enclosing_paragraph {
+                move_selection_to_part_paragraph(session, part_id, *pid);
+            }
+            let mut sel = session.selection().clone();
+            sel.set_selected_drawing(Some(*node_id));
+            let _ = session.set_selection(sel);
+            AppWorkspaceView::resolve_selection_scroll_target(session).map(|(_, p, y)| (p, y))
+        }
+        RedactionJumpTarget::PageRect { page_index, y_pt } => {
+            let _ = session.ensure_layout();
+            if session
+                .cached_layout()
+                .is_some_and(|layout| *page_index < layout.pages.len())
+            {
+                Some((*page_index, *y_pt))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn jump_to_redaction_target(
+    view: &mut AppWorkspaceView,
+    target: &RedactionJumpTarget,
+    window: &mut Window,
+    cx: &mut gpui_kit::Context<AppWorkspaceView>,
+) {
+    let scroll_target = apply_redaction_jump_selection(&mut view.state.session, target);
+    view.state.sync_chrome_from_session();
+    if let Some((page_index, y_pt)) = scroll_target
+        && let Some(layout) = view.state.session.cached_layout().cloned()
+    {
+        view.scroll_to_page_anchor_y(&layout, page_index, y_pt);
+    }
+    view.canvas_view
+        .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
+    if crate::ui::is_split_view_rendered(&view.state.session) {
+        view.split_canvas_view
+            .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
+    }
+    window.refresh();
+    cx.notify();
+}
 
 /// Props passed to [`render_redaction_pane_body`] without creating a circular borrow on `AppWorkspaceView`.
 pub(crate) struct RedactionPaneProps<'a> {
@@ -46,6 +200,7 @@ pub(crate) struct RedactionPaneProps<'a> {
     pub style_redacted: Vec<StyleRedactedParagraph>,
     pub mark_summaries: Vec<RedactionMarkSummary>,
     pub can_mark_selection: bool,
+    pub redaction_area_draw_mode: bool,
     pub show_preview: bool,
     pub can_apply: bool,
     pub excluded_rects: u64,
@@ -64,17 +219,7 @@ pub(crate) fn ensure_redaction_pane_inputs(
         .sync_marks_from_session(&ws.state.session);
     ws.dialog_host.redaction.show_preview = ws.state.chrome.show_redaction_preview;
     let search = ws.dialog_host.redaction.search_term.clone();
-    let page = ws.dialog_host.redaction.rect_page.clone();
-    let x = ws.dialog_host.redaction.rect_x_pt.clone();
-    let y = ws.dialog_host.redaction.rect_y_pt.clone();
-    let w = ws.dialog_host.redaction.rect_width_pt.clone();
-    let h = ws.dialog_host.redaction.rect_height_pt.clone();
     sync_input_pair(ws, "redact.search", &search, "", window, cx);
-    sync_input_pair(ws, "redact.rect_page", &page, "1", window, cx);
-    sync_input_pair(ws, "redact.rect_x", &x, "72", window, cx);
-    sync_input_pair(ws, "redact.rect_y", &y, "72", window, cx);
-    sync_input_pair(ws, "redact.rect_w", &w, "180", window, cx);
-    sync_input_pair(ws, "redact.rect_h", &h, "24", window, cx);
 }
 
 /// Computes localized kind badge, description snippet, and optional jump target for each queued mark.
@@ -115,7 +260,12 @@ pub(crate) fn build_mark_summaries(
                     (
                         cat.translate("dialogs.redaction.markKindParagraph"),
                         snippet.unwrap_or(fallback),
-                        Some((part_id.clone(), *paragraph_id)),
+                        Some(RedactionJumpTarget::ParagraphRange {
+                            part_id: part_id.clone(),
+                            paragraph_id: *paragraph_id,
+                            utf16_start: *utf16_start,
+                            utf16_end: *utf16_end,
+                        }),
                     )
                 }
                 RedactionTarget::BlockNode { part_id, node_id } => {
@@ -160,12 +310,28 @@ pub(crate) fn build_mark_summaries(
                             )
                         });
                     let jump = kind.and_then(|k| match k {
-                        NodeKind::Paragraph => Some((part_id.clone(), *node_id)),
+                        NodeKind::Paragraph => Some(RedactionJumpTarget::Paragraph {
+                            part_id: part_id.clone(),
+                            paragraph_id: *node_id,
+                        }),
+                        NodeKind::Drawing | NodeKind::EmbeddedObject => {
+                            let enclosing_paragraph = pkg.part(part_id).and_then(|p| {
+                                find_enclosing_paragraph_for_node(&p.root, *node_id, None, 0)
+                            });
+                            Some(RedactionJumpTarget::Drawing {
+                                part_id: part_id.clone(),
+                                node_id: *node_id,
+                                enclosing_paragraph,
+                            })
+                        }
                         _ => pkg
                             .part(part_id)
                             .and_then(|p| find_element_in_part(p, *node_id))
                             .and_then(|el| first_paragraph_descendant(el, 0))
-                            .map(|pid| (part_id.clone(), pid)),
+                            .map(|paragraph_id| RedactionJumpTarget::Paragraph {
+                                part_id: part_id.clone(),
+                                paragraph_id,
+                            }),
                     });
                     (kind_label, detail, jump)
                 }
@@ -182,10 +348,18 @@ pub(crate) fn build_mark_summaries(
                         cat.translate("dialogs.redaction.areaPage"),
                         page_index + 1
                     ),
-                    None,
+                    Some(RedactionJumpTarget::PageRect {
+                        page_index: *page_index,
+                        y_pt: *y_pt,
+                    }),
                 ),
             };
-            (mark.id, kind_label, detail, jump)
+            RedactionMarkSummary {
+                id: mark.id,
+                kind_label,
+                detail,
+                jump,
+            }
         })
         .collect()
 }
@@ -205,6 +379,7 @@ pub(crate) fn render_redaction_pane_body(
         .gap_3()
         .child(render_quick_actions(
             props.can_mark_selection,
+            props.redaction_area_draw_mode,
             props.show_preview,
             weak.clone(),
             cat,
@@ -223,15 +398,7 @@ pub(crate) fn render_redaction_pane_body(
             weak.clone(),
             cat,
             cx,
-        ))
-        .child(render_collapsible_page_area(
-            props.dialog_host,
-            st,
-            weak.clone(),
-            cat,
-            cx,
-        ))
-        .child(render_export_options(st, weak.clone(), cat, cx));
+        ));
 
     if (props.excluded_rects > 0 || props.excluded_nodes > 0)
         && let Some(banner) = info_banner(
@@ -244,12 +411,6 @@ pub(crate) fn render_redaction_pane_body(
         )
     {
         content = content.child(banner);
-    }
-    if let Some(warn) = info_banner(
-        Some(&cat.translate("dialogs.redaction.warningIrreversible")),
-        cx,
-    ) {
-        content = content.child(warn);
     }
     if let Some(info) = info_banner(st.status_message.as_deref(), cx) {
         content = content.child(info);
@@ -319,29 +480,60 @@ pub(crate) fn render_redaction_pane_body(
 
 fn render_quick_actions(
     can_mark_selection: bool,
+    area_draw_mode: bool,
     show_preview: bool,
     weak: WeakEntity<AppWorkspaceView>,
     cat: &Catalog,
-    _cx: &App,
+    cx: &App,
 ) -> AnyElement {
     let w_sel = weak.clone();
+    let w_area = weak.clone();
     let w_prev = weak;
+    let area_btn = Button::new("pane-redact-area-draw")
+        .flex_1()
+        .min_w_0()
+        .small()
+        .icon(lucide_15_icon(IconName::SquareDashed))
+        .label(cat.translate("ribbon.slots.redactArea"))
+        .on_click(move |_, window, app| {
+            let _ = w_area.update(app, |view, cx| {
+                view.activate_chrome_slot("review.redactArea", None, window, cx);
+            });
+        });
+    let area_btn = if area_draw_mode {
+        area_btn.primary()
+    } else {
+        area_btn.outline()
+    };
     v_flex()
         .w_full()
         .gap_1p5()
         .child(
-            Button::new("pane-redact-selection")
+            h_flex()
+                .flex_row_dir(cx)
                 .w_full()
-                .primary()
-                .small()
-                .disabled(!can_mark_selection)
-                .icon(lucide_15_icon(IconName::EyeOff))
-                .label(cat.translate("ribbon.slots.redactSelection"))
-                .on_click(move |_, window, app| {
-                    let _ = w_sel.update(app, |view, cx| {
-                        view.activate_chrome_slot("review.redactSelection", None, window, cx);
-                    });
-                }),
+                .gap_1p5()
+                .child(
+                    Button::new("pane-redact-selection")
+                        .flex_1()
+                        .min_w_0()
+                        .primary()
+                        .small()
+                        .disabled(!can_mark_selection)
+                        .icon(lucide_15_icon(IconName::EyeOff))
+                        .label(cat.translate("ribbon.slots.redactSelection"))
+                        .on_click(move |_, window, app| {
+                            let _ = w_sel.update(app, |view, cx| {
+                                view.activate_chrome_slot(
+                                    "review.redactSelection",
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .child(area_btn),
         )
         .child(render_checkbox_line(
             "pane-redact-preview",
@@ -480,11 +672,13 @@ fn render_manual_marks_section(
             .into_any_element();
     }
 
-    for (mark_id, kind_label, detail, jump_target) in &props.mark_summaries {
-        let mark_id = *mark_id;
+    for summary in &props.mark_summaries {
+        let mark_id = summary.id;
+        let kind_label = &summary.kind_label;
+        let detail = &summary.detail;
         let w_rm = weak.clone();
         let w_jump = weak.clone();
-        let jump_clone = jump_target.clone();
+        let jump_clone = summary.jump.clone();
         let row_btn_id: SharedString = format!("pane-redact-jump-{mark_id}").into();
         let rm_btn_id: SharedString = format!("pane-redact-rm-{mark_id}").into();
         let label = format!("{kind_label} · {detail}");
@@ -517,15 +711,10 @@ fn render_manual_marks_section(
                                 .truncate()
                                 .child(label),
                         )
-                        .on_click(move |_, _, app| {
-                            if let Some((part_id, para_id)) = jump_clone.clone() {
+                        .on_click(move |_, window, app| {
+                            if let Some(target) = jump_clone.clone() {
                                 let _ = w_jump.update(app, |view, cx| {
-                                    move_selection_to_part_paragraph(
-                                        &mut view.state.session,
-                                        &part_id,
-                                        para_id,
-                                    );
-                                    cx.notify();
+                                    jump_to_redaction_target(view, &target, window, cx);
                                 });
                             }
                         }),
@@ -660,11 +849,13 @@ fn render_auto_styles_section(
                             .truncate()
                             .child(text),
                     )
-                    .on_click(move |_, _, app| {
-                        let part = part_id.clone();
+                    .on_click(move |_, window, app| {
+                        let target = RedactionJumpTarget::Paragraph {
+                            part_id: part_id.clone(),
+                            paragraph_id: pid,
+                        };
                         let _ = w_jump.update(app, |view, cx| {
-                            move_selection_to_part_paragraph(&mut view.state.session, &part, pid);
-                            cx.notify();
+                            jump_to_redaction_target(view, &target, window, cx);
                         });
                     }),
             );
@@ -674,193 +865,5 @@ fn render_auto_styles_section(
     col.into_any_element()
 }
 
-fn render_collapsible_page_area(
-    host: &DialogHost,
-    st: &RedactionDialogState,
-    weak: WeakEntity<AppWorkspaceView>,
-    cat: &Catalog,
-    cx: &App,
-) -> AnyElement {
-    let w_toggle = weak.clone();
-    let chevron = if st.area_expanded {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    };
-    let mut col = v_flex().w_full().gap_1p5().child(
-        Button::new("pane-redact-area-toggle")
-            .ghost()
-            .xsmall()
-            .w_full()
-            .justify_start()
-            .icon(lucide_15_icon(chevron))
-            .label(cat.translate("dialogs.redaction.markPageArea"))
-            .on_click(move |_, _, app| {
-                let _ = w_toggle.update(app, |view, cx| {
-                    view.dialog_host.redaction.area_expanded =
-                        !view.dialog_host.redaction.area_expanded;
-                    cx.notify();
-                });
-            }),
-    );
-    if !st.area_expanded {
-        return col.into_any_element();
-    }
-    let page_kind = StepperValueKind::Integer {
-        step: 1,
-        min: 1,
-        max: 100_000,
-    };
-    let pos_kind = StepperValueKind::Scalar {
-        step: 1.0,
-        min: 0.0,
-        max: 5000.0,
-    };
-    let size_kind = StepperValueKind::Scalar {
-        step: 1.0,
-        min: 1.0,
-        max: 5000.0,
-    };
-    let w_add = weak.clone();
-    let field = |label: String, key: &'static str, kind: StepperValueKind| {
-        h_flex()
-            .flex_row_dir(cx)
-            .items_center()
-            .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label),
-            )
-            .child(wrap_numeric_input_with_scroll(
-                weak.clone(),
-                host,
-                key,
-                Some(52.0),
-                kind,
-                MeasurementSystem::Metric,
-            ))
-    };
-    col = col
-        .child(
-            h_flex()
-                .flex_row_dir(cx)
-                .flex_wrap()
-                .gap_1p5()
-                .child(field(
-                    cat.translate("dialogs.redaction.areaPage"),
-                    "redact.rect_page",
-                    page_kind,
-                ))
-                .child(field(
-                    cat.translate("dialogs.redaction.areaX"),
-                    "redact.rect_x",
-                    pos_kind,
-                ))
-                .child(field(
-                    cat.translate("dialogs.redaction.areaY"),
-                    "redact.rect_y",
-                    pos_kind,
-                ))
-                .child(field(
-                    cat.translate("dialogs.redaction.areaWidth"),
-                    "redact.rect_w",
-                    size_kind,
-                ))
-                .child(field(
-                    cat.translate("dialogs.redaction.areaHeight"),
-                    "redact.rect_h",
-                    size_kind,
-                )),
-        )
-        .child(
-            Button::new("pane-redact-add-rect")
-                .outline()
-                .small()
-                .icon(lucide_15_icon(IconName::SquarePlus))
-                .label(cat.translate("dialogs.redaction.markPageAreaAction"))
-                .on_click(move |_, _, app| {
-                    let _ = w_add.update(app, |view, cx| {
-                        let cat = rocx_i18n::catalog(view.state.session.locale());
-                        let cmd = view.dialog_host.redaction.build_add_rect_command(cat);
-                        view.state.chrome.show_redaction_preview = true;
-                        view.dialog_host.redaction.show_preview = true;
-                        execute_redact_command(view, cmd, None, cx);
-                    });
-                }),
-        );
-    col.into_any_element()
-}
-
-fn render_export_options(
-    st: &RedactionDialogState,
-    weak: WeakEntity<AppWorkspaceView>,
-    cat: &Catalog,
-    cx: &App,
-) -> AnyElement {
-    let w_style = weak.clone();
-    let w_dpi = weak.clone();
-    let w_strip = weak;
-    let style_options = [
-        (
-            RedactionStyle::Black,
-            cat.translate("dialogs.redaction.styleBlack"),
-        ),
-        (
-            RedactionStyle::White,
-            cat.translate("dialogs.redaction.styleWhite"),
-        ),
-    ];
-    let dpi_options = [
-        (72u16, "72 DPI".to_owned()),
-        (150u16, "150 DPI".to_owned()),
-        (300u16, "300 DPI".to_owned()),
-    ];
-    v_flex()
-        .w_full()
-        .gap_1p5()
-        .child(section_heading(
-            cat.translate("dialogs.redaction.style"),
-            cx,
-        ))
-        .child(render_radio_selector(
-            "pane-redact-style-radio",
-            &style_options,
-            st.style,
-            true,
-            move |style, _, app| {
-                let _ = w_style.update(app, |view, cx| {
-                    view.dialog_host.redaction.style = style;
-                    cx.notify();
-                });
-            },
-            cx,
-        ))
-        .child(section_heading(cat.translate("dialogs.redaction.dpi"), cx))
-        .child(render_radio_selector(
-            "pane-redact-dpi-radio",
-            &dpi_options,
-            st.dpi,
-            true,
-            move |dpi_val, _, app| {
-                let _ = w_dpi.update(app, |view, cx| {
-                    view.dialog_host.redaction.dpi = dpi_val;
-                    cx.notify();
-                });
-            },
-            cx,
-        ))
-        .child(render_checkbox_line(
-            "pane-redact-strip-meta",
-            cat.translate("dialogs.redaction.stripMetadata"),
-            st.strip_all_metadata,
-            move |next, _, app| {
-                let _ = w_strip.update(app, |view, cx| {
-                    view.dialog_host.redaction.strip_all_metadata = *next;
-                    cx.notify();
-                });
-            },
-        ))
-        .into_any_element()
-}
+#[cfg(test)]
+mod tests;

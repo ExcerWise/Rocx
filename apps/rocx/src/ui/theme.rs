@@ -495,9 +495,22 @@ pub struct ChromeUiTokens {
     pub pane_bg: Hsla,
     pub pane_header_bg: Hsla,
     pub status_bar_bg: Hsla,
+    pub status_error_fg: Hsla,
+    pub status_warning_fg: Hsla,
+    pub status_success_fg: Hsla,
 }
 
 impl ChromeUiTokens {
+    /// Returns the calibrated foreground color for a status banner severity.
+    #[must_use]
+    pub const fn status_banner_fg(&self, kind: crate::state::StatusBannerKind) -> Hsla {
+        match kind {
+            crate::state::StatusBannerKind::Error => self.status_error_fg,
+            crate::state::StatusBannerKind::Warning => self.status_warning_fg,
+            crate::state::StatusBannerKind::Success => self.status_success_fg,
+        }
+    }
+
     /// Derives chrome tokens from active dark/light theme preference.
     #[must_use]
     pub fn for_dark_mode(is_dark: bool) -> Self {
@@ -525,6 +538,9 @@ impl ChromeUiTokens {
                 pane_bg: rgb(0x0A0A0A).into(),
                 pane_header_bg: rgb(0x000000).into(),
                 status_bar_bg: rgb(0x000000).into(),
+                status_error_fg: rgb(0xFF6B6B).into(),
+                status_warning_fg: rgb(0xFFB347).into(),
+                status_success_fg: rgb(0x5CE08A).into(),
             };
         }
         if is_dark {
@@ -545,6 +561,9 @@ impl ChromeUiTokens {
                 pane_bg: rgb(0x383838).into(),
                 pane_header_bg: rgb(0x313131).into(),
                 status_bar_bg: rgb(0x2A2A2A).into(),
+                status_error_fg: rgb(0xF06A68).into(),
+                status_warning_fg: rgb(0xF0A442).into(),
+                status_success_fg: rgb(0x5CC483).into(),
             }
         } else {
             Self {
@@ -564,6 +583,9 @@ impl ChromeUiTokens {
                 pane_bg: rgb(0xF3F3F3).into(),
                 pane_header_bg: rgb(0xECECEC).into(),
                 status_bar_bg: rgb(0xF3F3F3).into(),
+                status_error_fg: rgb(0xB83232).into(),
+                status_warning_fg: rgb(0xB45309).into(),
+                status_success_fg: rgb(0x237044).into(),
             }
         }
     }

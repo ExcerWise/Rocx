@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Sel Tabel",
   "dialogs.redaction.markKindParagraph": "Paragraf",
   "dialogs.redaction.markKindContentControl": "Kontrol Konten",
-  "dialogs.redaction.markKindEmbeddedObject": "Objek Tersemat"
+  "dialogs.redaction.markKindEmbeddedObject": "Objek Tersemat",
+  "ribbon.slots.redactArea": "Redaksi Area",
+  "dialogs.redaction.exportDialogTitle": "Ekspor PDF Teredaksi",
+  "dialogs.redaction.outputLocation": "File keluaran"
 }

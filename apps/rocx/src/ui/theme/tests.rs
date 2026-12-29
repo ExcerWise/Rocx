@@ -139,3 +139,62 @@ fn issue4_hf_inactive_dim_token_differs_from_paper_bg() {
         assert!((tokens.hf_inactive_dim.l - tokens.paper_bg.l).abs() > 0.1);
     }
 }
+
+fn relative_luminance(color: gpui_kit::Hsla) -> f32 {
+    let rgb = color.to_rgb();
+    let linear = |c: f32| {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+fn contrast_ratio(a: gpui_kit::Hsla, b: gpui_kit::Hsla) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[test]
+fn status_banner_tokens_are_distinct_and_meet_aa_contrast_on_qat_bg() {
+    use crate::state::StatusBannerKind;
+
+    for (is_dark, high_contrast) in [(false, false), (true, false), (true, true)] {
+        let tokens = ChromeUiTokens::for_theme(is_dark, high_contrast);
+        let err = tokens.status_banner_fg(StatusBannerKind::Error);
+        let warn = tokens.status_banner_fg(StatusBannerKind::Warning);
+        let ok = tokens.status_banner_fg(StatusBannerKind::Success);
+
+        assert_ne!(err, warn);
+        assert_ne!(warn, ok);
+        assert_ne!(err, ok);
+
+        let err_rgb = err.to_rgb();
+        let warn_rgb = warn.to_rgb();
+        let ok_rgb = ok.to_rgb();
+        assert!(
+            err_rgb.r > err_rgb.g && err_rgb.r > err_rgb.b,
+            "error must be red"
+        );
+        assert!(
+            warn_rgb.r > warn_rgb.g && warn_rgb.g > warn_rgb.b,
+            "warning must be orange"
+        );
+        assert!(
+            ok_rgb.g > ok_rgb.r && ok_rgb.g > ok_rgb.b,
+            "success must be green"
+        );
+
+        for (name, fg) in [("error", err), ("warning", warn), ("success", ok)] {
+            let ratio = contrast_ratio(fg, tokens.qat_bg);
+            assert!(
+                ratio >= 4.5,
+                "{name} contrast on qat_bg (dark={is_dark}, hc={high_contrast}) was {ratio:.2}:1"
+            );
+        }
+    }
+}

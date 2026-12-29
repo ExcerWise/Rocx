@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Buňka tabulky",
   "dialogs.redaction.markKindParagraph": "Odstavec",
   "dialogs.redaction.markKindContentControl": "Ovládací prvek obsahu",
-  "dialogs.redaction.markKindEmbeddedObject": "Vložený objekt"
+  "dialogs.redaction.markKindEmbeddedObject": "Vložený objekt",
+  "ribbon.slots.redactArea": "Redigovat oblast",
+  "dialogs.redaction.exportDialogTitle": "Exportovat redigované PDF",
+  "dialogs.redaction.outputLocation": "Výstupní soubor"
 }

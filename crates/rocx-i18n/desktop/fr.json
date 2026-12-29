@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Cellule de tableau",
   "dialogs.redaction.markKindParagraph": "Paragraphe",
   "dialogs.redaction.markKindContentControl": "Contrôle de contenu",
-  "dialogs.redaction.markKindEmbeddedObject": "Objet incorporé"
+  "dialogs.redaction.markKindEmbeddedObject": "Objet incorporé",
+  "ribbon.slots.redactArea": "Biffer une zone",
+  "dialogs.redaction.exportDialogTitle": "Exporter le PDF biffé",
+  "dialogs.redaction.outputLocation": "Fichier de sortie"
 }

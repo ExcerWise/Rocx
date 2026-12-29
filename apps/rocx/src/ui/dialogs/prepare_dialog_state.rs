@@ -393,6 +393,10 @@ pub(super) fn prepare_dialog_state_and_inputs(
                 privacy_dialogs::PrivacyInspectorDialogState::from_session(&ws.state.session);
             None
         }
+        ActiveDialog::ExportRedactedPdf => {
+            ws.dialog_host.redaction.validation_error = None;
+            None
+        }
         ActiveDialog::SaveNamedVersion => {
             let cat = catalog(ws.state.session.locale());
             ws.dialog_host.save_named_version =

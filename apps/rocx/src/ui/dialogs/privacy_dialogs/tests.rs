@@ -139,7 +139,7 @@ fn verify_redaction_dialog_commands(cat: &rocx_i18n::Catalog) -> RedactionDialog
     assert_eq!(clear_req.command.as_str(), "redact.clearMarks");
 
     let rect_req = redact
-        .build_add_rect_command(cat)
+        .build_add_rect_command_for_bounds(0, 72.0, 72.0, 144.0, 24.0, cat)
         .expect("valid default addRect request");
     assert_eq!(rect_req.command.as_str(), "redact.addRect");
     assert_eq!(rect_req.params["pageIndex"], 0);
@@ -148,12 +148,34 @@ fn verify_redaction_dialog_commands(cat: &rocx_i18n::Catalog) -> RedactionDialog
     assert_eq!(rect_req.params["widthPt"], 144.0);
     assert_eq!(rect_req.params["heightPt"], 24.0);
 
-    redact.rect_page = "0".to_string();
-    assert!(redact.build_add_rect_command(cat).is_err());
-    redact.rect_page = "2".to_string();
-    redact.rect_width_pt = "0".to_string();
-    assert!(redact.build_add_rect_command(cat).is_err());
-    redact.rect_width_pt = "144".to_string();
+    assert!(
+        redact
+            .build_add_rect_command_for_bounds(0, -1.0, 72.0, 144.0, 24.0, cat)
+            .is_err()
+    );
+    assert!(
+        redact
+            .build_add_rect_command_for_bounds(1, 72.0, 72.0, 0.0, 24.0, cat)
+            .is_err()
+    );
+    assert!(
+        redact
+            .build_add_rect_command_for_bounds(1, 72.0, 72.0, 144.0, f64::NAN, cat)
+            .is_err()
+    );
+
+    let norm = crate::ui::canvas::normalized_redaction_area_rect(
+        (250.0, 300.0),
+        (-10.0, 120.0),
+        (612.0, 792.0),
+    );
+    assert_eq!(norm, kurbo::Rect::new(0.0, 120.0, 250.0, 300.0));
+    let norm_over = crate::ui::canvas::normalized_redaction_area_rect(
+        (50.0, 60.0),
+        (900.0, 1200.0),
+        (612.0, 792.0),
+    );
+    assert_eq!(norm_over, kurbo::Rect::new(50.0, 60.0, 612.0, 792.0));
 
     let apply_req = redact
         .build_apply_to_document_command()
@@ -224,7 +246,11 @@ fn verify_live_privacy_and_redaction_session(
     assert_eq!(session.audit_privacy_metadata().comment_count, 0);
 
     session
-        .execute_command(redact.build_add_rect_command(cat).unwrap())
+        .execute_command(
+            redact
+                .build_add_rect_command_for_bounds(0, 72.0, 72.0, 144.0, 24.0, cat)
+                .unwrap(),
+        )
         .expect("add page area mark");
     session
         .execute_command(redact.build_find_and_mark_command(cat).unwrap())
@@ -251,9 +277,12 @@ fn verify_live_privacy_and_redaction_session(
     assert!(session.redo().is_some());
     assert_eq!(session.redaction_eligibility().unwrap(), (false, 1, 0));
     for x in 1..=12 {
-        redact.rect_x_pt = x.to_string();
         session
-            .execute_command(redact.build_add_rect_command(cat).unwrap())
+            .execute_command(
+                redact
+                    .build_add_rect_command_for_bounds(0, f64::from(x), 72.0, 144.0, 24.0, cat)
+                    .unwrap(),
+            )
             .unwrap();
     }
     redact.sync_marks_from_session(&session);

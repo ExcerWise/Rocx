@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Tabelilahter",
   "dialogs.redaction.markKindParagraph": "Lõik",
   "dialogs.redaction.markKindContentControl": "Sisujuhtelement",
-  "dialogs.redaction.markKindEmbeddedObject": "Manustatud objekt"
+  "dialogs.redaction.markKindEmbeddedObject": "Manustatud objekt",
+  "ribbon.slots.redactArea": "Varja ala",
+  "dialogs.redaction.exportDialogTitle": "Ekspordi varjatud PDF",
+  "dialogs.redaction.outputLocation": "Väljundfail"
 }

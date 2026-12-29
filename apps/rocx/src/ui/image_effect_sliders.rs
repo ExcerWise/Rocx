@@ -159,8 +159,10 @@ impl AppWorkspaceView {
                     return;
                 }
                 Err(err) => {
-                    self.state.chrome.last_status_banner =
-                        Some(localized_command_error(self.state.session.locale(), &err));
+                    self.state.chrome.set_status_banner(
+                        crate::state::StatusBannerKind::Error,
+                        localized_command_error(self.state.session.locale(), &err),
+                    );
                 }
             }
         }
@@ -427,8 +429,10 @@ impl AppWorkspaceView {
             match self.state.session.execute_command(req) {
                 Ok(_) => changed = true,
                 Err(err) => {
-                    self.state.chrome.last_status_banner =
-                        Some(localized_command_error(self.state.session.locale(), &err));
+                    self.state.chrome.set_status_banner(
+                        crate::state::StatusBannerKind::Error,
+                        localized_command_error(self.state.session.locale(), &err),
+                    );
                     break;
                 }
             }

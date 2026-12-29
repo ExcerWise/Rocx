@@ -314,6 +314,7 @@ pub(super) const REVIEW_PROTECT_DROPDOWN_ITEMS: &[RibbonMenuEntry] = &[
 pub(super) const REVIEW_REDACTION_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
     top: &[
         RibbonItemSpec::Slot("review.redactSelection"),
+        RibbonItemSpec::Slot("review.redactArea"),
         RibbonItemSpec::Slot("review.redact"),
     ],
     bottom: &[

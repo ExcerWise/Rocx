@@ -301,7 +301,17 @@ pub(super) fn execute_master_apply_template_dialog(
         .master_document
         .refresh_from_session(&ws.state.session, None);
     ws.dialog_host.master_document.status_summary = Some(summary.clone());
-    ws.state.chrome.last_status_banner = Some(summary);
+    let has_skipped = outcome
+        .data
+        .get("skippedLocked")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    let banner_kind = if has_skipped {
+        crate::state::StatusBannerKind::Warning
+    } else {
+        crate::state::StatusBannerKind::Success
+    };
+    ws.state.chrome.set_status_banner(banner_kind, summary);
 
     if ws.dialog_host.master_apply_template.return_to_master_dialog {
         finish_or_close_master_apply_template_dialog(ws, window, cx);

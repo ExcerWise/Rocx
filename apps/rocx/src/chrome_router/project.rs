@@ -33,6 +33,30 @@ impl HostChromeRouter {
             "view.ruler" => host_enabled_state(chrome.show_ruler),
             "view.paragraphMarks" => host_enabled_state(chrome.show_paragraph_marks),
             "review.redactPreview" => host_enabled_state(chrome.show_redaction_preview),
+            "review.redactArea" => {
+                let can = CommandId::new("redact.addRect").map(|cmd| session.can_execute(&cmd));
+                let cmd_ok = can.as_ref().is_ok_and(|state| state.enabled);
+                let view_ok = !matches!(
+                    session.view_mode(),
+                    rocx_contracts::DocumentViewMode::Outline
+                        | rocx_contracts::DocumentViewMode::PrintPreview
+                        | rocx_contracts::DocumentViewMode::ReadMode
+                );
+                let enabled = cmd_ok && view_ok;
+                let (reason_key, disabled_reason) = if !cmd_ok {
+                    can.map_or((None, String::new()), |state| {
+                        (state.reason_key, state.reason)
+                    })
+                } else {
+                    (None, String::new())
+                };
+                SlotState {
+                    enabled,
+                    active: enabled && chrome.redaction_area_draw_mode,
+                    reason_key,
+                    disabled_reason,
+                }
+            }
             "view.navigationPane" => {
                 host_enabled_state(chrome.is_panel_open(ActivePanel::Navigation))
             }

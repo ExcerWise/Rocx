@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Táblázatcella",
   "dialogs.redaction.markKindParagraph": "Bekezdés",
   "dialogs.redaction.markKindContentControl": "Tartalomvezérlő",
-  "dialogs.redaction.markKindEmbeddedObject": "Beágyazott objektum"
+  "dialogs.redaction.markKindEmbeddedObject": "Beágyazott objektum",
+  "ribbon.slots.redactArea": "Terület kitakarása",
+  "dialogs.redaction.exportDialogTitle": "Kitakart PDF exportálása",
+  "dialogs.redaction.outputLocation": "Kimeneti fájl"
 }

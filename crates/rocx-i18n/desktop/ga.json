@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Cill Tábla",
   "dialogs.redaction.markKindParagraph": "Alt",
   "dialogs.redaction.markKindContentControl": "Rialtán Ábhair",
-  "dialogs.redaction.markKindEmbeddedObject": "Réad Leabaithe"
+  "dialogs.redaction.markKindEmbeddedObject": "Réad Leabaithe",
+  "ribbon.slots.redactArea": "Cuir limistéar in eagar ceilte",
+  "dialogs.redaction.exportDialogTitle": "Easpórtáil PDF ceilte",
+  "dialogs.redaction.outputLocation": "Comhad aschuir"
 }

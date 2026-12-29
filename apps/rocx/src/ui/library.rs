@@ -9,8 +9,10 @@ impl AppWorkspaceView {
         spec.new_from_template = None;
         spec.edit_template = false;
         if let Err(err) = crate::native_io::spawn_sdi_window(&spec) {
-            self.state.chrome.last_status_banner =
-                Some(format!("Unable to open workspace window: {err}"));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Error,
+                format!("Unable to open workspace window: {err}"),
+            );
         }
     }
 
@@ -109,7 +111,10 @@ impl AppWorkspaceView {
             {
                 Ok(out) => {
                     if !out.status_message.is_empty() {
-                        self.state.chrome.last_status_banner = Some(out.status_message);
+                        self.state.chrome.set_status_banner(
+                            crate::state::StatusBannerKind::Success,
+                            out.status_message,
+                        );
                     }
                     self.state.sync_chrome_from_session();
                     if self
@@ -122,7 +127,9 @@ impl AppWorkspaceView {
                     }
                 }
                 Err(err) => {
-                    self.state.chrome.last_status_banner = Some(err);
+                    self.state
+                        .chrome
+                        .set_status_banner(crate::state::StatusBannerKind::Error, err);
                 }
             }
             cx.notify();
@@ -150,8 +157,10 @@ impl AppWorkspaceView {
                     .find(|a| a.id == action_id)
             })
         else {
-            self.state.chrome.last_status_banner =
-                Some(format!("Action '{action_id}' is not available."));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Warning,
+                format!("Action '{action_id}' is not available."),
+            );
             cx.notify();
             return;
         };
@@ -368,7 +377,8 @@ impl AppWorkspaceView {
     ) {
         if let Some(text) = action.copy_text.as_deref() {
             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_owned()));
-            self.state.chrome.last_status_banner = Some(
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Success,
                 catalog(self.state.session.locale()).translate("documentLibrary.copiedNumber"),
             );
             cx.notify();
@@ -541,7 +551,9 @@ impl AppWorkspaceView {
                     self.pending_edition_panel_callback = None;
                     self.state.chrome.active_dialog = ActiveDialog::None;
                     if let Some(msg) = out.status_message {
-                        self.state.chrome.last_status_banner = Some(msg);
+                        self.state
+                            .chrome
+                            .set_status_banner(crate::state::StatusBannerKind::Success, msg);
                     }
                     if let Some(effect) = out.effect {
                         self.apply_edition_side_panel_effect(&panel_id, effect, window, cx);
@@ -718,13 +730,17 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            self.state.chrome.last_status_banner =
-                Some(catalog(self.state.session.locale()).translate("canvas.dropReasonSymlink"));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Error,
+                catalog(self.state.session.locale()).translate("canvas.dropReasonSymlink"),
+            );
             cx.notify();
             return;
         }
         if let Err(err) = self.state.session.sandbox().resolve_read_path(&path) {
-            self.state.chrome.last_status_banner = Some(err.to_string());
+            self.state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             cx.notify();
             return;
         }
@@ -1467,18 +1483,22 @@ impl AppWorkspaceView {
 
     pub(super) fn add_library_folder_path(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         if std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            self.state.chrome.last_status_banner =
-                Some(catalog(self.state.session.locale()).translate("canvas.dropReasonSymlink"));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Error,
+                catalog(self.state.session.locale()).translate("canvas.dropReasonSymlink"),
+            );
             cx.notify();
             return;
         }
         if let Err(err) = self.state.session.sandbox().resolve_read_dir(&folder) {
-            self.state.chrome.last_status_banner = Some(err.to_string());
+            self.state
+                .chrome
+                .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
             cx.notify();
             return;
         }
         if add_library_folder(&mut self.state.settings.document_library, folder) {
-            self.state.chrome.last_status_banner = None;
+            self.state.chrome.clear_status_banner();
             let _ = self.state.sync_and_persist_settings();
             self.trigger_library_folder_scan(cx);
             cx.notify();
@@ -1650,18 +1670,29 @@ impl AppWorkspaceView {
                             message,
                             ..
                         }) => {
-                            view.state.chrome.last_status_banner = Some(message);
+                            view.state.chrome.set_status_banner(
+                                crate::state::StatusBannerKind::Success,
+                                message,
+                            );
                         }
                         Ok(rocx_app_core::edition::EditionLibraryTaskResult::DuplicatesFound {
                             report,
                             message,
                         }) => {
-                            view.state.chrome.last_status_banner = Some(message);
+                            let has_dups = !report.exact.is_empty() || !report.near.is_empty();
+                            let kind = if has_dups {
+                                crate::state::StatusBannerKind::Warning
+                            } else {
+                                crate::state::StatusBannerKind::Success
+                            };
+                            view.state.chrome.set_status_banner(kind, message);
                             view.state.chrome.document_library.duplicate_report = Some(report);
                         }
                         Err(err) => {
                             if !progress.cancelled.load(Ordering::Relaxed) {
-                                view.state.chrome.last_status_banner = Some(err);
+                                view.state
+                                    .chrome
+                                    .set_status_banner(crate::state::StatusBannerKind::Error, err);
                             }
                         }
                     }
@@ -1910,12 +1941,19 @@ impl AppWorkspaceView {
                 self.library_search_paths = None;
                 self.library_model = None;
                 self.refresh_library_edition_metadata();
-                self.state.chrome.last_status_banner = Some(reconcile_err.unwrap_or_else(|| {
+                if let Some(err) = reconcile_err {
+                    self.state
+                        .chrome
+                        .set_status_banner(crate::state::StatusBannerKind::Warning, err);
+                } else {
                     let count_str = renamed.len().to_string();
-                    catalog(self.state.session.locale())
+                    let msg = catalog(self.state.session.locale())
                         .format("documentLibrary.renameDone", &[("count", &count_str)])
-                        .unwrap_or_else(|_| format!("Renamed {count_str} file(s)"))
-                }));
+                        .unwrap_or_else(|_| format!("Renamed {count_str} file(s)"));
+                    self.state
+                        .chrome
+                        .set_status_banner(crate::state::StatusBannerKind::Success, msg);
+                }
                 crate::ui::dialogs::close_active_modal(self, window, cx);
                 cx.notify();
             }

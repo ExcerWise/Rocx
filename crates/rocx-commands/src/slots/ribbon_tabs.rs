@@ -337,6 +337,7 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
                 label_key: "ribbon.groups.redaction",
                 slots: &[
                     "review.redactSelection",
+                    "review.redactArea",
                     "review.redact",
                     "review.redactPreview",
                     "review.redactExportPdf",

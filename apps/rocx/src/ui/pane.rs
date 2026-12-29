@@ -106,6 +106,7 @@ impl AppWorkspaceView {
                     cat,
                 ),
                 can_mark_selection,
+                redaction_area_draw_mode: self.state.chrome.redaction_area_draw_mode,
                 show_preview: self.state.chrome.show_redaction_preview,
                 can_apply,
                 excluded_rects: excluded_rects as u64,

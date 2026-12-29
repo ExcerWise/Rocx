@@ -1,6 +1,6 @@
 //! Privacy Metadata Inspector and Redaction & Sanitized PDF Export modal dialogs (`Task 10`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::LogicalStyledExt as _;
@@ -107,23 +107,18 @@ impl PrivacyInspectorDialogState {
     }
 }
 
-/// Modal state for Redaction marking, preview toggling, and sanitized PDF export (`ActiveDialog::Redaction`).
+/// State for Redaction marking, preview toggling, and sanitized PDF export (`ActivePanel::Redaction` & `ActiveDialog::ExportRedactedPdf`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RedactionDialogState {
     pub search_term: String,
     pub match_case: bool,
     pub whole_word: bool,
-    pub rect_page: String,
-    pub rect_x_pt: String,
-    pub rect_y_pt: String,
-    pub rect_width_pt: String,
-    pub rect_height_pt: String,
     pub style: RedactionStyle,
     pub dpi: u16,
     pub strip_all_metadata: bool,
+    pub pending_export_path: Option<PathBuf>,
     pub marks: Vec<RedactionMark>,
     pub show_preview: bool,
-    pub area_expanded: bool,
     pub status_message: Option<String>,
     pub validation_error: Option<String>,
 }
@@ -134,17 +129,12 @@ impl Default for RedactionDialogState {
             search_term: String::new(),
             match_case: false,
             whole_word: false,
-            rect_page: "1".to_owned(),
-            rect_x_pt: "72".to_owned(),
-            rect_y_pt: "72".to_owned(),
-            rect_width_pt: "144".to_owned(),
-            rect_height_pt: "24".to_owned(),
             style: RedactionStyle::Black,
             dpi: RedactionPdfOptions::DEFAULT_DPI,
             strip_all_metadata: true,
+            pending_export_path: None,
             marks: Vec::new(),
             show_preview: true,
-            area_expanded: false,
             status_message: None,
             validation_error: None,
         }
@@ -208,16 +198,18 @@ impl RedactionDialogState {
         Ok(CommandRequest::new(id, json!({})))
     }
 
-    /// Validates page-coordinate rectangle inputs (1-based page number, finite bounds) and
+    /// Validates finite page-space bounds drawn interactively on `page_index` and
     /// returns `redact.addRect`.
-    pub fn build_add_rect_command(&self, cat: &Catalog) -> Result<CommandRequest, String> {
+    pub fn build_add_rect_command_for_bounds(
+        &self,
+        page_index: usize,
+        x_pt: f64,
+        y_pt: f64,
+        width_pt: f64,
+        height_pt: f64,
+        cat: &Catalog,
+    ) -> Result<CommandRequest, String> {
         let invalid = || cat.translate("dialogs.invalidNumber");
-        let page_one_based: usize = self.rect_page.trim().parse().map_err(|_| invalid())?;
-        let page_index = page_one_based.checked_sub(1).ok_or_else(invalid)?;
-        let x_pt: f64 = self.rect_x_pt.trim().parse().map_err(|_| invalid())?;
-        let y_pt: f64 = self.rect_y_pt.trim().parse().map_err(|_| invalid())?;
-        let width_pt: f64 = self.rect_width_pt.trim().parse().map_err(|_| invalid())?;
-        let height_pt: f64 = self.rect_height_pt.trim().parse().map_err(|_| invalid())?;
         if !x_pt.is_finite()
             || !y_pt.is_finite()
             || !width_pt.is_finite()
@@ -284,11 +276,13 @@ pub(super) mod privacy;
 mod privacy;
 #[cfg(test)]
 use self::privacy::privacy_custom_props_label;
-pub(crate) use self::privacy::{
-    apply_picked_redacted_pdf_path, exclusions as redaction_exclusions,
-    execute_apply_redactions_command, execute_redact_command,
+pub(super) use self::privacy::{
+    build_export_redacted_pdf_dialog, build_privacy_inspector_dialog,
+    execute_export_redacted_pdf_dialog, execute_privacy_strip_dialog,
 };
-pub(super) use self::privacy::{build_privacy_inspector_dialog, execute_privacy_strip_dialog};
+pub(crate) use self::privacy::{
+    exclusions as redaction_exclusions, execute_apply_redactions_command, execute_redact_command,
+};
 
 struct PrivacyFindingRowSpec {
     id: &'static str,

@@ -312,7 +312,10 @@ pub(in super::super) fn build_convert_master_prompt_dialog(
                                 &view.state.profile,
                             )
                         {
-                            view.state.chrome.last_status_banner = Some(err.to_string());
+                            view.state.chrome.set_status_banner(
+                                crate::state::StatusBannerKind::Error,
+                                err.to_string(),
+                            );
                         }
                         close_active_modal(view, window, cx);
                     });
@@ -334,7 +337,10 @@ pub(in super::super) fn build_convert_master_prompt_dialog(
                                 &view.state.profile,
                             )
                         {
-                            view.state.chrome.last_status_banner = Some(err.to_string());
+                            view.state.chrome.set_status_banner(
+                                crate::state::StatusBannerKind::Error,
+                                err.to_string(),
+                            );
                         }
                         close_active_modal(view, window, cx);
                         run_on_workspace_window(view, cx, |ws, ws_win, ws_cx| {

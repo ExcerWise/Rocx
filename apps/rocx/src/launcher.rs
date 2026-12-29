@@ -147,7 +147,7 @@ fn resolve_workspace_for_launch(
 ) -> (
     DesktopSettings,
     Option<crate::state::ActiveWorkspaceState>,
-    Option<String>,
+    Option<(crate::state::StatusBannerKind, String)>,
 ) {
     let Some(ws_path) = cli.workspace.as_deref() else {
         return (global_settings.clone(), None, None);
@@ -172,17 +172,23 @@ fn resolve_workspace_for_launch(
         Ok(None) => (
             global_settings.clone(),
             None,
-            Some(format!(
-                "Workspace `{}` is not supported in this edition; using global settings.",
-                ws_path.display()
+            Some((
+                crate::state::StatusBannerKind::Warning,
+                format!(
+                    "Workspace `{}` is not supported in this edition; using global settings.",
+                    ws_path.display()
+                ),
             )),
         ),
         Err(err) => (
             global_settings.clone(),
             None,
-            Some(format!(
-                "Unable to open workspace `{}`: {err}. Using global settings.",
-                ws_path.display()
+            Some((
+                crate::state::StatusBannerKind::Error,
+                format!(
+                    "Unable to open workspace `{}`: {err}. Using global settings.",
+                    ws_path.display()
+                ),
             )),
         ),
     }
@@ -491,8 +497,8 @@ pub fn run_desktop_app(config: DesktopAppConfig) {
     if let Some(ws) = active_ws {
         window_state = window_state.with_active_workspace(ws);
     }
-    if let Some(notice) = ws_notice {
-        window_state.chrome.last_status_banner = Some(notice);
+    if let Some((kind, notice)) = ws_notice {
+        window_state.chrome.set_status_banner(kind, notice);
     }
     window_state.check_updates_on_startup =
         window_state.chrome.updates_enabled && cli.should_check_updates_on_startup();

@@ -579,6 +579,7 @@ pub fn feature_group_for_slot(slot_id: &str) -> Option<FeatureGroup> {
         | "review.inspectPrivacy"
         | "review.redact"
         | "review.redactSelection"
+        | "review.redactArea"
         | "review.redactPreview"
         | "review.redactExportPdf" => Some(FeatureGroup::SecurityPrivacy),
 
@@ -706,9 +707,9 @@ pub const fn feature_group_for_dialog(dialog: ActiveDialog) -> Option<FeatureGro
         | ActiveDialog::MergeDocuments
         | ActiveDialog::SaveNamedVersion => Some(FeatureGroup::Reviewing),
 
-        ActiveDialog::ProtectDocument | ActiveDialog::PrivacyInspector => {
-            Some(FeatureGroup::SecurityPrivacy)
-        }
+        ActiveDialog::ProtectDocument
+        | ActiveDialog::PrivacyInspector
+        | ActiveDialog::ExportRedactedPdf => Some(FeatureGroup::SecurityPrivacy),
 
         ActiveDialog::InsertShape
         | ActiveDialog::ShapeProperties

@@ -729,7 +729,7 @@ impl AppWorkspaceView {
             return;
         }
         self.state.chrome.document_library.transferring = true;
-        self.state.chrome.last_status_banner = None;
+        self.state.chrome.clear_status_banner();
         let sandbox = self.state.session.sandbox().clone();
         let open = self.state.session.lifecycle().source_path.clone();
         let weak = cx.entity().downgrade();
@@ -763,9 +763,18 @@ impl AppWorkspaceView {
                     let lib = &mut view.state.chrome.document_library;
                     lib.selected_paths.clear();
                     lib.anchor_path = None;
-                    view.state.chrome.last_status_banner = outcome
-                        .first_error
-                        .map(|error| format!("⚠ {} · {error}", outcome.failures));
+                    if let Some(error) = outcome.first_error {
+                        let kind = if outcome.changes.is_empty() {
+                            crate::state::StatusBannerKind::Error
+                        } else {
+                            crate::state::StatusBannerKind::Warning
+                        };
+                        view.state
+                            .chrome
+                            .set_status_banner(kind, format!("⚠ {} · {error}", outcome.failures));
+                    } else {
+                        view.state.chrome.clear_status_banner();
+                    }
                     view.trigger_library_folder_scan(cx);
                     cx.notify();
                 });
@@ -932,7 +941,8 @@ impl AppWorkspaceView {
                 self.syncing_font_size_input = true;
                 entity.update(cx, |state, cx| state.set_value(reverted, window, cx));
                 self.syncing_font_size_input = false;
-                self.state.chrome.last_status_banner = Some(
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Error,
                     catalog(self.state.session.locale())
                         .translate("dialogs.validation.invalidNumber"),
                 );

@@ -653,6 +653,7 @@ pub(super) fn build_slot_params(
         | "review.next_change"
         | "review.inspectPrivacy"
         | "review.redactSelection"
+        | "review.redactArea"
         | "review.redactPreview"
         | "comment.prev"
         | "comment.next"

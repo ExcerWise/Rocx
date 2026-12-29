@@ -335,15 +335,17 @@ impl AppWorkspaceView {
     ) -> bool {
         match self.state.session.execute_command(req) {
             Ok(_) => {
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 self.invalidate_document_caches();
                 window.refresh();
                 cx.notify();
                 true
             }
             Err(err) => {
-                self.state.chrome.last_status_banner =
-                    Some(localized_command_error(self.state.session.locale(), &err));
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Error,
+                    localized_command_error(self.state.session.locale(), &err),
+                );
                 cx.notify();
                 false
             }
@@ -357,8 +359,10 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if text.trim().is_empty() {
-            self.state.chrome.last_status_banner =
-                Some(catalog(self.state.session.locale()).translate("comments.editEmpty"));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Error,
+                catalog(self.state.session.locale()).translate("comments.editEmpty"),
+            );
             cx.notify();
             return;
         }
@@ -397,8 +401,10 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if text.trim().is_empty() {
-            self.state.chrome.last_status_banner =
-                Some(catalog(self.state.session.locale()).translate("comments.editEmpty"));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Error,
+                catalog(self.state.session.locale()).translate("comments.editEmpty"),
+            );
             cx.notify();
             return;
         }
@@ -439,8 +445,10 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if text.trim().is_empty() {
-            self.state.chrome.last_status_banner =
-                Some(catalog(self.state.session.locale()).translate("comments.editEmpty"));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Error,
+                catalog(self.state.session.locale()).translate("comments.editEmpty"),
+            );
             cx.notify();
             return;
         }
@@ -765,6 +773,22 @@ impl AppWorkspaceView {
                     crate::ui::redaction_pane::ensure_redaction_pane_inputs(self, window, cx);
                 }
                 cx.notify();
+                true
+            }
+            "review.redactArea" => {
+                let can_draw = !is_canvas_read_only(&self.state.session)
+                    && !matches!(
+                        self.state.session.view_mode(),
+                        DocumentViewMode::Outline | DocumentViewMode::PrintPreview
+                    );
+                if can_draw {
+                    let next = !self.state.chrome.redaction_area_draw_mode;
+                    self.state.chrome.redaction_area_draw_mode = next;
+                    if next {
+                        self.state.chrome.image_crop_mode = false;
+                    }
+                    cx.notify();
+                }
                 true
             }
             "review.redactPreview" => {

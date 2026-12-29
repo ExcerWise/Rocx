@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "תא טבלה",
   "dialogs.redaction.markKindParagraph": "פסקה",
   "dialogs.redaction.markKindContentControl": "פקד תוכן",
-  "dialogs.redaction.markKindEmbeddedObject": "אובייקט מוטבע"
+  "dialogs.redaction.markKindEmbeddedObject": "אובייקט מוטבע",
+  "ribbon.slots.redactArea": "הסתרת אזור",
+  "dialogs.redaction.exportDialogTitle": "ייצוא PDF מושחר",
+  "dialogs.redaction.outputLocation": "קובץ פלט"
 }

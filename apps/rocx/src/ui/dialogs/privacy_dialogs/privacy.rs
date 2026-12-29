@@ -70,7 +70,10 @@ pub(in super::super) fn scrub_original(
         "{} ({total_removed})",
         cat.translate("dialogs.privacy.scrubComplete")
     ));
-    ws.state.chrome.last_status_banner = ws.dialog_host.privacy.status_message.clone();
+    ws.state.chrome.set_status_banner_opt(
+        crate::state::StatusBannerKind::Success,
+        ws.dialog_host.privacy.status_message.clone(),
+    );
     ws.state.sync_chrome_from_session();
     cx.notify();
 }
@@ -548,7 +551,7 @@ pub(crate) fn execute_apply_redactions_command(
     cx.notify();
 }
 
-pub(crate) fn apply_picked_redacted_pdf_path(
+fn apply_picked_redacted_pdf_path(
     ws: &mut AppWorkspaceView,
     path: &Path,
     cx: &mut Context<AppWorkspaceView>,
@@ -575,7 +578,9 @@ pub(crate) fn apply_picked_redacted_pdf_path(
     );
     execute_redact_command(ws, cmd, Some(done_msg.clone()), cx);
     if ws.dialog_host.redaction.validation_error.is_none() {
-        ws.state.chrome.last_status_banner = Some(done_msg);
+        ws.state
+            .chrome
+            .set_status_banner(crate::state::StatusBannerKind::Success, done_msg);
     }
 }
 
@@ -658,4 +663,187 @@ pub(crate) fn exclusions(cat: &Catalog, rects: u64, nodes: u64) -> String {
         ));
     }
     result.join(" · ")
+}
+
+pub(in super::super) fn execute_export_redacted_pdf_dialog(
+    ws: &mut AppWorkspaceView,
+    cx: &mut Context<AppWorkspaceView>,
+) -> Result<(), String> {
+    let Some(path) = ws.dialog_host.redaction.pending_export_path.clone() else {
+        let msg =
+            rocx_i18n::catalog(ws.state.session.locale()).translate("dialogs.validation.required");
+        ws.dialog_host.redaction.validation_error = Some(msg.clone());
+        cx.notify();
+        return Err(msg);
+    };
+    apply_picked_redacted_pdf_path(ws, &path, cx);
+    if let Some(err) = ws.dialog_host.redaction.validation_error.clone() {
+        Err(err)
+    } else {
+        ws.dialog_host.redaction.pending_export_path = None;
+        Ok(())
+    }
+}
+
+pub(in super::super) fn build_export_redacted_pdf_dialog(
+    ws: &AppWorkspaceView,
+    weak: WeakEntity<AppWorkspaceView>,
+    cat: &Catalog,
+    cx: &App,
+) -> (Vec<AnyElement>, AnyElement) {
+    let st = &ws.dialog_host.redaction;
+    let w_style = weak.clone();
+    let w_dpi = weak.clone();
+    let w_strip = weak.clone();
+    let w_cancel = weak.clone();
+    let w_export = weak;
+
+    let style_options = [
+        (
+            RedactionStyle::Black,
+            cat.translate("dialogs.redaction.styleBlack"),
+        ),
+        (
+            RedactionStyle::White,
+            cat.translate("dialogs.redaction.styleWhite"),
+        ),
+    ];
+    let dpi_options = [
+        (72u16, "72 DPI".to_owned()),
+        (150u16, "150 DPI".to_owned()),
+        (300u16, "300 DPI".to_owned()),
+    ];
+    let path_label = st
+        .pending_export_path
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+
+    let mut items: Vec<AnyElement> = vec![
+        v_flex()
+            .w_full()
+            .gap_1()
+            .child(crate::ui::dialogs::section_heading(
+                cat.translate("dialogs.redaction.outputLocation"),
+                cx,
+            ))
+            .child(
+                gpui_kit::div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .px_2()
+                    .py_1p5()
+                    .rounded_sm()
+                    .bg(cx.theme().secondary.opacity(0.35))
+                    .text_xs()
+                    .text_color(cx.theme().foreground)
+                    .child(path_label),
+            )
+            .into_any_element(),
+        v_flex()
+            .w_full()
+            .gap_1p5()
+            .child(crate::ui::dialogs::section_heading(
+                cat.translate("dialogs.redaction.style"),
+                cx,
+            ))
+            .child(crate::ui::dialogs::render_radio_selector(
+                "dlg-redact-style-radio",
+                &style_options,
+                st.style,
+                true,
+                move |style, _, app| {
+                    let _ = w_style.update(app, |view, cx| {
+                        view.dialog_host.redaction.style = style;
+                        cx.notify();
+                    });
+                },
+                cx,
+            ))
+            .child(crate::ui::dialogs::section_heading(
+                cat.translate("dialogs.redaction.dpi"),
+                cx,
+            ))
+            .child(crate::ui::dialogs::render_radio_selector(
+                "dlg-redact-dpi-radio",
+                &dpi_options,
+                st.dpi,
+                true,
+                move |dpi_val, _, app| {
+                    let _ = w_dpi.update(app, |view, cx| {
+                        view.dialog_host.redaction.dpi = dpi_val;
+                        cx.notify();
+                    });
+                },
+                cx,
+            ))
+            .child(render_checkbox_line(
+                "dlg-redact-strip-meta",
+                cat.translate("dialogs.redaction.stripMetadata"),
+                st.strip_all_metadata,
+                move |next, _, app| {
+                    let _ = w_strip.update(app, |view, cx| {
+                        view.dialog_host.redaction.strip_all_metadata = *next;
+                        cx.notify();
+                    });
+                },
+            ))
+            .into_any_element(),
+    ];
+    if let Some(warn) = info_banner(
+        Some(&cat.translate("dialogs.redaction.warningIrreversible")),
+        cx,
+    ) {
+        items.push(warn);
+    }
+    if let Some(err) = error_banner(st.validation_error.as_deref(), cx) {
+        items.push(err);
+    }
+
+    let can_export = st.pending_export_path.is_some();
+    let footer = h_flex()
+        .flex_row_dir(cx)
+        .justify_flex_end()
+        .gap_3()
+        .w_full()
+        .child(
+            super::super::mnemonics::button_with_mnemonic(
+                "dlg-redact-export-cancel",
+                Some('C'),
+                &cat.translate("common.cancel"),
+                super::super::mnemonics::current_dialog_show_mnemonics(),
+                cx,
+            )
+            .outline()
+            .on_click(move |_, window, app| {
+                let _ = w_cancel.update(app, |view, cx| {
+                    view.dialog_host.redaction.pending_export_path = None;
+                    view.dialog_host.redaction.validation_error = None;
+                    close_active_modal(view, window, cx);
+                });
+            }),
+        )
+        .child(
+            super::super::mnemonics::button_with_mnemonic(
+                "dlg-redact-export-confirm",
+                Some('E'),
+                &cat.translate("dialogs.redaction.applyAndExport"),
+                super::super::mnemonics::current_dialog_show_mnemonics(),
+                cx,
+            )
+            .primary()
+            .disabled(!can_export)
+            .icon(lucide_15_icon(IconName::FileDown))
+            .on_click(move |_, window, app| {
+                let _ = w_export.update(app, |view, cx| {
+                    if execute_export_redacted_pdf_dialog(view, cx).is_ok() {
+                        close_active_modal(view, window, cx);
+                    }
+                });
+            }),
+        )
+        .into_any_element();
+
+    (items, footer)
 }

@@ -223,21 +223,29 @@ fn paste_preparation_aborts_on_oversized_or_invalid_clipboard_without_falling_ba
 
     for kind in [0u8, 1u8] {
         let mut req = CommandRequest::new(CommandId::new("edit.paste").unwrap(), json!({}));
-        let mut banner = None;
+        let mut chrome = crate::state::DesktopChromeState::from_settings(
+            &crate::profile::DesktopSettings::default(),
+        );
         let mut clip = FailingClipboard { kind };
         let status =
-            super::super::prepare_paste_with_backend(&session, &mut req, &mut clip, &mut banner);
+            super::super::prepare_paste_with_backend(&session, &mut req, &mut clip, &mut chrome);
         assert_eq!(status, super::super::PastePrepareResult::Abort);
-        assert!(banner.is_some());
+        assert!(chrome.last_status_banner.is_some());
+        assert_eq!(
+            chrome.last_status_banner_kind,
+            crate::state::StatusBannerKind::Error
+        );
     }
 
     let mut req = CommandRequest::new(CommandId::new("edit.paste").unwrap(), json!({}));
-    let mut banner = None;
+    let mut chrome = crate::state::DesktopChromeState::from_settings(
+        &crate::profile::DesktopSettings::default(),
+    );
     let mut unavailable = FailingClipboard { kind: 2 };
     let status =
-        super::super::prepare_paste_with_backend(&session, &mut req, &mut unavailable, &mut banner);
+        super::super::prepare_paste_with_backend(&session, &mut req, &mut unavailable, &mut chrome);
     assert_eq!(status, super::super::PastePrepareResult::FallbackHost);
-    assert!(banner.is_none());
+    assert!(chrome.last_status_banner.is_none());
 }
 
 #[test]

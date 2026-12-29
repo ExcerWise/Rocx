@@ -137,6 +137,7 @@ fn all_dialogs_and_panels_resolve_expected_help_urls() {
         ActiveDialog::Hyphenation,
         ActiveDialog::MergeDocuments,
         ActiveDialog::PrivacyInspector,
+        ActiveDialog::ExportRedactedPdf,
         ActiveDialog::ExportLossPrompt,
         ActiveDialog::ColorPicker,
         ActiveDialog::BatchExport,

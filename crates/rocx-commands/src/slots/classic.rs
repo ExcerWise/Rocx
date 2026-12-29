@@ -386,6 +386,7 @@ pub const CLASSIC_MENUS: &[ClassicMenu] = &[
             ClassicMenuItem::Slot("review.inspectPrivacy"),
             ClassicMenuItem::Separator,
             ClassicMenuItem::Slot("review.redactSelection"),
+            ClassicMenuItem::Slot("review.redactArea"),
             ClassicMenuItem::Slot("review.redact"),
             ClassicMenuItem::Slot("review.redactPreview"),
             ClassicMenuItem::Slot("review.redactExportPdf"),
@@ -495,6 +496,7 @@ pub const CLASSIC_TOOLBARS: &[ClassicToolbar] = &[
         label_key: "classicToolbar.redaction",
         slots: &[
             "review.redactSelection",
+            "review.redactArea",
             "review.redact",
             "review.redactPreview",
             "review.redactExportPdf",

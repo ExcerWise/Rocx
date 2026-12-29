@@ -54,7 +54,9 @@ impl AppWorkspaceView {
         let mut new_session = match EditorSession::from_package(pkg, None, config) {
             Ok(session) => session,
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(err.to_string());
+                self.state
+                    .chrome
+                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
                 cx.notify();
                 return;
             }
@@ -122,7 +124,10 @@ impl AppWorkspaceView {
                 }
                 Err(err) => {
                     let _ = weak.update(app, |ws, ws_cx| {
-                        ws.state.chrome.last_status_banner = Some(err.to_string());
+                        ws.state.chrome.set_status_banner(
+                            crate::state::StatusBannerKind::Error,
+                            err.to_string(),
+                        );
                         ws_cx.notify();
                     });
                 }
@@ -410,8 +415,10 @@ impl AppWorkspaceView {
             || trimmed.len() > rocx_versioning::MAX_VERSION_LABEL_BYTES
             || rocx_versioning::validate_version_label(&label).is_err()
         {
-            self.state.chrome.last_status_banner =
-                Some(cat.translate("versionHistory.labelInvalid"));
+            self.state.chrome.set_status_banner(
+                crate::state::StatusBannerKind::Error,
+                cat.translate("versionHistory.labelInvalid"),
+            );
             cx.notify();
             return;
         }
@@ -423,12 +430,14 @@ impl AppWorkspaceView {
             Ok(_) => {
                 self.renaming_version_id = None;
                 self.version_focus_rename = false;
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 self.bump_version_history_epoch();
             }
             Err(err) => {
-                self.state.chrome.last_status_banner =
-                    Some(localized_command_error(self.state.session.locale(), &err));
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Error,
+                    localized_command_error(self.state.session.locale(), &err),
+                );
             }
         }
         cx.notify();
@@ -449,12 +458,14 @@ impl AppWorkspaceView {
         );
         match self.state.session.execute_command(req) {
             Ok(_) => {
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 self.bump_version_history_epoch();
             }
             Err(err) => {
-                self.state.chrome.last_status_banner =
-                    Some(localized_command_error(self.state.session.locale(), &err));
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Error,
+                    localized_command_error(self.state.session.locale(), &err),
+                );
             }
         }
         cx.notify();
@@ -471,7 +482,7 @@ impl AppWorkspaceView {
         let req = CommandRequest::new(cmd_id, json!({ "versionId": version_id }));
         match self.state.session.execute_command(req) {
             Ok(out) => {
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 let cat = catalog(self.state.session.locale());
                 if out.data.get("identical").and_then(Value::as_bool) == Some(true) {
                     let _ = self.state.session.take_pending_compare_package();
@@ -487,8 +498,10 @@ impl AppWorkspaceView {
                 }
             }
             Err(err) => {
-                self.state.chrome.last_status_banner =
-                    Some(localized_command_error(self.state.session.locale(), &err));
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Error,
+                    localized_command_error(self.state.session.locale(), &err),
+                );
             }
         }
         cx.notify();
@@ -505,7 +518,7 @@ impl AppWorkspaceView {
         let req = CommandRequest::new(cmd_id, json!({ "versionId": version_id }));
         match self.state.session.execute_command(req) {
             Ok(_) => {
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 let cat = catalog(self.state.session.locale());
                 if let Some(pkg) = self.state.session.take_pending_compare_package() {
                     self.open_untitled_package_window(
@@ -517,8 +530,10 @@ impl AppWorkspaceView {
                 }
             }
             Err(err) => {
-                self.state.chrome.last_status_banner =
-                    Some(localized_command_error(self.state.session.locale(), &err));
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Error,
+                    localized_command_error(self.state.session.locale(), &err),
+                );
             }
         }
         cx.notify();
@@ -538,7 +553,7 @@ impl AppWorkspaceView {
             Ok(_) => {
                 self.renaming_version_id = None;
                 self.version_focus_rename = false;
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 self.version_status_notice = Some(
                     catalog(self.state.session.locale()).translate("versionHistory.restoredNotice"),
                 );
@@ -548,8 +563,10 @@ impl AppWorkspaceView {
                     .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
             }
             Err(err) => {
-                self.state.chrome.last_status_banner =
-                    Some(localized_command_error(self.state.session.locale(), &err));
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Error,
+                    localized_command_error(self.state.session.locale(), &err),
+                );
             }
         }
         cx.notify();
@@ -566,12 +583,14 @@ impl AppWorkspaceView {
                     self.renaming_version_id = None;
                     self.version_focus_rename = false;
                 }
-                self.state.chrome.last_status_banner = None;
+                self.state.chrome.clear_status_banner();
                 self.bump_version_history_epoch();
             }
             Err(err) => {
-                self.state.chrome.last_status_banner =
-                    Some(localized_command_error(self.state.session.locale(), &err));
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Error,
+                    localized_command_error(self.state.session.locale(), &err),
+                );
             }
         }
         cx.notify();
@@ -706,11 +725,10 @@ impl AppWorkspaceView {
                 self.invalidate_document_caches();
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(localized_session_command_error(
-                    &self.state.session,
-                    "edit",
-                    &err,
-                ));
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Error,
+                    localized_session_command_error(&self.state.session, "edit", &err),
+                );
                 self.outline_inline_last_synced_revision = None;
             }
         }
@@ -736,11 +754,14 @@ impl AppWorkspaceView {
                 window.refresh();
             }
             Err(err) => {
-                self.state.chrome.last_status_banner = Some(localized_session_command_error(
-                    &self.state.session,
-                    "edit.splitParagraph",
-                    &err,
-                ));
+                self.state.chrome.set_status_banner(
+                    crate::state::StatusBannerKind::Error,
+                    localized_session_command_error(
+                        &self.state.session,
+                        "edit.splitParagraph",
+                        &err,
+                    ),
+                );
             }
         }
         cx.notify();

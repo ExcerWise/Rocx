@@ -205,11 +205,10 @@ fn verify_privacy_clean_copy_and_redaction(
         )
         .unwrap();
     for x in 1..=13 {
-        ws.dialog_host.redaction.rect_x_pt = x.to_string();
         let cmd = ws
             .dialog_host
             .redaction
-            .build_add_rect_command(cat)
+            .build_add_rect_command_for_bounds(0, f64::from(x), 72.0, 144.0, 24.0, cat)
             .unwrap();
         ws.state.session.execute_command(cmd).unwrap();
     }
@@ -228,13 +227,31 @@ fn verify_privacy_clean_copy_and_redaction(
             cat,
         ),
         can_mark_selection: false,
+        redaction_area_draw_mode: false,
         show_preview: ws.state.chrome.show_redaction_preview,
         can_apply,
         excluded_rects: excluded_rects as u64,
         excluded_nodes: excluded_nodes as u64,
-        weak,
+        weak: weak.clone(),
     };
     let _body = crate::ui::redaction_pane::render_redaction_pane_body(&pane_props, cat, cx);
+    ws.dialog_host.redaction.pending_export_path = None;
+    assert!(
+        super::super::privacy_dialogs::privacy::execute_export_redacted_pdf_dialog(ws, cx).is_err()
+    );
+    assert!(ws.dialog_host.redaction.validation_error.is_some());
+    let out_pdf = root.join("headless-redacted.pdf");
+    ws.dialog_host.redaction.pending_export_path = Some(out_pdf.clone());
+    let _export_dlg =
+        super::super::privacy_dialogs::privacy::build_export_redacted_pdf_dialog(ws, weak, cat, cx);
+    super::super::privacy_dialogs::privacy::execute_export_redacted_pdf_dialog(ws, cx)
+        .expect("export redacted pdf dialog confirms");
+    assert!(out_pdf.exists());
+    assert!(ws.dialog_host.redaction.pending_export_path.is_none());
+    assert_eq!(
+        ws.state.chrome.last_status_banner_kind,
+        crate::state::StatusBannerKind::Success
+    );
     super::super::privacy_dialogs::privacy::execute_apply_redactions_command(ws, cat, cx);
     assert!(ws.dialog_host.redaction.status_message.is_some());
     assert_eq!(

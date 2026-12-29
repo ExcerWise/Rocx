@@ -630,7 +630,10 @@ pub(crate) fn execute_edition_action_state(
             let _ = state.sync_and_persist_settings();
         }
     }
-    state.chrome.last_status_banner = Some(outcome.status_message.clone());
+    state.chrome.set_status_banner(
+        crate::state::StatusBannerKind::Success,
+        outcome.status_message.clone(),
+    );
     Ok(outcome)
 }
 
@@ -660,7 +663,10 @@ pub(crate) fn execute_edition_result_action_state(
         let history = hooks.ui_action_history(&state.session, &profile, &action.id);
         dialog.update_history(history, false);
     }
-    state.chrome.last_status_banner = Some(result.outcome.status_message.clone());
+    state.chrome.set_status_banner(
+        crate::state::StatusBannerKind::Success,
+        result.outcome.status_message.clone(),
+    );
     Ok(result)
 }
 

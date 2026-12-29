@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Cella tabella",
   "dialogs.redaction.markKindParagraph": "Paragrafo",
   "dialogs.redaction.markKindContentControl": "Controllo contenuto",
-  "dialogs.redaction.markKindEmbeddedObject": "Oggetto incorporato"
+  "dialogs.redaction.markKindEmbeddedObject": "Oggetto incorporato",
+  "ribbon.slots.redactArea": "Oscura area",
+  "dialogs.redaction.exportDialogTitle": "Esporta PDF oscurato",
+  "dialogs.redaction.outputLocation": "File di output"
 }

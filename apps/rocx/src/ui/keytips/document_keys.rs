@@ -259,6 +259,10 @@ pub(super) const REVIEW_SLOT_KEYTIPS: &[KeyTipEntry] = &[
         target: "review.redactSelection",
     },
     KeyTipEntry {
+        code: "RA",
+        target: "review.redactArea",
+    },
+    KeyTipEntry {
         code: "RD",
         target: "review.redact",
     },

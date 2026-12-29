@@ -70,8 +70,10 @@ impl DocumentCanvasView {
                         ws_cx.notify();
                     }
                     CanvasFormClickOutcome::Blocked { reason_key, .. } => {
-                        ws.state.chrome.last_status_banner =
-                            Some(catalog(ws.state.session.locale()).translate(reason_key));
+                        ws.state.chrome.set_status_banner(
+                            crate::state::StatusBannerKind::Warning,
+                            catalog(ws.state.session.locale()).translate(reason_key),
+                        );
                         ws_cx.notify();
                     }
                     CanvasFormClickOutcome::OpenPicker(_)

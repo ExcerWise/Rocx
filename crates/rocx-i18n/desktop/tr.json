@@ -2615,5 +2615,8 @@
   "dialogs.redaction.markKindTableCell": "Tablo Hücresi",
   "dialogs.redaction.markKindParagraph": "Paragraf",
   "dialogs.redaction.markKindContentControl": "İçerik Denetimi",
-  "dialogs.redaction.markKindEmbeddedObject": "Gömülü Nesne"
+  "dialogs.redaction.markKindEmbeddedObject": "Gömülü Nesne",
+  "ribbon.slots.redactArea": "Alanı karart",
+  "dialogs.redaction.exportDialogTitle": "Karartılmış PDF dışa aktar",
+  "dialogs.redaction.outputLocation": "Çıktı dosyası"
 }

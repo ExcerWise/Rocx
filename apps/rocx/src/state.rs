@@ -150,6 +150,7 @@ pub enum ActiveDialog {
     Hyphenation = 63,
     MergeDocuments = 64,
     PrivacyInspector = 65,
+    ExportRedactedPdf = 66,
     ExportLossPrompt = 67,
     ColorPicker = 68,
     BatchExport = 69,
@@ -481,6 +482,18 @@ pub fn contrast_foreground_for_rgb(rgb_u24: u32) -> gpui_kit::Hsla {
     }
 }
 
+/// Semantic severity for [`DesktopChromeState::last_status_banner`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatusBannerKind {
+    /// Failure, rejected operation, or validation error (red).
+    #[default]
+    Error,
+    /// Non-fatal warning, disabled-action notice, or partial completion (orange).
+    Warning,
+    /// Completed operation or positive confirmation (green).
+    Success,
+}
+
 /// UI chrome toggle and panel state synchronized with `DesktopSettings` and `EditorSession`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesktopChromeState {
@@ -528,9 +541,11 @@ pub struct DesktopChromeState {
     pub classic_toolbar_rows: Vec<Vec<String>>,
     pub toolbar_layouts: ToolbarLayouts,
     pub last_status_banner: Option<String>,
+    pub last_status_banner_kind: StatusBannerKind,
     pub pending_recovery_drafts: Vec<PendingRecoveryDraft>,
     pub control_badge: Option<String>,
     pub image_crop_mode: bool,
+    pub redaction_area_draw_mode: bool,
     pub show_redaction_preview: bool,
     pub feature_visibility: FeatureVisibility,
     pub updates_enabled: bool,
@@ -659,14 +674,37 @@ impl DesktopChromeState {
             ),
             toolbar_layouts,
             last_status_banner: None,
+            last_status_banner_kind: StatusBannerKind::Error,
             pending_recovery_drafts: Vec::new(),
             control_badge: None,
             image_crop_mode: false,
+            redaction_area_draw_mode: false,
             show_redaction_preview: true,
             feature_visibility: settings.feature_visibility,
             updates_enabled: true,
             toolbar_color_feedback: ToolbarColorFeedback::default(),
             active_border_style: "single",
+        }
+    }
+
+    /// Records a status banner message with its semantic severity color.
+    pub fn set_status_banner(&mut self, kind: StatusBannerKind, message: impl Into<String>) {
+        self.last_status_banner = Some(message.into());
+        self.last_status_banner_kind = kind;
+    }
+
+    /// Clears the active status banner and resets severity to [`StatusBannerKind::Error`].
+    pub fn clear_status_banner(&mut self) {
+        self.last_status_banner = None;
+        self.last_status_banner_kind = StatusBannerKind::Error;
+    }
+
+    /// Sets a status banner when `message` is `Some`, or clears it when `None`.
+    pub fn set_status_banner_opt(&mut self, kind: StatusBannerKind, message: Option<String>) {
+        if let Some(msg) = message {
+            self.set_status_banner(kind, msg);
+        } else {
+            self.clear_status_banner();
         }
     }
 

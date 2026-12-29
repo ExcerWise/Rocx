@@ -229,6 +229,7 @@ pub fn dialog_title_for_kind(dialog: &ActiveDialog, cat: &Catalog) -> String {
         ActiveDialog::CompareDocuments => cat.translate("compare.title"),
         ActiveDialog::MergeDocuments => cat.translate("dialogs.merge.title"),
         ActiveDialog::PrivacyInspector => cat.translate("dialogs.privacy.title"),
+        ActiveDialog::ExportRedactedPdf => cat.translate("dialogs.redaction.exportDialogTitle"),
         ActiveDialog::SaveNamedVersion => cat.translate("versionHistory.saveNamed"),
         ActiveDialog::MarkdownSaveLossPrompt => cat.translate("markdownSave.title"),
         ActiveDialog::OdtSaveLossPrompt => cat.translate("odtSave.title"),
@@ -294,6 +295,7 @@ pub(super) const fn dialog_width_for_kind(dialog: &ActiveDialog) -> f32 {
         | ActiveDialog::CompressImage
         | ActiveDialog::CompareDocuments
         | ActiveDialog::PrivacyInspector => 640.0,
+        ActiveDialog::ExportRedactedPdf => 520.0,
         ActiveDialog::DropCap
         | ActiveDialog::LineNumbers
         | ActiveDialog::MarkTocEntry
@@ -534,6 +536,9 @@ pub(super) fn build_dialog_content_and_footer(
         ActiveDialog::MergeDocuments => compare_dialog::build_merge_dialog(ws, weak, cat, cx),
         ActiveDialog::PrivacyInspector => {
             privacy_dialogs::build_privacy_inspector_dialog(ws, weak, cat, cx)
+        }
+        ActiveDialog::ExportRedactedPdf => {
+            privacy_dialogs::build_export_redacted_pdf_dialog(ws, weak, cat, cx)
         }
         ActiveDialog::SaveNamedVersion => {
             compare_dialog::build_save_named_version_dialog(ws, weak, cat, cx)

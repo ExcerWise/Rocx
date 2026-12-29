@@ -381,11 +381,10 @@ fn resolve_workspace_sandbox_autorecover_and_prepare_new_doc_error_paths() {
     let (_, active_none, notice_none) =
         super::resolve_workspace_for_launch(&cli_ws, &profile, &settings, &CommunityHooks);
     assert!(active_none.is_none());
-    assert!(
-        notice_none
-            .as_deref()
-            .is_some_and(|n| n.contains("not supported"))
-    );
+    assert!(matches!(
+        notice_none.as_ref(),
+        Some((crate::state::StatusBannerKind::Warning, msg)) if msg.contains("not supported")
+    ));
 
     // 2. Hook returning Ok(Some(ctx)) merges overrides and populates ActiveWorkspaceState.
     let ok_hooks = WorkspaceHooks {
@@ -417,11 +416,10 @@ fn resolve_workspace_sandbox_autorecover_and_prepare_new_doc_error_paths() {
     let (_, active_err, notice_err) =
         super::resolve_workspace_for_launch(&cli_ws, &profile, &settings, &err_hooks);
     assert!(active_err.is_none());
-    assert!(
-        notice_err
-            .as_deref()
-            .is_some_and(|n| n.contains("corrupt workspace manifest"))
-    );
+    assert!(matches!(
+        notice_err.as_ref(),
+        Some((crate::state::StatusBannerKind::Error, msg)) if msg.contains("corrupt workspace manifest")
+    ));
 
     // 4. Confined CLI outside recovery dir disables AutoRecover cleanly.
     let confined_cli = CliArgs {

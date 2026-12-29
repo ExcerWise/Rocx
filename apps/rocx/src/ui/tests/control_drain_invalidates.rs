@@ -576,11 +576,19 @@ fn form_validate_all_slot_sets_status_banner_and_keeps_it_through_activation_out
         .clone()
         .expect("form.validateAll must surface error status banner");
     assert!(err_banner.contains('1') && err_banner.contains("ContactEmail"));
+    assert_eq!(
+        state.chrome.last_status_banner_kind,
+        crate::state::StatusBannerKind::Error
+    );
 
     let _ = super::super::apply_chrome_activation_outcome(&mut state, "form.validateAll", &res);
     assert_eq!(
         state.chrome.last_status_banner.as_deref(),
         Some(err_banner.as_str())
+    );
+    assert_eq!(
+        state.chrome.last_status_banner_kind,
+        crate::state::StatusBannerKind::Error
     );
 
     let sdt_id = rocx_store::list_document_content_controls(state.session.package())[0].sdt_id;
@@ -598,10 +606,50 @@ fn form_validate_all_slot_sets_status_banner_and_keeps_it_through_activation_out
         .clone()
         .expect("valid form.validateAll must surface passed status banner");
     assert!(ok_banner.contains('1') && ok_banner != err_banner);
+    assert_eq!(
+        state.chrome.last_status_banner_kind,
+        crate::state::StatusBannerKind::Success
+    );
     let _ = super::super::apply_chrome_activation_outcome(&mut state, "form.validateAll", &ok_res);
     assert_eq!(
         state.chrome.last_status_banner.as_deref(),
         Some(ok_banner.as_str())
+    );
+    assert_eq!(
+        state.chrome.last_status_banner_kind,
+        crate::state::StatusBannerKind::Success
+    );
+
+    let disabled_res = ChromeActivationResult::Disabled {
+        slot_id: "edit.copy",
+        reason_key: "",
+        reason: "Disabled test".to_owned(),
+    };
+    let _ = super::super::apply_chrome_activation_outcome(&mut state, "edit.copy", &disabled_res);
+    assert_eq!(
+        state.chrome.last_status_banner_kind,
+        crate::state::StatusBannerKind::Warning
+    );
+
+    let error_res = ChromeActivationResult::Error {
+        slot_id: "edit.copy",
+        message: "Error test".to_owned(),
+    };
+    let _ = super::super::apply_chrome_activation_outcome(&mut state, "edit.copy", &error_res);
+    assert_eq!(
+        state.chrome.last_status_banner_kind,
+        crate::state::StatusBannerKind::Error
+    );
+
+    let executed_res = ChromeActivationResult::Executed {
+        slot_id: "edit.copy",
+        changed: false,
+    };
+    let _ = super::super::apply_chrome_activation_outcome(&mut state, "edit.copy", &executed_res);
+    assert!(state.chrome.last_status_banner.is_none());
+    assert_eq!(
+        state.chrome.last_status_banner_kind,
+        crate::state::StatusBannerKind::Error
     );
     assert!(super::super::should_scroll_after_navigation_slot(
         "form.nextField"

@@ -442,6 +442,15 @@ impl DocumentCanvasView {
         let Some(frame) = self.frame.as_ref() else {
             return;
         };
+        if let Some(frame) = self.frame.as_ref()
+            && frame.redaction_area_draw_mode
+        {
+            if self.hover_cursor != CursorStyle::Crosshair {
+                self.hover_cursor = CursorStyle::Crosshair;
+                cx.notify();
+            }
+            return;
+        }
         let Some((_, d_page, _, _)) = frame.selected_drawing else {
             return;
         };
@@ -521,6 +530,25 @@ impl DocumentCanvasView {
                 }
             }
             CanvasPointerDrag::TextMove(_) => {}
+            CanvasPointerDrag::RedactionArea {
+                page_index,
+                start_page_pt,
+                ..
+            } => {
+                if let Some(page) = geometry.page_screen_rect(page_index) {
+                    let clamped = (
+                        page_pt.0.clamp(0.0, page.width_pt),
+                        page_pt.1.clamp(0.0, page.height_pt),
+                    );
+                    self.pointer_drag = Some(CanvasPointerDrag::RedactionArea {
+                        page_index,
+                        start_page_pt,
+                        current_page_pt: clamped,
+                    });
+                    self.hover_cursor = CursorStyle::Crosshair;
+                    cx.notify();
+                }
+            }
             CanvasPointerDrag::Drawing {
                 drawing_id,
                 page_index,
@@ -655,6 +683,13 @@ impl DocumentCanvasView {
         event: &MouseMoveEvent,
         cx: &App,
     ) -> CursorStyle {
+        if self
+            .frame
+            .as_ref()
+            .is_some_and(|f| f.redaction_area_draw_mode)
+        {
+            return CursorStyle::Crosshair;
+        }
         if let Some(frame) = self.frame.as_ref()
             && let Some(handle) = frame.hit_test_selected_drawing_handle(page_idx, page_pt)
         {
@@ -783,7 +818,9 @@ impl DocumentCanvasView {
                 }
                 Ok(TextMoveOutcome::NoOp) => {}
                 Err(err) => {
-                    ws.state.chrome.last_status_banner = Some(err.to_string());
+                    ws.state
+                        .chrome
+                        .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
                     ws_cx.notify();
                 }
             }
@@ -841,6 +878,42 @@ impl DocumentCanvasView {
             }
             CanvasPointerDrag::TextMove(text_drag) => {
                 self.finish_text_move_on_workspace(*text_drag, event, window, cx);
+            }
+            CanvasPointerDrag::RedactionArea {
+                page_index,
+                start_page_pt,
+                current_page_pt,
+            } => {
+                let page_size = self
+                    .frame
+                    .as_ref()
+                    .and_then(|f| f.geometry.page_screen_rect(page_index))
+                    .map_or((612.0, 792.0), |p| (p.width_pt, p.height_pt));
+                let rect =
+                    normalized_redaction_area_rect(start_page_pt, current_page_pt, page_size);
+                if rect.width() >= 4.0 && rect.height() >= 4.0 {
+                    let _ = self.workspace.update(cx, |ws, ws_cx| {
+                        let cat = catalog(ws.state.session.locale());
+                        let cmd = ws.dialog_host.redaction.build_add_rect_command_for_bounds(
+                            page_index,
+                            rect.x0,
+                            rect.y0,
+                            rect.width(),
+                            rect.height(),
+                            cat,
+                        );
+                        ws.state.chrome.show_redaction_preview = true;
+                        ws.dialog_host.redaction.show_preview = true;
+                        ws.state.chrome.redaction_area_draw_mode = false;
+                        crate::ui::dialogs::privacy_dialogs::execute_redact_command(
+                            ws, cmd, None, ws_cx,
+                        );
+                    });
+                    self.hover_cursor = CursorStyle::IBeam;
+                } else {
+                    self.hover_cursor = CursorStyle::Crosshair;
+                }
+                cx.notify();
             }
             CanvasPointerDrag::Drawing {
                 drawing_id,
