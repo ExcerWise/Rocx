@@ -37,6 +37,45 @@ impl DocumentCanvasView {
         out
     }
 
+    fn current_scroll_viewport_px(
+        &self,
+        total_w: f32,
+        total_h: f32,
+        cx: &App,
+    ) -> inspector_callout::RectPx {
+        let fallback = inspector_callout::RectPx {
+            x0: 0.0,
+            y0: 0.0,
+            x1: total_w,
+            y1: total_h,
+        };
+        let Some(ws_ent) = self.workspace.upgrade() else {
+            return fallback;
+        };
+        let ws = ws_ent.read(cx);
+        let handle = if self.pane.is_secondary() {
+            &ws.split_scroll_handle
+        } else {
+            &ws.scroll_handle
+        };
+        let bounds = handle.bounds();
+        if bounds.size.width <= px(1.0) || bounds.size.height <= px(1.0) {
+            return fallback;
+        }
+        let off = handle.offset();
+        let vp_x0 = (-f32::from(off.x)).clamp(0.0, total_w);
+        let vp_y0 = (-f32::from(off.y)).clamp(0.0, total_h);
+        let sb = SCROLLBAR_THICKNESS_PX as f32;
+        let vp_w = (f32::from(bounds.size.width) - sb).max(1.0);
+        let vp_h = (f32::from(bounds.size.height) - sb).max(1.0);
+        inspector_callout::RectPx {
+            x0: vp_x0,
+            y0: vp_y0,
+            x1: (vp_x0 + vp_w).min(total_w),
+            y1: (vp_y0 + vp_h).min(total_h),
+        }
+    }
+
     pub(super) fn render_inspector_highlight_overlays(
         &self,
         frame: &CanvasRenderFrame,
@@ -51,42 +90,73 @@ impl DocumentCanvasView {
             return Vec::new();
         }
         let z = frame.geometry.zoom.max(0.1);
+        let total_w = frame.geometry.total_width_px.max(1.0) as f32;
+        let total_h = frame.geometry.total_height_px.max(1.0) as f32;
+        let viewport = self.current_scroll_viewport_px(total_w, total_h, cx);
         let pane_tag = if self.pane == SplitPaneFocus::Bottom {
             "-bottom"
         } else {
             ""
         };
-        let mut out = Vec::new();
-        for (idx, hl) in frame.inspector_highlights.iter().enumerate() {
-            if !frame.visible_pages.contains(&hl.page_index) {
-                continue;
+        let mut rects_by_idx = Vec::with_capacity(frame.inspector_highlights.len());
+        let mut page_avoid_rects: BTreeMap<usize, Vec<inspector_callout::RectPx>> = BTreeMap::new();
+        for hl in &frame.inspector_highlights {
+            let rects = if frame.visible_pages.contains(&hl.page_index) {
+                frame
+                    .geometry
+                    .page_screen_rect(hl.page_index)
+                    .map(|page| inspector_callout::visible_highlight_rects_px(hl, page, z))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if !rects.is_empty() {
+                page_avoid_rects
+                    .entry(hl.page_index)
+                    .or_default()
+                    .extend(rects.iter().copied());
             }
+            rects_by_idx.push(rects);
+        }
+        let mut out = Vec::new();
+        for (idx, (hl, visible_rects)) in frame
+            .inspector_highlights
+            .iter()
+            .zip(rects_by_idx.iter())
+            .enumerate()
+        {
+            let Some(&anchor_rect) = visible_rects.first() else {
+                continue;
+            };
             let Some(page) = frame.geometry.page_screen_rect(hl.page_index) else {
                 continue;
             };
-            let Some(anchor) = hl.rects_pt.first() else {
-                continue;
+            let page_rect = inspector_callout::RectPx {
+                x0: page.screen_x_px as f32,
+                y0: page.screen_y_px as f32,
+                x1: (page.screen_x_px + page.screen_width_px) as f32,
+                y1: (page.screen_y_px + page.screen_height_px) as f32,
             };
-            if anchor.y1 < page.visible_y_min_pt || anchor.y0 > page.visible_y_max_pt {
-                continue;
-            }
-            let left_px = (page.screen_x_px + anchor.x0 * z) as f32;
-            let right_px = (page.screen_x_px + anchor.x1 * z) as f32;
-            let top_px = (page.screen_y_px + (anchor.y0 - page.visible_y_min_pt) * z) as f32;
-            let bottom_px = (page.screen_y_px + (anchor.y1 - page.visible_y_min_pt) * z) as f32;
+            let callout_ctx = inspector_callout::CalloutContext {
+                canvas_w: total_w,
+                canvas_h: total_h,
+                viewport,
+                page: page_rect,
+            };
             let accent = match hl.tone.as_str() {
                 "error" => rgb(0xDC2626),
                 "warning" => rgb(0xD97706),
                 "info" => rgb(0x2563EB),
                 _ => rgb(0x64748B),
             };
+            let badge_rect = inspector_callout::plan_badge_placement(anchor_rect, callout_ctx);
             let tip = hl.tooltip.clone();
             let badge_id = SharedString::from(format!("inspector-hl-badge-{idx}{pane_tag}"));
             let badge = div()
                 .id(badge_id)
                 .absolute()
-                .left(px((right_px - 6.0).max(left_px)))
-                .top(px((top_px - 7.0).max(page.screen_y_px as f32)))
+                .left(px(badge_rect.x0))
+                .top(px(badge_rect.y0))
                 .w(px(14.0))
                 .h(px(14.0))
                 .rounded_full()
@@ -103,27 +173,36 @@ impl DocumentCanvasView {
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .into_any_element();
             out.push(badge);
-            if hl.primary && !hl.tooltip.is_empty() {
-                let page_right = (page.screen_x_px + page.screen_width_px) as f32;
-                let callout_w = 320.0_f32.min((page.screen_width_px as f32 - 16.0).max(160.0));
-                let callout_x = left_px
-                    .max(page.screen_x_px as f32 + 8.0)
-                    .min((page_right - callout_w - 8.0).max(page.screen_x_px as f32 + 8.0));
-                let callout_y = if top_px - page.screen_y_px as f32 >= 56.0 {
-                    top_px - 48.0
-                } else {
-                    bottom_px + 6.0
-                };
+            if hl.primary
+                && !hl.tooltip.is_empty()
+                && let Some(finding_union) = inspector_callout::union_rects(visible_rects)
+            {
+                let mut avoid_rects = page_avoid_rects
+                    .get(&hl.page_index)
+                    .cloned()
+                    .unwrap_or_default();
+                avoid_rects.push(badge_rect);
+                let placement = inspector_callout::plan_callout_placement(
+                    finding_union,
+                    &avoid_rects,
+                    &hl.tooltip,
+                    callout_ctx,
+                );
                 let dismiss_id =
                     SharedString::from(format!("inspector-hl-dismiss-{idx}{pane_tag}"));
                 let callout_id =
                     SharedString::from(format!("inspector-hl-callout-{idx}{pane_tag}"));
-                let callout = h_flex()
-                    .id(callout_id)
-                    .absolute()
-                    .left(px(callout_x))
-                    .top(px(callout_y))
-                    .max_w(px(callout_w))
+                let mut callout = h_flex().id(callout_id).absolute();
+                callout = match placement.horizontal {
+                    inspector_callout::HorizontalAnchor::Left(x) => callout.left(px(x)),
+                    inspector_callout::HorizontalAnchor::RightFromEdge(r) => callout.right(px(r)),
+                };
+                callout = match placement.vertical {
+                    inspector_callout::VerticalAnchor::Top(y) => callout.top(px(y)),
+                    inspector_callout::VerticalAnchor::BottomFromEdge(b) => callout.bottom(px(b)),
+                };
+                let callout = callout
+                    .max_w(px(placement.max_width_px))
                     .gap_2()
                     .px_2p5()
                     .py_1p5()

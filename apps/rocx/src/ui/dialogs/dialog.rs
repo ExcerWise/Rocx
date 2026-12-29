@@ -383,6 +383,7 @@ pub(crate) fn persist_and_close_all_dialog_windows(
     cx: &mut App,
 ) {
     persist_and_close_dialog_window(ws, current_window, cx);
+    ws.dialog_host.modeless_edition_action.forget_thumbnails();
     persist_and_close_modeless_edition_window(ws, current_window, cx);
 }
 
@@ -391,6 +392,7 @@ pub(super) fn close_modeless_edition_dialog(
     current_window: &mut Window,
     cx: &mut Context<AppWorkspaceView>,
 ) {
+    ws.dialog_host.modeless_edition_action.forget_thumbnails();
     persist_and_close_modeless_edition_window(ws, current_window, cx);
     if ws.dialog_host.dialog_window_handle.is_none() {
         focus_workspace_canvas_deferred(ws, current_window, cx);

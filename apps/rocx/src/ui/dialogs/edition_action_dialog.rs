@@ -368,6 +368,10 @@ impl EditionActionDialogState {
         self.values.remove("thumbnail_revision");
     }
 
+    pub(crate) fn has_retired_thumbnails(&self) -> bool {
+        self.thumbnails.has_retired()
+    }
+
     pub(super) fn drain_thumbnails(
         &mut self,
         drops: &mut Vec<std::sync::Arc<gpui_kit::RenderImage>>,

@@ -177,6 +177,8 @@ pub(crate) struct DialogHost {
     pub(crate) onboarding: onboarding_dialog::OnboardingWizardDialogState,
     pub(crate) edition_action: edition_action_dialog::EditionActionDialogState,
     pub(crate) modeless_edition_action: edition_action_dialog::EditionActionDialogState,
+    pub(crate) edition_thumbnail_scroll: gpui_kit::UniformListScrollHandle,
+    pub(crate) modeless_edition_thumbnail_scroll: gpui_kit::UniformListScrollHandle,
     pub(crate) library_rename: library_rename_dialog::LibraryRenameDialogState,
     pub(crate) rename_workspace: rename_workspace_dialog::RenameWorkspaceDialogState,
     pub(crate) pending_settings_tab: Option<shell_dialogs::SettingsTab>,
@@ -282,6 +284,16 @@ impl DialogHost {
         match slot {
             EditionActionSlot::Modal => &mut self.edition_action,
             EditionActionSlot::Modeless => &mut self.modeless_edition_action,
+        }
+    }
+
+    pub(crate) fn edition_thumbnail_scroll(
+        &self,
+        slot: EditionActionSlot,
+    ) -> &gpui_kit::UniformListScrollHandle {
+        match slot {
+            EditionActionSlot::Modal => &self.edition_thumbnail_scroll,
+            EditionActionSlot::Modeless => &self.modeless_edition_thumbnail_scroll,
         }
     }
 
@@ -427,8 +439,16 @@ impl DialogHost {
         self.syncing_image_dimensions = false;
     }
 
+    pub(crate) fn has_pending_gpu_drops(&self) -> bool {
+        !self.pending_gpu_drops.is_empty()
+            || self.edition_action.has_retired_thumbnails()
+            || self.modeless_edition_action.has_retired_thumbnails()
+    }
+
     pub(crate) fn take_pending_gpu_drops(&mut self) -> Vec<Arc<RenderImage>> {
         self.edition_action
+            .drain_thumbnails(&mut self.pending_gpu_drops);
+        self.modeless_edition_action
             .drain_thumbnails(&mut self.pending_gpu_drops);
         std::mem::take(&mut self.pending_gpu_drops)
     }

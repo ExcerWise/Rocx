@@ -263,12 +263,7 @@ impl Render for DialogWindowView {
             });
         }
 
-        let has_drops = !self
-            .workspace
-            .read(cx)
-            .dialog_host
-            .pending_gpu_drops
-            .is_empty();
+        let has_drops = self.workspace.read(cx).dialog_host.has_pending_gpu_drops();
         if has_drops {
             self.workspace.update(cx, |ws, _| {
                 ws.drain_dialog_gpu_drops(window);

@@ -846,6 +846,7 @@ enum PastePrepareResult {
 }
 
 mod input_handler;
+mod inspector_callout;
 
 mod canvas_render;
 use self::canvas_render::{CanvasOverlayExtras, DrawingRotationPreview, TextDropCaretOverlay};
