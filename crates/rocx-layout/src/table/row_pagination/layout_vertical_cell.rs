@@ -754,14 +754,7 @@ pub(super) fn layout_vertical_cell_blocks(
             (pb, x_cursor)
         };
         out.push(BlockBox::Paragraph(Arc::new(para_box)));
-        resolve_cell_paragraph_floating_anchors(
-            ap,
-            p,
-            origin,
-            origin.y0,
-            compat,
-            floating_anchors,
-        );
+        resolve_cell_paragraph_floating_anchors(ap, p, origin, origin.y0, compat, floating_anchors);
         if flags.record_settlement && !settlement.paragraph_pages.contains_key(&p.paragraph_id) {
             record_settled_para_metadata(Some(ap), p, flags.collect_tc, settlement);
         }

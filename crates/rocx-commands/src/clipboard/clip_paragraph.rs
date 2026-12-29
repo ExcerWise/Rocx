@@ -5,10 +5,9 @@ use super::{
     OrderedSelection, ParagraphOffsetMap, PartId, PasteMode, StoreRejection, StoryScope,
     TrackedAuthoringConfig, TrackedAuthoringEngine, TrackedDeleteView, TransactionOptions,
     TreeDocOp, TreePackageStore, XmlNamespace, build_image_post_insert_ops,
-    collect_story_paragraphs,
-    delete_non_collapsed_in_store, extract_run_d8_props_at_offset, find_element_in_part,
-    insert_clip_table, is_skipped_visible_elem, parse_plain_text, project_final_paragraph_text,
-    render_plain_text, story_part, story_part_id, upsert_prop,
+    collect_story_paragraphs, delete_non_collapsed_in_store, extract_run_d8_props_at_offset,
+    find_element_in_part, insert_clip_table, is_skipped_visible_elem, parse_plain_text,
+    project_final_paragraph_text, render_plain_text, story_part, story_part_id, upsert_prop,
 };
 
 pub(super) fn flatten_doc_to_plain(doc: &ClipDocument) -> Result<ClipDocument, CommandError> {

@@ -79,14 +79,7 @@ pub fn execute_cli_with_edition<W: Write, E: Write>(
     out: W,
     err: E,
 ) -> ExitCode {
-    execute_cli_with_edition_and_hooks(
-        edition,
-        version,
-        &CliRuntimeHooks::default(),
-        cmd,
-        out,
-        err,
-    )
+    execute_cli_with_edition_and_hooks(edition, version, &CliRuntimeHooks::default(), cmd, out, err)
 }
 
 /// Executes a parsed [`CliCommand`] with edition metadata and caller-supplied [`CliRuntimeHooks`].
@@ -141,7 +134,14 @@ where
     W: Write,
     E: Write,
 {
-    run_args_with_edition_and_hooks(edition, version, &CliRuntimeHooks::default(), args, out, err)
+    run_args_with_edition_and_hooks(
+        edition,
+        version,
+        &CliRuntimeHooks::default(),
+        args,
+        out,
+        err,
+    )
 }
 
 /// Parses and executes `args` with edition metadata and caller-supplied [`CliRuntimeHooks`].

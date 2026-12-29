@@ -95,7 +95,10 @@ impl AppWorkspaceView {
             is_movable: true,
             is_resizable: resizable,
             is_minimizable: false,
-            window_min_size: resizable.then_some(size(px(width_px), px(height_px))),
+            window_min_size: resizable.then_some(dialog_min_size(
+                (width_px, height_px),
+                (target_rect.width, target_rect.height),
+            )),
             ..Default::default()
         }
     }
@@ -444,4 +447,29 @@ impl AppWorkspaceView {
 #[cfg(test)]
 pub(super) fn modal_body_max_height_px(viewport_height_px: f32) -> f32 {
     (viewport_height_px - 220.0).max(160.0)
+}
+
+fn dialog_min_size(
+    requested: (f32, f32),
+    available: (f32, f32),
+) -> gpui_kit::Size<gpui_kit::Pixels> {
+    size(
+        px(requested.0.min(available.0).min(520.0)),
+        px(requested.1.min(available.1).min(400.0)),
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dialog_minimum_fits_small_work_area() {
+        assert_eq!(
+            dialog_min_size((1024.0, 720.0), (480.0, 340.0)),
+            size(px(480.0), px(340.0))
+        );
+        assert_eq!(
+            dialog_min_size((380.0, 280.0), (480.0, 340.0)),
+            size(px(380.0), px(280.0))
+        );
+    }
 }

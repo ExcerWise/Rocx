@@ -30,13 +30,7 @@ impl<'a> Device<'a> for FidelityPdfTextDevice {
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
-    fn draw_path(
-        &mut self,
-        _: &hayro_interpret::kurbo::BezPath,
-        _: DrawProps<'a>,
-        _: &DrawMode,
-    ) {
-    }
+    fn draw_path(&mut self, _: &hayro_interpret::kurbo::BezPath, _: DrawProps<'a>, _: &DrawMode) {}
 
     fn draw_glyph_run(
         &mut self,
@@ -74,7 +68,12 @@ fn extract_all_pages_text(pdf_bytes: &[u8]) -> String {
     for page in pdf.pages().iter() {
         let (w, h) = page.render_dimensions();
         let initial = hayro_interpret::kurbo::Affine::new(page.initial_transform(true).as_coeffs());
-        let bbox = hayro_interpret::kurbo::Rect::new(0.0, 0.0, f64::from(w).max(1.0), f64::from(h).max(1.0));
+        let bbox = hayro_interpret::kurbo::Rect::new(
+            0.0,
+            0.0,
+            f64::from(w).max(1.0),
+            f64::from(h).max(1.0),
+        );
         let mut ctx = Context::new(initial, bbox, &cache, pdf.xref(), settings.clone());
         let mut dev = FidelityPdfTextDevice::default();
         interpret_page(page, &mut ctx, &mut dev);
@@ -180,7 +179,10 @@ fn field_list_chart_wpg_and_balloon_text_extracts_from_pdf() {
     let entries: Vec<(String, &[u8])> = vec![
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc.as_bytes()),
         ("word/styles.xml".to_owned(), styles.as_bytes()),
         ("word/numbering.xml".to_owned(), numbering.as_bytes()),

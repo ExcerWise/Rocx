@@ -723,3 +723,36 @@ fn restricted_to_tracked_changes_and_readonly_block_ime_start_and_mutations() {
         assert_eq!(err_ranged.control_error_code(), ControlErrorCode::Rejected);
     }
 }
+
+#[test]
+fn page_setup_snapshot_prevents_stale_edits_and_preserves_untouched_values() {
+    let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+    exec(&mut session, "section.pageSize", json!({"preset":"a4"})).unwrap();
+    exec(
+        &mut session,
+        "section.pageSetupExtended",
+        json!({"columns":{"count":2},"marginLeftPt":54}),
+    )
+    .unwrap();
+    let before = session
+        .execute_command(crate::CommandRequest::new(
+            cmd("section.readPageSetup"),
+            json!({}),
+        ))
+        .unwrap()
+        .data;
+    let edit = json!({"orientation":"landscape","expectedAnchor":before["anchor"],"expectedRevision":before["revision"]});
+    exec(&mut session, "section.pageSetupExtended", edit.clone()).unwrap();
+    let after = session
+        .execute_command(crate::CommandRequest::new(
+            cmd("section.readPageSetup"),
+            json!({}),
+        ))
+        .unwrap()
+        .data;
+    assert_eq!(after["width"], before["height"]);
+    assert_eq!(after["height"], before["width"]);
+    assert_eq!(after["columns"], 2);
+    assert_eq!(after["left"], 1080);
+    assert!(exec(&mut session, "section.pageSetupExtended", edit).is_err());
+}

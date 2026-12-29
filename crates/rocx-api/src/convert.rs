@@ -288,9 +288,9 @@ pub fn convert_file_with_registry(
     let out_fmt = resolve_output_format(output_path, output_format)?;
 
     let bytes = read_bounded_regular_file(&resolved_in, opts.resource_limits.max_package_bytes)?;
-    let in_fmt = resolve_input_format_with_registry(input_path, &bytes, input_format, runtime.registry)?;
-    let (out_bytes, report) =
-        convert_bytes_with_registry(in_fmt, &bytes, out_fmt, opts, runtime)?;
+    let in_fmt =
+        resolve_input_format_with_registry(input_path, &bytes, input_format, runtime.registry)?;
+    let (out_bytes, report) = convert_bytes_with_registry(in_fmt, &bytes, out_fmt, opts, runtime)?;
     let _written_path = write_atomic_bytes(&opts.sandbox, output_path, &out_bytes)?;
     Ok(report)
 }

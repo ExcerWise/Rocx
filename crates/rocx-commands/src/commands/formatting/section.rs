@@ -12,6 +12,49 @@ use super::{
     resolve_para_with_cascade, story_part, u32_to_usize,
 };
 
+pub(super) fn read_page_setup(
+    session: &mut EditorSession,
+    _: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let anchor = body_anchor_paragraph(session)
+        .ok_or_else(|| CommandError::BadRequest("Select a body paragraph".into()))?;
+    let (page, section) = rocx_store::ops::section::paragraph_page_setup(
+        session.package().main_part(),
+        session.store().body().index(),
+        anchor,
+    );
+    let columns = section.as_ref().and_then(|s| {
+        s.children
+            .iter()
+            .filter_map(rocx_store::OoxmlNode::as_element)
+            .find(|e| e.is_wml("cols"))
+    });
+    let number = |attr| {
+        columns
+            .and_then(|c| c.wml_attr(attr))
+            .and_then(|v| v.parse::<i32>().ok())
+    };
+    let presets: Map<String, Value> = ["letter", "a4", "legal", "a5", "b5", "tabloid"]
+        .into_iter()
+        .filter_map(|id| {
+            let p = rocx_store::paper_format_by_id(id)?;
+            Some((id.into(), json!([p.width_twips, p.height_twips])))
+        })
+        .collect();
+    Ok((
+        false,
+        json!({
+            "anchor": anchor.0.to_string(),
+            "revision": session.store().revision().0.to_string(),
+            "width": page.width, "height": page.height,
+            "top": page.top, "right": page.right, "bottom": page.bottom, "left": page.left,
+            "gutter": page.gutter, "columns": number("num").unwrap_or(1), "space": number("space"),
+            "separator": matches!(columns.and_then(|c| c.wml_attr("sep")), Some("1"|"true"|"on")),
+            "presets": presets,
+        }),
+    ))
+}
+
 pub(super) fn exec_section_page_size(
     session: &mut EditorSession,
     params: &Value,
@@ -266,6 +309,15 @@ pub(super) fn exec_section_page_setup_extended(
     params: &Value,
 ) -> Result<(bool, Value), CommandError> {
     let map = obj_or_empty(params)?;
+    if let Some(expected) = opt_str(map, "expectedAnchor")?
+        && (body_anchor_paragraph(session).is_none_or(|id| id.0.to_string() != expected)
+            || opt_str(map, "expectedRevision")?
+                != Some(session.store().revision().0.to_string().as_str()))
+    {
+        return Err(CommandError::BadRequest(
+            "Section changed. Reopen Page Setup.".into(),
+        ));
+    }
     let args = parse_page_setup_extended_args(session, map)?;
     let sect_op = TreeDocOp::SetSectionPageSetup(Box::new(args.setup));
 

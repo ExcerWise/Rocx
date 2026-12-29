@@ -714,3 +714,11 @@ pub(super) fn load_docx_for_compare(
     let bytes = read_bounded_file(path, limits.max_package_bytes)?;
     import_docx_for_compare(session, path, &bytes, limits)
 }
+
+impl EditorSession {
+    /// Diagnoses a failed merge using the same read limits and format checks as merge.
+    pub fn check_merge_input(&self, path: &str) -> Result<(), CommandError> {
+        let resolved = resolve_read_str(self, path)?;
+        load_docx_for_compare(self, &resolved, *self.resource_limits()).map(|_| ())
+    }
+}

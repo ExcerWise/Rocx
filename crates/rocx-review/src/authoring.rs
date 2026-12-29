@@ -748,8 +748,8 @@ fn execute_untracked_move(
             "move source range exceeds paragraph length".to_owned(),
         )));
     }
-    let moved_text = String::from_utf16(&moved_units[spec.source_start..spec.source_end])
-        .map_err(|_| {
+    let moved_text =
+        String::from_utf16(&moved_units[spec.source_start..spec.source_end]).map_err(|_| {
             ReviewError::Rejected(StoreRejection::InvalidArgs(
                 "move source range splits UTF-16 surrogate pair".to_owned(),
             ))

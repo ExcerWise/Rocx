@@ -570,6 +570,9 @@ pub(super) use self::language::{
     language_preset_dropdown_options_with_installed, render_attached_template_section,
 };
 
+#[cfg(test)]
+pub(super) mod loss;
+#[cfg(not(test))]
 mod loss;
 #[cfg(test)]
 pub(crate) use self::loss::apply_license_install_outcome;

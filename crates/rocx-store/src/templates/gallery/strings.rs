@@ -383,54 +383,22 @@ impl LocaleTemplateStrings {
 
 fn raw_template_locale_json(folder: &str) -> Option<&'static str> {
     match folder {
-        "ar" => Some(include_str!(
-            "../../../assets/template_locales/ar.json"
-        )),
-        "de" => Some(include_str!(
-            "../../../assets/template_locales/de.json"
-        )),
-        "en" => Some(include_str!(
-            "../../../assets/template_locales/en.json"
-        )),
-        "en-GB" => Some(include_str!(
-            "../../../assets/template_locales/en-GB.json"
-        )),
-        "es" => Some(include_str!(
-            "../../../assets/template_locales/es.json"
-        )),
-        "fr" => Some(include_str!(
-            "../../../assets/template_locales/fr.json"
-        )),
-        "he" => Some(include_str!(
-            "../../../assets/template_locales/he.json"
-        )),
-        "hi" => Some(include_str!(
-            "../../../assets/template_locales/hi.json"
-        )),
-        "id" => Some(include_str!(
-            "../../../assets/template_locales/id.json"
-        )),
-        "ja" => Some(include_str!(
-            "../../../assets/template_locales/ja.json"
-        )),
-        "ko" => Some(include_str!(
-            "../../../assets/template_locales/ko.json"
-        )),
-        "pl" => Some(include_str!(
-            "../../../assets/template_locales/pl.json"
-        )),
-        "pt-BR" => Some(include_str!(
-            "../../../assets/template_locales/pt-BR.json"
-        )),
-        "ru" => Some(include_str!(
-            "../../../assets/template_locales/ru.json"
-        )),
-        "tr" => Some(include_str!(
-            "../../../assets/template_locales/tr.json"
-        )),
-        "zh-CN" => Some(include_str!(
-            "../../../assets/template_locales/zh-CN.json"
-        )),
+        "ar" => Some(include_str!("../../../assets/template_locales/ar.json")),
+        "de" => Some(include_str!("../../../assets/template_locales/de.json")),
+        "en" => Some(include_str!("../../../assets/template_locales/en.json")),
+        "en-GB" => Some(include_str!("../../../assets/template_locales/en-GB.json")),
+        "es" => Some(include_str!("../../../assets/template_locales/es.json")),
+        "fr" => Some(include_str!("../../../assets/template_locales/fr.json")),
+        "he" => Some(include_str!("../../../assets/template_locales/he.json")),
+        "hi" => Some(include_str!("../../../assets/template_locales/hi.json")),
+        "id" => Some(include_str!("../../../assets/template_locales/id.json")),
+        "ja" => Some(include_str!("../../../assets/template_locales/ja.json")),
+        "ko" => Some(include_str!("../../../assets/template_locales/ko.json")),
+        "pl" => Some(include_str!("../../../assets/template_locales/pl.json")),
+        "pt-BR" => Some(include_str!("../../../assets/template_locales/pt-BR.json")),
+        "ru" => Some(include_str!("../../../assets/template_locales/ru.json")),
+        "tr" => Some(include_str!("../../../assets/template_locales/tr.json")),
+        "zh-CN" => Some(include_str!("../../../assets/template_locales/zh-CN.json")),
         _ => None,
     }
 }

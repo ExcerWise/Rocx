@@ -144,10 +144,9 @@ pub fn render_tsv(cases: &[CaseResult]) -> String {
             .as_ref()
             .and_then(|s| s.ooxml.as_ref())
             .map_or("-".to_owned(), |o| o.semantic_diff_count.to_string());
-        let missing = case
-            .structural
-            .as_ref()
-            .map_or("-".to_owned(), |s| s.retention.missing_parts.len().to_string());
+        let missing = case.structural.as_ref().map_or("-".to_owned(), |s| {
+            s.retention.missing_parts.len().to_string()
+        });
         let reason = sanitize_tsv_cell(&case.reasons.join("; "));
         let debt = sanitize_tsv_cell(&case.parity_debt.join("; "));
         out.push_str(&format!(
@@ -320,16 +319,22 @@ fn render_html_row(case: &CaseResult) -> String {
     );
     let size_ok = case.visual.as_ref().map_or_else(
         || "-".to_owned(),
-        |v| if v.page_sizes_match { "ok".to_owned() } else { "mismatch".to_owned() },
+        |v| {
+            if v.page_sizes_match {
+                "ok".to_owned()
+            } else {
+                "mismatch".to_owned()
+            }
+        },
     );
     let ssim = case
         .visual
         .as_ref()
         .map_or_else(|| "-".to_owned(), |v| format!("{:.4}", v.min_ssim));
-    let tile_ssim = case
-        .visual
-        .as_ref()
-        .map_or_else(|| "-".to_owned(), |v| format!("{:.4}", v.min_worst_tile_ssim));
+    let tile_ssim = case.visual.as_ref().map_or_else(
+        || "-".to_owned(),
+        |v| format!("{:.4}", v.min_worst_tile_ssim),
+    );
     let pdiff = case.visual.as_ref().map_or_else(
         || "-".to_owned(),
         |v| format!("{:.3}%", v.max_pixel_diff_pct),
@@ -348,10 +353,10 @@ fn render_html_row(case: &CaseResult) -> String {
         .schema
         .as_ref()
         .map_or_else(|| "-".to_owned(), |s| s.new_errors.to_string());
-    let x_shift = case
-        .visual
-        .as_ref()
-        .map_or_else(|| "-".to_owned(), |v| format!("{:.2}pt", v.max_line_x_shift_pt));
+    let x_shift = case.visual.as_ref().map_or_else(
+        || "-".to_owned(),
+        |v| format!("{:.2}pt", v.max_line_x_shift_pt),
+    );
 
     let mut details = String::new();
     if !case.features.is_empty() {

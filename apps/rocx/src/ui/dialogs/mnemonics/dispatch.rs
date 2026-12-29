@@ -105,9 +105,16 @@ pub(in super::super) fn dispatch_dialog_mnemonic(
             }
         }
         DialogMnemonicAction::Confirm => {
+            if mnemonic_confirm_blocked(dialog, &ws.dialog_host) {
+                return;
+            }
             confirm_and_close_dialog(ws, dialog, window, cx);
         }
         DialogMnemonicAction::Cancel => {
+            if mnemonic_cancel_consumes_confirmation(dialog, &mut ws.dialog_host) {
+                cx.notify();
+                return;
+            }
             if dialog == ActiveDialog::ColorPicker {
                 super::super::color_picker::cancel_color_picker_dialog(ws, window, cx);
             } else {
@@ -332,6 +339,41 @@ pub(super) fn dispatch_spelling_mnemonic(
     cx.notify();
 }
 
+pub(in super::super) fn save_loss_docx_mnemonic_allowed(
+    state: &crate::state::DocumentWindowState,
+    dialog: ActiveDialog,
+) -> bool {
+    match dialog {
+        ActiveDialog::MarkdownSaveLossPrompt => state
+            .pending_markdown_save
+            .as_ref()
+            .is_some_and(|p| !matches!(p.mode, crate::state::MarkdownSaveMode::Export { .. })),
+        ActiveDialog::OdtSaveLossPrompt => state
+            .pending_odt_save
+            .as_ref()
+            .is_some_and(|p| !matches!(p.mode, crate::state::OdtSaveMode::Export { .. })),
+        ActiveDialog::ExportLossPrompt => state
+            .pending_export_loss
+            .as_ref()
+            .is_some_and(|p| p.mode != crate::state::ExportLossMode::Export),
+        _ => false,
+    }
+}
+
+pub(in super::super) fn mnemonic_confirm_blocked(
+    dialog: ActiveDialog,
+    host: &super::super::DialogHost,
+) -> bool {
+    dialog == ActiveDialog::BatchExport && host.batch_export.overwrite.is_some()
+}
+
+pub(in super::super) fn mnemonic_cancel_consumes_confirmation(
+    dialog: ActiveDialog,
+    host: &mut super::super::DialogHost,
+) -> bool {
+    dialog == ActiveDialog::PrivacyInspector && host.privacy.review_confirmation.take().is_some()
+}
+
 pub(super) fn dispatch_save_loss_mnemonic(
     ws: &mut AppWorkspaceView,
     dialog: ActiveDialog,
@@ -339,6 +381,11 @@ pub(super) fn dispatch_save_loss_mnemonic(
     window: &mut Window,
     cx: &mut Context<AppWorkspaceView>,
 ) {
+    if matches!(action, DialogMnemonicAction::SaveLossDocx)
+        && !save_loss_docx_mnemonic_allowed(&ws.state, dialog)
+    {
+        return;
+    }
     close_active_modal(ws, window, cx);
     run_on_workspace_window(ws, cx, move |view, ws_win, ws_cx| match (dialog, action) {
         (ActiveDialog::MarkdownSaveLossPrompt, DialogMnemonicAction::SaveLossDocx) => {

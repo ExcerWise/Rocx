@@ -601,7 +601,8 @@ fn strip_wml_dirty_attr(elem: &mut OoxmlElement) {
         .attributes
         .iter()
         .filter(|a| {
-            !(a.namespace == crate::namespaces::XmlNamespace::Wml && a.local_name.as_ref() == "dirty")
+            !(a.namespace == crate::namespaces::XmlNamespace::Wml
+                && a.local_name.as_ref() == "dirty")
         })
         .cloned()
         .collect();

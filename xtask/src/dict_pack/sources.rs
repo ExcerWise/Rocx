@@ -84,7 +84,10 @@ pub const TARGET_LANGUAGES: &[LanguageSpec] = &[
         policy: DEFAULT_POLICY,
         sample_checks: &["nheengatu", "paraná"],
         ud_conllu: None,
-        en_wikt_cats: &["Category:Nheengatu lemmas", "Category:Nheengatu non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Nheengatu lemmas",
+            "Category:Nheengatu non-lemma forms",
+        ],
         pt_wikt_cats: &["Categoria:!Entrada (Nheengatu)"],
         incubator_wt_prefix: Some("Wt/yrl/"),
         incubator_wp_prefix: Some("Wp/yrl/"),
@@ -103,7 +106,10 @@ pub const TARGET_LANGUAGES: &[LanguageSpec] = &[
             "38ace3e260c0222b43edbca751ad3654a0442efd",
             "tpn_tudet-ud-test.conllu",
         )),
-        en_wikt_cats: &["Category:Old Tupi lemmas", "Category:Old Tupi non-lemma forms"],
+        en_wikt_cats: &[
+            "Category:Old Tupi lemmas",
+            "Category:Old Tupi non-lemma forms",
+        ],
         pt_wikt_cats: &["Categoria:!Entrada (Tupi)"],
         incubator_wt_prefix: None,
         incubator_wp_prefix: None,
@@ -375,7 +381,8 @@ impl CachedFetcher {
         let key = hex::encode(Sha256::digest(url.as_bytes()));
         let cache_path = self.cache_dir.join(format!("{key}.bin"));
         if cache_path.is_file() {
-            return fs::read(&cache_path).map_err(|e| format!("read cache `{}`: {e}", cache_path.display()));
+            return fs::read(&cache_path)
+                .map_err(|e| format!("read cache `{}`: {e}", cache_path.display()));
         }
 
         std::thread::sleep(Duration::from_millis(120));
@@ -400,7 +407,8 @@ impl CachedFetcher {
         if out.len() > MAX_FETCH_BYTES {
             return Err(format!("response `{url}` exceeded {MAX_FETCH_BYTES} bytes"));
         }
-        fs::write(&cache_path, &out).map_err(|e| format!("write cache `{}`: {e}", cache_path.display()))?;
+        fs::write(&cache_path, &out)
+            .map_err(|e| format!("write cache `{}`: {e}", cache_path.display()))?;
         Ok(out)
     }
 }
@@ -418,8 +426,22 @@ pub fn fetch_libreoffice_gug(
     );
     let aff = fetcher.fetch_text(&aff_url)?;
     let dic = fetcher.fetch_text(&dic_url)?;
-    push_record(records, "lo-gug-aff", "LibreOffice Guaraní (.aff)", &aff_url, "GFDL-1.2+ / LGPL-3.0+ / MPL-2.0", aff.as_bytes());
-    push_record(records, "lo-gug-dic", "LibreOffice Guaraní (.dic)", &dic_url, "GFDL-1.2+ / LGPL-3.0+ / MPL-2.0", dic.as_bytes());
+    push_record(
+        records,
+        "lo-gug-aff",
+        "LibreOffice Guaraní (.aff)",
+        &aff_url,
+        "GFDL-1.2+ / LGPL-3.0+ / MPL-2.0",
+        aff.as_bytes(),
+    );
+    push_record(
+        records,
+        "lo-gug-dic",
+        "LibreOffice Guaraní (.dic)",
+        &dic_url,
+        "GFDL-1.2+ / LGPL-3.0+ / MPL-2.0",
+        dic.as_bytes(),
+    );
     Ok((aff, dic))
 }
 
@@ -433,7 +455,14 @@ pub fn load_ids_forms(
         "https://raw.githubusercontent.com/intercontinental-dictionary-series/ids/{IDS_COMMIT}/cldf/forms.csv"
     );
     let csv_text = fetcher.fetch_text(&url)?;
-    push_record(records, "ids-forms", "Intercontinental Dictionary Series (CLDF)", &url, "CC-BY-4.0", csv_text.as_bytes());
+    push_record(
+        records,
+        "ids-forms",
+        "Intercontinental Dictionary Series (CLDF)",
+        &url,
+        "CC-BY-4.0",
+        csv_text.as_bytes(),
+    );
     index_cldf_forms(&csv_text, target_ids)
 }
 
@@ -447,7 +476,14 @@ pub fn load_chaco_forms(
         "https://raw.githubusercontent.com/lexibank/chacolanguages/{CHACO_COMMIT}/cldf/forms.csv"
     );
     let csv_text = fetcher.fetch_text(&url)?;
-    push_record(records, "lexibank-chaco", "Lexibank Chaco Languages (CLDF)", &url, "CC-BY-4.0", csv_text.as_bytes());
+    push_record(
+        records,
+        "lexibank-chaco",
+        "Lexibank Chaco Languages (CLDF)",
+        &url,
+        "CC-BY-4.0",
+        csv_text.as_bytes(),
+    );
     index_cldf_forms(&csv_text, target_ids)
 }
 
@@ -504,7 +540,14 @@ pub fn fetch_ud_tokens(
 ) -> Result<Vec<String>, String> {
     let url = format!("https://raw.githubusercontent.com/{repo}/{commit}/{file}");
     let content = fetcher.fetch_text(&url)?;
-    push_record(records, repo, repo, &url, "CC-BY-SA-4.0", content.as_bytes());
+    push_record(
+        records,
+        repo,
+        repo,
+        &url,
+        "CC-BY-SA-4.0",
+        content.as_bytes(),
+    );
     Ok(extract_conllu_tokens(&content))
 }
 
@@ -632,7 +675,11 @@ pub fn fetch_incubator_article_extracts(
                     continue;
                 }
                 if let Some(wikitext) = page["revisions"][0]["slots"]["main"]["*"].as_str() {
-                    if wikitext.trim_start().to_ascii_uppercase().starts_with("#REDIRECT") {
+                    if wikitext
+                        .trim_start()
+                        .to_ascii_uppercase()
+                        .starts_with("#REDIRECT")
+                    {
                         continue;
                     }
                     pages_read += 1;

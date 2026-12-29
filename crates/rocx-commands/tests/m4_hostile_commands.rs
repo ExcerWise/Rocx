@@ -1395,8 +1395,8 @@ fn exec_cmd(
 }
 
 fn assert_m13_split_and_ratio_roundtrips(session: &mut EditorSession) {
-    let sp_on = exec_cmd(session, "view.toggleSplitView", json!({ "split": true }))
-        .expect("split on");
+    let sp_on =
+        exec_cmd(session, "view.toggleSplitView", json!({ "split": true })).expect("split on");
     assert_eq!(sp_on.data["splitView"], json!(true));
 
     let sbs_on = exec_cmd(

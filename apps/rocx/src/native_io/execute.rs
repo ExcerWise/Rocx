@@ -1,7 +1,40 @@
 use super::*;
 
+// Format names are shared with the loss dialog. File extensions remain literal.
+pub(super) fn localized_filter_label(filter: &FileFilterSpec, locale: Locale) -> String {
+    if locale == Locale::En {
+        return filter.label.to_owned();
+    }
+    let cat = rocx_i18n::catalog(locale);
+    let key = match filter.label {
+        "Supported Documents" => "startScreen.openDocument",
+        "Word Template" => "dialogs.masterTemplate.templatePath",
+        "OpenDocument Text" => "exportLoss.format.odt",
+        "Flat OpenDocument Text" => "exportLoss.format.fodt",
+        "Hancom Hangul" => "exportLoss.format.hwpx",
+        "Rich Text Format" => "exportLoss.format.rtf",
+        "Plain Text" => "exportLoss.format.txt",
+        "Web Page (HTML)" => "exportLoss.format.html",
+        "EPUB E-Book" => "exportLoss.format.epub",
+        "Markdown" | "Markdown Document" => "exportLoss.format.markdown",
+        "All Files" => "dialogs.importNotices.filterAll",
+        "Mail Merge Data Sources (CSV, TSV, JSON, Excel)" => "nativeDialog.mailMergeData",
+        "Concordance Files" => "desktop.applyConcordance",
+        "Embedded Attachments & Media" | "Inert Attachments" => "dialogs.mediaOle.title",
+        _ => {
+            return format!(
+                "{} · {}",
+                cat.translate("toolbar.file"),
+                filter.extensions.join(", ").to_ascii_uppercase()
+            );
+        }
+    };
+    cat.translate(key).trim_end_matches('…').to_owned()
+}
+
 /// Builds an OS-parented [`rfd::AsyncFileDialog`] configured for `kind`.
 pub fn build_async_file_dialog(
+    locale: Locale,
     kind: FileDialogKind,
     title: &str,
     default_dir: Option<&Path>,
@@ -10,7 +43,7 @@ pub fn build_async_file_dialog(
 ) -> rfd::AsyncFileDialog {
     let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
     for filter in file_filters_for_kind(kind) {
-        dialog = dialog.add_filter(filter.label, filter.extensions);
+        dialog = dialog.add_filter(localized_filter_label(filter, locale), filter.extensions);
     }
     if let Some(dir) = default_dir
         && dir.is_dir()
@@ -329,6 +362,15 @@ pub fn execute_export(
     path: &Path,
     format: &str,
 ) -> Result<PathBuf, NativeIoError> {
+    execute_export_with_replace(state, path, format, true)
+}
+
+fn execute_export_with_replace(
+    state: &mut DocumentWindowState,
+    path: &Path,
+    format: &str,
+    replace: bool,
+) -> Result<PathBuf, NativeIoError> {
     let resolved = state
         .session
         .sandbox()
@@ -343,6 +385,7 @@ pub fn execute_export(
             json!({
                 "path": resolved.to_string_lossy(),
                 "format": format,
+            "replaceExisting": replace,
             }),
         ))
         .map_err(|err| NativeIoError::Command(err.to_string()))?;
@@ -402,6 +445,32 @@ pub fn execute_batch_export(
     target_dir: &Path,
     formats: &[&str],
 ) -> Result<BatchExportReport, NativeIoError> {
+    execute_batch_export_approved(state, target_dir, formats, &[])
+}
+
+pub(crate) fn batch_export_targets(
+    state: &DocumentWindowState,
+    target_dir: &Path,
+    formats: &[&str],
+) -> Vec<(&'static str, PathBuf)> {
+    let lifecycle = state.session.lifecycle();
+    let stem = current_doc_stem(
+        lifecycle.source_path.as_deref(),
+        lifecycle.display_name.as_deref(),
+    );
+    BATCH_EXPORT_FORMATS
+        .iter()
+        .filter(|spec| formats.iter().any(|id| id.eq_ignore_ascii_case(spec.id)))
+        .map(|spec| (spec.id, target_dir.join(format!("{stem}.{}", spec.ext))))
+        .collect()
+}
+
+pub(crate) fn execute_batch_export_approved(
+    state: &mut DocumentWindowState,
+    target_dir: &Path,
+    formats: &[&str],
+    approved: &[PathBuf],
+) -> Result<BatchExportReport, NativeIoError> {
     if formats.is_empty() {
         return Err(NativeIoError::Command(
             "select at least one export format".to_owned(),
@@ -413,20 +482,33 @@ pub fn execute_batch_export(
             target_dir.display()
         )));
     }
-    let lifecycle = state.session.lifecycle();
-    let stem = current_doc_stem(
-        lifecycle.source_path.as_deref(),
-        lifecycle.display_name.as_deref(),
-    );
     let mut report = BatchExportReport::default();
-    for spec in BATCH_EXPORT_FORMATS {
-        if !formats.iter().any(|f| f.eq_ignore_ascii_case(spec.id)) {
-            continue;
-        }
-        let dest = target_dir.join(format!("{stem}.{}", spec.ext));
-        match execute_export(state, &dest, spec.id) {
-            Ok(written) => report.written.push(written),
-            Err(err) => report.errors.push((spec.id.to_owned(), err.to_string())),
+    for (id, dest) in batch_export_targets(state, target_dir, formats) {
+        let replace = approved.contains(&dest);
+        let result = if state
+            .session
+            .lifecycle()
+            .source_path
+            .as_ref()
+            .is_some_and(|source| {
+                source == &dest
+                    || (dest.exists()
+                        && source
+                            .canonicalize()
+                            .is_ok_and(|src| dest.canonicalize().as_ref().ok() == Some(&src)))
+            }) {
+            Err(NativeIoError::Command(
+                rocx_i18n::catalog(state.session.locale())
+                    .translate("dialogs.convertMaster.errorOriginalCollision"),
+            ))
+        } else {
+            execute_export_with_replace(state, &dest, id, replace)
+        };
+        match result {
+            Ok(path) => report.written.push(path),
+            Err(err) => report
+                .errors
+                .push((id.to_owned(), format!("{} · {err}", dest.display()))),
         }
     }
     Ok(report)

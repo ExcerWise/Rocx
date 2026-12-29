@@ -230,7 +230,9 @@ use self::bibliography_fields::{
     author_inline_name, format_inline_authors, format_page_ref, validate_bib_author,
     validate_bib_field, validate_bib_tag, wrap_parens,
 };
-pub use self::bibliography_fields::{read_bibliography_from_package, write_bibliography_to_package};
+pub use self::bibliography_fields::{
+    read_bibliography_from_package, write_bibliography_to_package,
+};
 
 mod format;
 

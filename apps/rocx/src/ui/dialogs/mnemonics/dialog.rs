@@ -48,6 +48,10 @@ pub const fn dialog_footer_kind(dialog: ActiveDialog) -> DialogFooterKind {
         | ActiveDialog::ComplianceCorrect
         | ActiveDialog::LanguagesOverview
         | ActiveDialog::UpdateCheck
+        | ActiveDialog::MailMerge
+        | ActiveDialog::ZoteroCitation
+        | ActiveDialog::ZoteroPrefs
+        | ActiveDialog::ZoteroUnlinkConfirm
         | ActiveDialog::RecoveryPrompt => DialogFooterKind::Custom,
         ActiveDialog::About
         | ActiveDialog::WordCount

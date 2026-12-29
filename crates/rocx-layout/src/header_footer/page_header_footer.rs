@@ -7,8 +7,8 @@ use super::{
     REL_TYPE_HEADER, Rect, ResolvePageHfArgs, SectionSpec, StoryBlock, TargetMode, ThemeCatalog,
     WatermarkBox, XmlNamespace, blocks_have_fields, collect_hf_anchored_drawings,
     collect_hf_table_anchored_drawings, effective_page_lr_margins, extract_watermarks_from_para,
-    find_hf_anchor_origin, layout_hf_part, layout_hf_textbox_content, merge_hf_box_rect, on_off_str,
-    parse_anchored_drawing, push_shifted_hf_frame_anchors, resolve_anchor_placement,
+    find_hf_anchor_origin, layout_hf_part, layout_hf_textbox_content, merge_hf_box_rect,
+    on_off_str, parse_anchored_drawing, push_shifted_hf_frame_anchors, resolve_anchor_placement,
     resolve_wm_rect, settings_part_id, shift_blocks_xy, shift_hf_floating_tables,
     walk_story_blocks_with_package_for_mode, wml_attr,
 };

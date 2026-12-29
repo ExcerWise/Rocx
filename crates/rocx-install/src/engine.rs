@@ -211,8 +211,7 @@ impl<B: SystemBackend> InstallEngine<B> {
         self.ensure_installer_in_staging(staging_dir, &mut files)?;
 
         emit_progress(progress, 2, 5, "Installing application files");
-        let replaced =
-            commit_staged_files(staging_dir, install_dir, backup_dir, &files, progress)?;
+        let replaced = commit_staged_files(staging_dir, install_dir, backup_dir, &files, progress)?;
 
         let apply_result = (|| -> Result<InstallReport, InstallError> {
             emit_progress(progress, 3, 5, "Creating shortcuts and CLI links");
@@ -399,16 +398,12 @@ impl<B: SystemBackend> InstallEngine<B> {
             );
         } else {
             progress(
-                InstallProgressEvent::phase(
-                    2,
-                    total_steps,
-                    "Updating document type associations",
-                )
-                .with_item_progress(
-                    format_ids.len() as u64,
-                    format_ids.len() as u64,
-                    format_ids.join(", "),
-                ),
+                InstallProgressEvent::phase(2, total_steps, "Updating document type associations")
+                    .with_item_progress(
+                        format_ids.len() as u64,
+                        format_ids.len() as u64,
+                        format_ids.join(", "),
+                    ),
             );
         }
 
@@ -763,8 +758,11 @@ fn remove_known_binaries<B: SystemBackend>(
     let mut count = 0usize;
     for (idx, name) in names.into_iter().enumerate() {
         progress(
-            InstallProgressEvent::phase(3, 4, "Deleting installed files")
-                .with_item_progress((idx + 1) as u64, total, name.clone()),
+            InstallProgressEvent::phase(3, 4, "Deleting installed files").with_item_progress(
+                (idx + 1) as u64,
+                total,
+                name.clone(),
+            ),
         );
         let candidate = install_dir.join(name);
         if remove_file_or_schedule_self(backend, &candidate, canonical_self)? {
@@ -1020,9 +1018,11 @@ mod tests {
             )
             .unwrap();
         assert_monotonic_fractions(&clear_events);
-        assert!(clear_events
-            .iter()
-            .any(|e| e.step == 2 && e.message.contains("Clearing")));
+        assert!(
+            clear_events
+                .iter()
+                .any(|e| e.step == 2 && e.message.contains("Clearing"))
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1097,9 +1097,9 @@ mod tests {
             .unwrap();
 
         assert_monotonic_fractions(&fallback_events);
-        assert!(fallback_events
-            .iter()
-            .any(|e| e.step == 3 && e.items_total == Some(4) && e.detail.as_deref() == Some("rocx.exe")));
+        assert!(fallback_events.iter().any(|e| e.step == 3
+            && e.items_total == Some(4)
+            && e.detail.as_deref() == Some("rocx.exe")));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -159,10 +159,7 @@ fn run_dirty_script(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
     if req.ext == "dotx" {
         cmd.arg("--template-mode").arg("edit");
     }
-    cmd.arg(&abs_in)
-        .arg("--save")
-        .arg(&out_file)
-        .arg("--json");
+    cmd.arg(&abs_in).arg("--save").arg(&out_file).arg("--json");
     attach_confinement(&mut cmd, &abs_in, &out_file, Some(&script_path));
 
     match run_with_timeout(&mut cmd, req.timeout) {
@@ -208,9 +205,7 @@ pub fn classify_dirty_rejection_stdout(stdout: &str) -> Option<String> {
     let err_msg = step.error.as_deref().unwrap_or("");
     let skippable = matches!(
         reason_key,
-        "disabledReason.contentLocked"
-            | "disabledReason.viewing"
-            | "disabledReason.trackedOnly"
+        "disabledReason.contentLocked" | "disabledReason.viewing" | "disabledReason.trackedOnly"
     ) || err_msg.contains("target node not found");
     if skippable {
         let detail = if !err_msg.is_empty() {
@@ -272,12 +267,7 @@ fn run_pdf_export(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
     }
 }
 
-fn attach_confinement(
-    cmd: &mut Command,
-    input: &Path,
-    output: &Path,
-    script: Option<&Path>,
-) {
+fn attach_confinement(cmd: &mut Command, input: &Path, output: &Path, script: Option<&Path>) {
     if let Some(in_dir) = input.parent() {
         cmd.arg("--automation-read-root").arg(in_dir);
     }

@@ -103,7 +103,11 @@ fn streaming_entry_cap(
 ) -> usize {
     limits
         .inflate_ratio_floor_bytes
-        .max(ratio_cap_bytes_for_part(part_id, effective_compressed, limits))
+        .max(ratio_cap_bytes_for_part(
+            part_id,
+            effective_compressed,
+            limits,
+        ))
         .min(part_cap)
 }
 
@@ -141,11 +145,7 @@ fn ratio_cap_bytes_with_grace(
     configured.max(grace)
 }
 
-fn ratio_cap_bytes_for_part(
-    part_id: &PartId,
-    compressed: usize,
-    limits: &ResourceLimits,
-) -> usize {
+fn ratio_cap_bytes_for_part(part_id: &PartId, compressed: usize, limits: &ResourceLimits) -> usize {
     let grace_cap = if is_metafile_part(part_id) {
         METAFILE_RATIO_GRACE_BYTES
     } else {

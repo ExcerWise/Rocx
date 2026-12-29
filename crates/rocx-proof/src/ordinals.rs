@@ -46,8 +46,8 @@ pub fn check_ordinal_token(token: &str, lang: &str) -> OrdinalCheck {
         "ru" | "uk" | "bg" => check_cyrillic(suffix),
         "tr" => check_turkish(suffix),
         "fi" => check_finnish(suffix),
-        "de" | "da" | "nb" | "nn" | "no" | "cs" | "sk" | "hu" | "hr" | "sl" | "et" | "lv" | "lt"
-        | "pl" | "is" => check_period(suffix),
+        "de" | "da" | "nb" | "nn" | "no" | "cs" | "sk" | "hu" | "hr" | "sl" | "et" | "lv"
+        | "lt" | "pl" | "is" => check_period(suffix),
         _ => OrdinalCheck::NotOrdinal,
     }
 }
@@ -120,10 +120,7 @@ fn split_positive_ordinal_parts(token: &str) -> Option<(&str, &str)> {
 }
 
 fn mod_10(digits: &str) -> u8 {
-    digits
-        .bytes()
-        .last()
-        .map_or(0, |b| b.saturating_sub(b'0'))
+    digits.bytes().last().map_or(0, |b| b.saturating_sub(b'0'))
 }
 
 fn mod_100(digits: &str) -> u8 {
@@ -473,7 +470,11 @@ mod tests {
             "23rd", "24th", "101st", "111th", "112th", "113th", "121st", "1ST", "2ND", "3RD",
             "11TH",
         ] {
-            assert_eq!(check_ordinal_token(valid, "en-US"), OrdinalCheck::ValidOrdinal, "{valid}");
+            assert_eq!(
+                check_ordinal_token(valid, "en-US"),
+                OrdinalCheck::ValidOrdinal,
+                "{valid}"
+            );
         }
 
         let cases = [
@@ -522,7 +523,11 @@ mod tests {
             "1er", "1re", "1ère", "1e", "2nd", "2nde", "2d", "2de", "2e", "2es", "2ème", "2èmes",
             "3e", "4ème", "10èmes", "1ER", "4ÈME",
         ] {
-            assert_eq!(check_ordinal_token(valid, "fr-FR"), OrdinalCheck::ValidOrdinal, "{valid}");
+            assert_eq!(
+                check_ordinal_token(valid, "fr-FR"),
+                OrdinalCheck::ValidOrdinal,
+                "{valid}"
+            );
         }
         assert_eq!(
             check_ordinal_token("1ème", "fr"),
@@ -543,8 +548,14 @@ mod tests {
             }
         );
 
-        for valid in ["1e", "1ste", "2e", "2de", "7de", "8ste", "9de", "19de", "20ste", "100ste"] {
-            assert_eq!(check_ordinal_token(valid, "nl-NL"), OrdinalCheck::ValidOrdinal, "{valid}");
+        for valid in [
+            "1e", "1ste", "2e", "2de", "7de", "8ste", "9de", "19de", "20ste", "100ste",
+        ] {
+            assert_eq!(
+                check_ordinal_token(valid, "nl-NL"),
+                OrdinalCheck::ValidOrdinal,
+                "{valid}"
+            );
         }
         assert_eq!(
             check_ordinal_token("1de", "nl"),
@@ -578,7 +589,11 @@ mod tests {
         );
 
         for valid in ["1r", "1a", "2n", "2a", "3r", "4t", "5è", "5é", "10a", "1R"] {
-            assert_eq!(check_ordinal_token(valid, "ca-ES"), OrdinalCheck::ValidOrdinal, "{valid}");
+            assert_eq!(
+                check_ordinal_token(valid, "ca-ES"),
+                OrdinalCheck::ValidOrdinal,
+                "{valid}"
+            );
         }
         assert_eq!(
             check_ordinal_token("1n", "ca"),
@@ -603,7 +618,12 @@ mod tests {
     #[test]
     fn romance_ordinals_recognize_only_and_never_superscript() {
         for (lang, tokens) in [
-            ("es-ES", vec!["1º", "1ª", "1ºs", "1ªs", "1os", "1as", "1er", "3er", "1.º", "3.er"]),
+            (
+                "es-ES",
+                vec![
+                    "1º", "1ª", "1ºs", "1ªs", "1os", "1as", "1er", "3er", "1.º", "3.er",
+                ],
+            ),
             ("pt-BR", vec!["1º", "2ª", "3ºs", "4ªs", "1os", "2as", "1.ª"]),
             ("it-IT", vec!["1º", "2ª", "1.º"]),
             ("gl-ES", vec!["1º", "2ª"]),
@@ -635,8 +655,14 @@ mod tests {
 
     #[test]
     fn swedish_irish_welsh_romanian_greek_cyrillic_and_period_languages() {
-        for valid in ["1:a", "2:a", "3:e", "11:e", "12:e", "21:a", "22:a", "103:e", "1:A"] {
-            assert_eq!(check_ordinal_token(valid, "sv-SE"), OrdinalCheck::ValidOrdinal, "{valid}");
+        for valid in [
+            "1:a", "2:a", "3:e", "11:e", "12:e", "21:a", "22:a", "103:e", "1:A",
+        ] {
+            assert_eq!(
+                check_ordinal_token(valid, "sv-SE"),
+                OrdinalCheck::ValidOrdinal,
+                "{valid}"
+            );
         }
         assert_eq!(
             check_ordinal_token("1:e", "sv"),
@@ -657,11 +683,18 @@ mod tests {
             }
         );
 
-        assert_eq!(check_ordinal_token("1ú", "ga-IE"), OrdinalCheck::ValidOrdinal);
+        assert_eq!(
+            check_ordinal_token("1ú", "ga-IE"),
+            OrdinalCheck::ValidOrdinal
+        );
         assert_eq!(check_ordinal_token("12Ú", "ga"), OrdinalCheck::ValidOrdinal);
 
         for valid in ["1af", "2il", "3ydd", "4ydd", "5ed", "7fed", "11eg", "21ain"] {
-            assert_eq!(check_ordinal_token(valid, "cy"), OrdinalCheck::ValidOrdinal, "{valid}");
+            assert_eq!(
+                check_ordinal_token(valid, "cy"),
+                OrdinalCheck::ValidOrdinal,
+                "{valid}"
+            );
         }
         assert_eq!(
             check_ordinal_token("1il", "cy"),
@@ -676,11 +709,21 @@ mod tests {
             }
         );
 
-        assert_eq!(check_ordinal_token("1-a", "ro-RO"), OrdinalCheck::ValidOrdinal);
-        assert_eq!(check_ordinal_token("2-lea", "ro"), OrdinalCheck::ValidOrdinal);
+        assert_eq!(
+            check_ordinal_token("1-a", "ro-RO"),
+            OrdinalCheck::ValidOrdinal
+        );
+        assert_eq!(
+            check_ordinal_token("2-lea", "ro"),
+            OrdinalCheck::ValidOrdinal
+        );
 
         for valid in ["1ος", "2η", "3ο", "4ου", "5ης", "6ων", "7οι", "8ες", "9α"] {
-            assert_eq!(check_ordinal_token(valid, "el-GR"), OrdinalCheck::ValidOrdinal, "{valid}");
+            assert_eq!(
+                check_ordinal_token(valid, "el-GR"),
+                OrdinalCheck::ValidOrdinal,
+                "{valid}"
+            );
         }
 
         for (lang, tok) in [
@@ -695,42 +738,99 @@ mod tests {
             ("bg", "5-то"),
             ("bg", "6-те"),
         ] {
-            assert_eq!(check_ordinal_token(tok, lang), OrdinalCheck::ValidOrdinal, "{lang}:{tok}");
+            assert_eq!(
+                check_ordinal_token(tok, lang),
+                OrdinalCheck::ValidOrdinal,
+                "{lang}:{tok}"
+            );
         }
 
         for lang in [
             "de", "da", "nb", "nn", "no", "fi", "cs", "sk", "hu", "hr", "sl", "et", "lv", "lt",
             "pl", "tr", "is",
         ] {
-            assert_eq!(check_ordinal_token("1.", lang), OrdinalCheck::ValidOrdinal, "{lang}");
-            assert_eq!(ordinal_superscript_suffix_byte_range("1.", lang), None, "{lang}");
+            assert_eq!(
+                check_ordinal_token("1.", lang),
+                OrdinalCheck::ValidOrdinal,
+                "{lang}"
+            );
+            assert_eq!(
+                ordinal_superscript_suffix_byte_range("1.", lang),
+                None,
+                "{lang}"
+            );
         }
-        assert_eq!(check_ordinal_token("1'inci", "tr-TR"), OrdinalCheck::ValidOrdinal);
-        assert_eq!(check_ordinal_token("2’nci", "tr"), OrdinalCheck::ValidOrdinal);
-        assert_eq!(check_ordinal_token("1:s", "fi-FI"), OrdinalCheck::ValidOrdinal);
-        assert_eq!(check_ordinal_token("1st", "ja-JP"), OrdinalCheck::NotOrdinal);
+        assert_eq!(
+            check_ordinal_token("1'inci", "tr-TR"),
+            OrdinalCheck::ValidOrdinal
+        );
+        assert_eq!(
+            check_ordinal_token("2’nci", "tr"),
+            OrdinalCheck::ValidOrdinal
+        );
+        assert_eq!(
+            check_ordinal_token("1:s", "fi-FI"),
+            OrdinalCheck::ValidOrdinal
+        );
+        assert_eq!(
+            check_ordinal_token("1st", "ja-JP"),
+            OrdinalCheck::NotOrdinal
+        );
     }
 
     #[test]
     fn superscript_suffix_byte_ranges_respect_boundaries_and_utf8() {
-        assert_eq!(ordinal_superscript_suffix_byte_range("1st", "en-US"), Some((1, 3)));
-        assert_eq!(ordinal_superscript_suffix_byte_range("See (21st", "en"), Some((7, 9)));
-        assert_eq!(ordinal_superscript_suffix_byte_range("\"2ème", "fr-FR"), Some((2, 6)));
-        assert_eq!(ordinal_superscript_suffix_byte_range("“1er", "fr"), Some((4, 6)));
-        assert_eq!(ordinal_superscript_suffix_byte_range("1ste", "nl"), Some((1, 4)));
-        assert_eq!(ordinal_superscript_suffix_byte_range("1a", "ca"), Some((1, 2)));
-        assert_eq!(ordinal_superscript_suffix_byte_range("5è", "ca"), Some((1, 3)));
-        assert_eq!(ordinal_superscript_suffix_byte_range("3ú", "ga"), Some((1, 3)));
-        assert_eq!(ordinal_superscript_suffix_byte_range("2il", "cy"), Some((1, 3)));
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("1st", "en-US"),
+            Some((1, 3))
+        );
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("See (21st", "en"),
+            Some((7, 9))
+        );
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("\"2ème", "fr-FR"),
+            Some((2, 6))
+        );
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("“1er", "fr"),
+            Some((4, 6))
+        );
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("1ste", "nl"),
+            Some((1, 4))
+        );
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("1a", "ca"),
+            Some((1, 2))
+        );
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("5è", "ca"),
+            Some((1, 3))
+        );
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("3ú", "ga"),
+            Some((1, 3))
+        );
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("2il", "cy"),
+            Some((1, 3))
+        );
 
         assert_eq!(ordinal_superscript_suffix_byte_range("1th", "en-US"), None);
-        assert_eq!(ordinal_superscript_suffix_byte_range("foo1st", "en-US"), None);
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("foo1st", "en-US"),
+            None
+        );
         assert_eq!(ordinal_superscript_suffix_byte_range("1st ", "en-US"), None);
         assert_eq!(ordinal_superscript_suffix_byte_range("1:a", "sv-SE"), None);
         assert_eq!(ordinal_superscript_suffix_byte_range("1-й", "ru-RU"), None);
         assert_eq!(ordinal_superscript_suffix_byte_range("1-a", "ro-RO"), None);
         assert_eq!(ordinal_superscript_suffix_byte_range("1ος", "el-GR"), None);
-        assert_eq!(ordinal_superscript_suffix_byte_range("1'inci", "tr-TR"), None);
+        assert_eq!(
+            ordinal_superscript_suffix_byte_range("1'inci", "tr-TR"),
+            None
+        );
         assert_eq!(ordinal_superscript_suffix_byte_range("1:s", "fi-FI"), None);
         assert_eq!(ordinal_superscript_suffix_byte_range("1a", "es-ES"), None);
         assert_eq!(ordinal_superscript_suffix_byte_range("1o", "pt-PT"), None);

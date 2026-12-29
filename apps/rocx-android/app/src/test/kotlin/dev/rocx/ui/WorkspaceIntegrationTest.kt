@@ -16,6 +16,15 @@ import uniffi.rocx_android.AndroidRibbonGroup
 import uniffi.rocx_android.AndroidRibbonTab
 
 class WorkspaceIntegrationTest {
+    @Test
+    fun discardOnlyTargetsTheConfirmedSnapshotEvenForSimilarDrafts() {
+        val first = uniffi.rocx_android.AndroidRecoverableDraft("draft1", "Letter", 3uL, 4uL, 100uL)
+        val second = first.copy(documentId = "draft2")
+        assertEquals("draft1", RecoveryStartupPlanner.verifiedDiscardTarget(first, listOf(second, first)))
+        assertNull(RecoveryStartupPlanner.verifiedDiscardTarget(first, listOf(second)))
+        assertNull(RecoveryStartupPlanner.verifiedDiscardTarget(first, listOf(first.copy(generation = 5uL))))
+    }
+
 
     @Test
     fun workspaceActionRouterRoutesSlotsDialogsSidePanesAndCommands() {

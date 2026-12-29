@@ -121,7 +121,8 @@ pub const A16_NS: &str = "http://schemas.microsoft.com/office/drawing/2014/main"
 /// VML WordprocessingML companion namespace (`w10:`).
 pub const VML_WORD_NS: &str = "urn:schemas-microsoft-com:office:word";
 /// OOXML Office Document shared types namespace.
-pub const SHARED_TYPES_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/sharedTypes";
+pub const SHARED_TYPES_NS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/sharedTypes";
 /// Rocx custom OOXML extension namespace URI for non-ECMA attributes/elements.
 pub const ROCX_EXT_NS: &str = "https://github.com/Hefaistos68/rocx";
 
@@ -202,10 +203,7 @@ pub const STRICT_TO_TRANSITIONAL_NS: &[(&str, &str)] = &[
     ),
     ("http://purl.oclc.org/ooxml/drawingml/picture", PIC_NS),
     ("http://purl.oclc.org/ooxml/drawingml/diagram", DGM_NS),
-    (
-        "http://purl.oclc.org/ooxml/drawingml/chart",
-        CHART_NS,
-    ),
+    ("http://purl.oclc.org/ooxml/drawingml/chart", CHART_NS),
     (
         "http://purl.oclc.org/ooxml/drawingml/chartDrawing",
         CHART_DRAWING_NS,

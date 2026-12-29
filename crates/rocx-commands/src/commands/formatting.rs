@@ -362,6 +362,14 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
 
     register_cmd(
         entries,
+        "section.readPageSetup",
+        false,
+        false,
+        |_| enabled_state(false),
+        section::read_page_setup,
+    );
+    register_cmd(
+        entries,
         "section.pageSize",
         true,
         true,

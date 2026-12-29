@@ -308,7 +308,10 @@ pub fn build_cell(opts: &CellOptions<'_>, content_xml: &str) -> String {
         tc_pr.push_str("</w:tcBorders>");
     }
     if let Some(fill) = opts.fill {
-        let _ = write!(tc_pr, r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#);
+        let _ = write!(
+            tc_pr,
+            r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#
+        );
     }
     if let Some(m) = opts.margins {
         let _ = write!(

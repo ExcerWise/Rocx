@@ -773,7 +773,11 @@ fn table_cell_floating_vml_anchors_resolve_relative_to_cell_when_allowincell_def
         crate::layout_document_full(&pkg, &measurer, None, &crate::LayoutOptions::default())
             .expect("table cell floating VML layout");
     let anchors = &layout.pages[0].floating_anchors;
-    assert_eq!(anchors.len(), 3, "expected 3 floating anchors from table cells");
+    assert_eq!(
+        anchors.len(),
+        3,
+        "expected 3 floating anchors from table cells"
+    );
     let tables = collect_tables(&layout);
     let col0_x0 = tables[0].1.rows[0].cells[0].rect.x0;
     let col1_x0 = tables[0].1.rows[0].cells[1].rect.x0;

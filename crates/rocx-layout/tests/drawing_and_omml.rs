@@ -3049,7 +3049,12 @@ fn body_alternate_content_wpg_with_pic_and_arrow_connector_places_on_page_before
         content_type: None,
         bytes: png_bytes,
     }];
-    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let pkg = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    );
     let measurer = bundled_measurer();
     let layout =
         layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
@@ -3301,7 +3306,12 @@ fn drawing_parses_grad_fill_patt_fill_and_blip_fill_rect() {
         content_type: None,
         bytes: png_bytes,
     }];
-    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let pkg = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    );
     let measurer = bundled_measurer();
     let layout =
         layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
@@ -3327,7 +3337,10 @@ fn drawing_parses_grad_fill_patt_fill_and_blip_fill_rect() {
     ));
     assert!(matches!(
         drawings[2].shape_fill.as_deref(),
-        Some(rocx_layout::ShapeFill::Blip { stretch_fill_rect: Some(_), .. })
+        Some(rocx_layout::ShapeFill::Blip {
+            stretch_fill_rect: Some(_),
+            ..
+        })
     ));
 }
 
@@ -3389,7 +3402,12 @@ fn inline_embedded_object_with_wmf_preview_resolves_as_drawing_and_falls_back_wh
         content_type: Some("image/x-wmf"),
         bytes: wmf,
     }];
-    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let pkg = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    );
     let measurer = bundled_measurer();
     let layout =
         layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
@@ -3405,11 +3423,19 @@ fn inline_embedded_object_with_wmf_preview_resolves_as_drawing_and_falls_back_wh
             _ => {}
         }
     }
-    assert_eq!(drawings.len(), 1, "expected WMF object preview as InlineDrawing");
+    assert_eq!(
+        drawings.len(),
+        1,
+        "expected WMF object preview as InlineDrawing"
+    );
     assert_eq!(drawings[0].embed_rel_id.as_deref(), Some("rIdWmf"));
     assert!((drawings[0].rect.width() - 192.75).abs() < 0.2);
     assert!((drawings[0].rect.height() - 54.0).abs() < 0.2);
-    assert_eq!(cards.len(), 1, "missing image target should still fall back to AttachmentCard");
+    assert_eq!(
+        cards.len(),
+        1,
+        "missing image target should still fall back to AttachmentCard"
+    );
 }
 
 #[test]
@@ -3521,16 +3547,24 @@ fn task33_group_rot_flip_grp_fill_grouped_txbx_and_connectors_layout() {
     assert_eq!(drawings.len(), 2);
 
     let grp = &drawings[0];
-    assert!(grp.diagram_shapes.len() >= 4, "expected shape + connector + 2 arrowheads");
+    assert!(
+        grp.diagram_shapes.len() >= 4,
+        "expected shape + connector + 2 arrowheads"
+    );
     let grp_box = &grp.diagram_shapes[0];
     assert_eq!(grp_box.fill_color, Some(RgbColor::new(0x11, 0x22, 0x33)));
-    let grp_extras = grp_box.style_extras.as_ref().expect("grouped textbox extras");
+    let grp_extras = grp_box
+        .style_extras
+        .as_ref()
+        .expect("grouped textbox extras");
     assert!(
         !grp_extras.composite_textbox_blocks.is_empty(),
         "grouped wps:wsp textbox must populate composite_textbox_blocks via BlockBox layout"
     );
     assert!(
-        grp.diagram_shapes.iter().any(|s| s.stroke_color == Some(RgbColor::new(0xCC, 0x33, 0x00))),
+        grp.diagram_shapes
+            .iter()
+            .any(|s| s.stroke_color == Some(RgbColor::new(0xCC, 0x33, 0x00))),
         "cxnSp connector must resolve inside group"
     );
 
@@ -3681,13 +3715,21 @@ fn task33_wp14_size_rel_pct_pos_columns_autofit_theme_and_effects() {
         content_type: Some(CONTENT_TYPE_THEME),
         bytes: theme_xml.into_bytes(),
     }];
-    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let pkg = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    );
     let layout = layout_pkg(&pkg);
     let page = &layout.pages[0];
 
     // Page 612x792 with 72pt margins -> margin box 468x648 starting at (72, 72).
     assert_eq!(page.floating_anchors.len(), 1);
-    let anchor_db = page.floating_anchors[0].drawing.as_ref().expect("rel anchor");
+    let anchor_db = page.floating_anchors[0]
+        .drawing
+        .as_ref()
+        .expect("rel anchor");
     assert!((anchor_db.rect.x0 - (72.0 + 468.0 * 0.2)).abs() < 0.5);
     assert!((anchor_db.rect.y0 - (72.0 + 648.0 * 0.1)).abs() < 0.5);
     assert!((anchor_db.rect.width() - 468.0 * 0.5).abs() < 0.5);
@@ -3695,18 +3737,36 @@ fn task33_wp14_size_rel_pct_pos_columns_autofit_theme_and_effects() {
 
     // Theme fmtScheme styling + 3D + effects + 2-column textbox + normAutofit fontScale.
     assert_eq!(anchor_db.fill_color, Some(RgbColor::new(0x2E, 0x75, 0xB6)));
-    assert_eq!(anchor_db.stroke_color, Some(RgbColor::new(0x2E, 0x75, 0xB6)));
+    assert_eq!(
+        anchor_db.stroke_color,
+        Some(RgbColor::new(0x2E, 0x75, 0xB6))
+    );
     assert!((anchor_db.stroke_width_pt - 2.0).abs() < 0.1);
-    let fx = anchor_db.style_extras.as_ref().and_then(|e| e.effects).expect("theme+3d effects");
+    let fx = anchor_db
+        .style_extras
+        .as_ref()
+        .and_then(|e| e.effects)
+        .expect("theme+3d effects");
     assert!(fx.outer_shadow.is_some() && fx.scene_3d.is_some() && fx.props_3d.is_some());
     assert!(anchor_db.textbox_blocks.len() >= 2);
     let b0_x = anchor_db.textbox_blocks[0].rect().x0;
-    let last_x = anchor_db.textbox_blocks.last().expect("col2 block").rect().x0;
-    assert!(last_x > b0_x + 20.0, "expected numCol=2 column offset: b0_x={b0_x}, last_x={last_x}");
+    let last_x = anchor_db
+        .textbox_blocks
+        .last()
+        .expect("col2 block")
+        .rect()
+        .x0;
+    assert!(
+        last_x > b0_x + 20.0,
+        "expected numCol=2 column offset: b0_x={b0_x}, last_x={last_x}"
+    );
     let BlockBox::Paragraph(p0) = &anchor_db.textbox_blocks[0] else {
         panic!("expected paragraph in col1");
     };
-    assert!(p0.lines[0].runs[0].font_size_pt < 10.0, "expected 80% normAutofit fontScale");
+    assert!(
+        p0.lines[0].runs[0].font_size_pt < 10.0,
+        "expected 80% normAutofit fontScale"
+    );
 
     // Inline spAutoFit shape expands beyond initial 10pt height with zero overflow.
     let p = page_paragraphs(&layout, 0)[0];
@@ -3718,7 +3778,11 @@ fn task33_wp14_size_rel_pct_pos_columns_autofit_theme_and_effects() {
             _ => None,
         })
         .expect("autofit inline drawing");
-    assert!(inline_db.rect.height() > 20.0, "spAutoFit should expand height: {}", inline_db.rect.height());
+    assert!(
+        inline_db.rect.height() > 20.0,
+        "spAutoFit should expand height: {}",
+        inline_db.rect.height()
+    );
     assert!(!inline_db.has_overflow);
 }
 
@@ -3920,7 +3984,12 @@ fn fix_round1_lnref_omitted_fill_multicolumn_dml_txbody_rot_group_multisubpath_a
         content_type: Some(CONTENT_TYPE_THEME),
         bytes: theme_xml.into_bytes(),
     }];
-    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let pkg = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    );
     let layout = layout_pkg(&pkg);
     let p = page_paragraphs(&layout, 0)[0];
     let inlines: Vec<_> = p
@@ -3936,10 +4005,19 @@ fn fix_round1_lnref_omitted_fill_multicolumn_dml_txbody_rot_group_multisubpath_a
 
     // Important #1: <a:ln w="38100"><a:prstDash val="dot"/></a:ln> inherits lnRef color.
     let db_ln_ref = &inlines[0];
-    assert_eq!(db_ln_ref.stroke_color, Some(RgbColor::new(0x1F, 0x6F, 0xEB)));
+    assert_eq!(
+        db_ln_ref.stroke_color,
+        Some(RgbColor::new(0x1F, 0x6F, 0xEB))
+    );
     assert_eq!(db_ln_ref.stroke_dash, ShapeStrokeDash::Dot);
     assert!((db_ln_ref.stroke_width_pt - 3.0).abs() < 0.05);
-    assert_ne!(db_ln_ref.style_extras.as_ref().and_then(|e| e.stroke_prst_dash), Some(TextOutlineDash::LgDash));
+    assert_ne!(
+        db_ln_ref
+            .style_extras
+            .as_ref()
+            .and_then(|e| e.stroke_prst_dash),
+        Some(TextOutlineDash::LgDash)
+    );
 
     // Important #1b: explicit <a:noFill/> clears stroke even when lnRef exists.
     let db_no_fill = &inlines[1];
@@ -3969,11 +4047,17 @@ fn assert_fix_round1_group_and_multi(
     // Important #3 & #4 & Minor #7: Rotated group with DML <txBody numCol=2> + WML grouped box in local coords + transform + query index.
     let db_grp = &inlines[3];
     let dml_shape = &db_grp.diagram_shapes[0];
-    let dml_ex = dml_shape.style_extras.as_ref().expect("dml composite extras");
+    let dml_ex = dml_shape
+        .style_extras
+        .as_ref()
+        .expect("dml composite extras");
     assert!(!dml_ex.composite_textbox_blocks.is_empty());
     let dml_local = dml_ex.composite_textbox_rect.expect("local unrotated rect");
     assert!(dml_local.width() > 100.0);
-    assert!(dml_local.height() < 50.0, "expected unrotated 144x36pt local rect, got {dml_local:?}");
+    assert!(
+        dml_local.height() < 50.0,
+        "expected unrotated 144x36pt local rect, got {dml_local:?}"
+    );
     assert!(dml_ex.composite_textbox_transform.is_some());
     assert!(
         dml_ex.composite_textbox_blocks.last().unwrap().rect().x0
@@ -3981,7 +4065,10 @@ fn assert_fix_round1_group_and_multi(
         "grouped DML txBody numCol=2 should span columns"
     );
     let wml_grouped_shape = &db_grp.diagram_shapes[1];
-    let wml_ex = wml_grouped_shape.style_extras.as_ref().expect("wml grouped extras");
+    let wml_ex = wml_grouped_shape
+        .style_extras
+        .as_ref()
+        .expect("wml grouped extras");
     if let BlockBox::Paragraph(gp) = &wml_ex.composite_textbox_blocks[0] {
         assert_eq!(layout.page_indices_for_paragraph(gp.paragraph_id), &[0]);
     } else {
@@ -3990,16 +4077,31 @@ fn assert_fix_round1_group_and_multi(
 
     // Important #5: Multi-subpath custGeom preserves subpath[0] closed body while trimming only subpath[1] open line.
     let db_multi = &inlines[4];
-    let multi_ex = db_multi.style_extras.as_ref().expect("multi subpath extras");
+    let multi_ex = db_multi
+        .style_extras
+        .as_ref()
+        .expect("multi subpath extras");
     assert_eq!(multi_ex.subpaths.len(), 2);
     assert_eq!(multi_ex.subpaths[0].fill_mode, ShapePathFillMode::Norm);
     assert!(!multi_ex.subpaths[0].stroke);
     let sub0_bb = multi_ex.subpaths[0].path.bounding_box();
     let sub1_bb = multi_ex.subpaths[1].path.bounding_box();
-    assert!((sub0_bb.y1 - db_multi.rect.y0) < 35.0, "subpath[0] y1 intact: {sub0_bb:?}");
-    assert!((sub0_bb.x1 - db_multi.rect.x0) < 50.0, "subpath[0] x1 intact: {sub0_bb:?}");
-    assert!((sub1_bb.y0 - db_multi.rect.y0) > 50.0, "subpath[1] y0 at 75%: {sub1_bb:?}");
-    assert!((sub1_bb.x1 - db_multi.rect.x0) < 97.0, "subpath[1] shortened for tailEnd: {sub1_bb:?}");
+    assert!(
+        (sub0_bb.y1 - db_multi.rect.y0) < 35.0,
+        "subpath[0] y1 intact: {sub0_bb:?}"
+    );
+    assert!(
+        (sub0_bb.x1 - db_multi.rect.x0) < 50.0,
+        "subpath[0] x1 intact: {sub0_bb:?}"
+    );
+    assert!(
+        (sub1_bb.y0 - db_multi.rect.y0) > 50.0,
+        "subpath[1] y0 at 75%: {sub1_bb:?}"
+    );
+    assert!(
+        (sub1_bb.x1 - db_multi.rect.x0) < 97.0,
+        "subpath[1] shortened for tailEnd: {sub1_bb:?}"
+    );
     assert!(multi_ex.subpaths[1].stroke);
     assert_eq!(multi_ex.arrowheads.len(), 1);
 
@@ -4179,7 +4281,12 @@ fn smartart_direct_drawing_xml_renders_groups_txxfrm_images_and_scaling() {
             bytes: png_1x1.clone(),
         },
     ];
-    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let pkg = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    );
     let did = find_first_drawing_id(&pkg);
     let measurer = bundled_measurer();
     let layout =
@@ -4188,15 +4295,27 @@ fn smartart_direct_drawing_xml_renders_groups_txxfrm_images_and_scaling() {
     assert!((db.rect.width() - 200.0).abs() < 0.5);
     assert!((db.rect.height() - 100.0).abs() < 0.5);
     // Node1 + ArrowShaft + ArrowHead + Grouped Node2 + pic:pic + BlipCard = 6 shapes.
-    assert_eq!(db.diagram_shapes.len(), 6, "shapes: {:?}", db.diagram_shapes.len());
+    assert_eq!(
+        db.diagram_shapes.len(),
+        6,
+        "shapes: {:?}",
+        db.diagram_shapes.len()
+    );
 
     let drawing1_id = PartId::new("word/diagrams/drawing1.xml").unwrap();
     // Shape 0: scaled by 0.5x into 200x100pt box, rotated txXfrm, gradFill, lt1 style fontRef.
     let s0 = &db.diagram_shapes[0];
     let s0_local_x = s0.rect.x0 - db.rect.x0;
     assert!((s0_local_x - 5.0).abs() < 0.5, "scaled x0={s0_local_x}");
-    assert!((s0.rect.width() - 75.0).abs() < 0.5, "scaled w={}", s0.rect.width());
-    assert!(matches!(s0.shape_fill.as_deref(), Some(ShapeFill::LinearGradient { .. })));
+    assert!(
+        (s0.rect.width() - 75.0).abs() < 0.5,
+        "scaled w={}",
+        s0.rect.width()
+    );
+    assert!(matches!(
+        s0.shape_fill.as_deref(),
+        Some(ShapeFill::LinearGradient { .. })
+    ));
     let s0_ex = s0.style_extras.as_ref().expect("txBody extras");
     assert!(!s0_ex.composite_textbox_blocks.is_empty());
     assert!(s0_ex.composite_textbox_transform.is_some());
@@ -4269,9 +4388,8 @@ fn smartart_direct_drawing_xml_renders_groups_txxfrm_images_and_scaling() {
         &sibling_extras,
     );
     let sib_did = find_first_drawing_id(&sibling_pkg);
-    let sib_layout =
-        layout_document_full(&sibling_pkg, &measurer, None, &LayoutOptions::default())
-            .expect("sibling layout");
+    let sib_layout = layout_document_full(&sibling_pkg, &measurer, None, &LayoutOptions::default())
+        .expect("sibling layout");
     let sib_db = find_inline_drawing_box(&sib_layout, sib_did);
     assert_eq!(sib_db.diagram_shapes.len(), 6);
 }
@@ -4422,7 +4540,9 @@ fn smartart_stale_or_invalidated_drawing_xml_falls_back_to_synthesis() {
 #[test]
 fn smartart_all_eleven_families_and_org_chart_assistants_and_caps() {
     use kurbo::Rect;
-    use rocx_contracts::{NodeId, PartId, ShapeStrokeDash, SmartArtColorPalette, SmartArtLayoutKind};
+    use rocx_contracts::{
+        NodeId, PartId, ShapeStrokeDash, SmartArtColorPalette, SmartArtLayoutKind,
+    };
     use rocx_layout::{ThemeCatalog, smartart::synthesize_smartart_shapes};
     use rocx_store::{MAX_SMARTART_NODES, SmartArtNode, SmartArtNodeRole, SmartArtSpec};
 
@@ -4486,14 +4606,8 @@ fn smartart_all_eleven_families_and_org_chart_assistants_and_caps() {
             height_emu: 2_540_000,
             nodes: sample_nodes.clone(),
         };
-        let shapes = synthesize_smartart_shapes(
-            &spec,
-            bounds,
-            &theme,
-            Some(&measurer),
-            &part_id,
-            NodeId(1),
-        );
+        let shapes =
+            synthesize_smartart_shapes(&spec, bounds, &theme, Some(&measurer), &part_id, NodeId(1));
         assert!(!shapes.is_empty(), "empty synthesis for {layout:?}");
         for s in &shapes {
             assert!(s.rect.x0 >= 0.0 && s.rect.y0 >= 0.0);
@@ -4502,7 +4616,9 @@ fn smartart_all_eleven_families_and_org_chart_assistants_and_caps() {
         if layout == SmartArtLayoutKind::OrgChart {
             // OrgChart renders the assistant card with a dashed stroke distinct from subordinate cards.
             assert!(
-                shapes.iter().any(|s| s.stroke_dash == ShapeStrokeDash::Dash),
+                shapes
+                    .iter()
+                    .any(|s| s.stroke_dash == ShapeStrokeDash::Dash),
                 "expected dashed assistant card in OrgChart"
             );
         }

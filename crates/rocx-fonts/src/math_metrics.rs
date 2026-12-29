@@ -171,11 +171,7 @@ impl MathFontMetrics {
         } else {
             0.0
         };
-        let rule_t = if em > 0.0 {
-            (0.055 * em).max(0.6)
-        } else {
-            0.0
-        };
+        let rule_t = if em > 0.0 { (0.055 * em).max(0.6) } else { 0.0 };
         Self {
             has_math_table: false,
             font_key: None,
@@ -267,7 +263,9 @@ impl MathFontMetrics {
             superscript_bottom_min_pt: s(cached.superscript_bottom_min),
             superscript_baseline_drop_max_pt: s(cached.superscript_baseline_drop_max),
             sub_superscript_gap_min_pt: s(cached.sub_superscript_gap_min),
-            superscript_bottom_max_with_subscript_pt: s(cached.superscript_bottom_max_with_subscript),
+            superscript_bottom_max_with_subscript_pt: s(
+                cached.superscript_bottom_max_with_subscript
+            ),
             space_after_script_pt: s(cached.space_after_script),
             upper_limit_gap_min_pt: s(cached.upper_limit_gap_min),
             upper_limit_baseline_rise_min_pt: s(cached.upper_limit_baseline_rise_min),
@@ -276,24 +274,24 @@ impl MathFontMetrics {
             stack_top_shift_up_pt: s(cached.stack_top_shift_up),
             stack_top_display_style_shift_up_pt: s(cached.stack_top_display_style_shift_up),
             stack_bottom_shift_down_pt: s(cached.stack_bottom_shift_down),
-            stack_bottom_display_style_shift_down_pt: s(cached.stack_bottom_display_style_shift_down),
+            stack_bottom_display_style_shift_down_pt: s(
+                cached.stack_bottom_display_style_shift_down
+            ),
             stack_gap_min_pt: s(cached.stack_gap_min),
             stack_display_style_gap_min_pt: s(cached.stack_display_style_gap_min),
             fraction_numerator_shift_up_pt: s(cached.fraction_numerator_shift_up),
             fraction_numerator_display_style_shift_up_pt: s(
-                cached.fraction_numerator_display_style_shift_up,
+                cached.fraction_numerator_display_style_shift_up
             ),
             fraction_denominator_shift_down_pt: s(cached.fraction_denominator_shift_down),
             fraction_denominator_display_style_shift_down_pt: s(
-                cached.fraction_denominator_display_style_shift_down,
+                cached.fraction_denominator_display_style_shift_down
             ),
             fraction_numerator_gap_min_pt: s(cached.fraction_numerator_gap_min),
             fraction_num_display_style_gap_min_pt: s(cached.fraction_num_display_style_gap_min),
             fraction_rule_thickness_pt: s(cached.fraction_rule_thickness).max(0.4),
             fraction_denominator_gap_min_pt: s(cached.fraction_denominator_gap_min),
-            fraction_denom_display_style_gap_min_pt: s(
-                cached.fraction_denom_display_style_gap_min,
-            ),
+            fraction_denom_display_style_gap_min_pt: s(cached.fraction_denom_display_style_gap_min),
             skewed_fraction_horizontal_gap_pt: s(cached.skewed_fraction_horizontal_gap),
             skewed_fraction_vertical_gap_pt: s(cached.skewed_fraction_vertical_gap),
             overbar_vertical_gap_pt: s(cached.overbar_vertical_gap),
@@ -508,11 +506,7 @@ impl FontRegistry {
         let Ok(math) = font_ref.math() else {
             return 0.0;
         };
-        math_italic_correction_from_table(
-            &math,
-            GlyphId::new(glyph_id),
-            size_pt / f64::from(upem),
-        )
+        math_italic_correction_from_table(&math, GlyphId::new(glyph_id), size_pt / f64::from(upem))
     }
 
     /// Returns the OpenType `MATH` horizontal top-accent anchor for `glyph_id` in points.
@@ -593,7 +587,11 @@ fn candidate_math_families<'a>(spec: &'a FontFallbackSpec<'a>) -> Vec<&'a str> {
         .flatten()
         .chain(MATH_FALLBACK_FAMILIES.iter().copied())
     {
-        if !cand.trim().is_empty() && !out.iter().any(|existing: &&str| existing.eq_ignore_ascii_case(cand)) {
+        if !cand.trim().is_empty()
+            && !out
+                .iter()
+                .any(|existing: &&str| existing.eq_ignore_ascii_case(cand))
+        {
             out.push(cand);
         }
     }
@@ -712,7 +710,9 @@ fn assemble_math_glyph(
                 end_connector_pt: f64::from(p.end_connector_length().to_u16()) * scale,
                 full_advance_pt: f64::from(p.full_advance().to_u16()) * scale,
                 advance_width_pt: f64::from(
-                    glyph_metrics.advance_width(GlyphId::new(gid)).unwrap_or(0.0),
+                    glyph_metrics
+                        .advance_width(GlyphId::new(gid))
+                        .unwrap_or(0.0),
                 ),
                 is_extender: p.part_flags().contains(PartFlags::EXTENDER_FLAG),
             }
@@ -753,7 +753,8 @@ fn assemble_math_glyph(
         .iter()
         .map(|p| p.advance_width_pt)
         .fold(0.0_f64, f64::max);
-    let italics_correction_pt = (f64::from(val_i32(assembly.italics_correction())) * scale).max(0.0);
+    let italics_correction_pt =
+        (f64::from(val_i32(assembly.italics_correction())) * scale).max(0.0);
 
     Some(MathGlyphAssembly {
         font_key,
@@ -771,7 +772,11 @@ fn expand_assembly_parts(
 ) -> Option<Vec<RawAssemblyPart>> {
     let mut seq = Vec::new();
     for &part in parts {
-        let count = if part.is_extender { extender_repeats } else { 1 };
+        let count = if part.is_extender {
+            extender_repeats
+        } else {
+            1
+        };
         if seq.len().saturating_add(count) > MAX_MATH_ASSEMBLED_PARTS {
             return None;
         }

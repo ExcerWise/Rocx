@@ -56,8 +56,8 @@ pub use fields::{
     CompiledIndexPageRef, CompiledToaEntry, CompiledToaGroup, EqNode, FieldCaseTransform,
     FieldDateTime, FieldKind, FieldPreserveFormat, FieldSettlementState, GeneralFieldSwitches,
     IndexSpec, MailMergePreviewData, PackageMetadata, ToaSpec, TocSpec,
-    build_alphabetical_index_entries,
-    build_toa_entries, format_index_paragraphs, parse_index_spec, parse_toa_spec, parse_toc_spec,
+    build_alphabetical_index_entries, build_toa_entries, format_index_paragraphs, parse_index_spec,
+    parse_toa_spec, parse_toc_spec,
 };
 pub use incremental::{
     IncrementalLayoutCache, IncrementalLayoutStats, layout_document_incremental,
@@ -65,14 +65,14 @@ pub use incremental::{
 pub use limits::{
     MAX_BOOKMARK_TEXT_BYTES, MAX_BORDER_SPACE_PT, MAX_BORDER_WIDTH_PT, MAX_DRAWING_EXTENT_PT,
     MAX_FIELD_EXPANSION_DEPTH, MAX_IMAGE_ALLOC_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION_PX,
-    MAX_INK_POINTS, MAX_INK_STROKES, MAX_INK_XML_BYTES, MAX_INK_XML_NODES,
-    MAX_LAYOUT_PAGES, MAX_LEVEL_INDENT_PT, MAX_LINKED_TEXTBOX_CHAIN, MAX_LIST_VALUE,
-    MAX_LVL_OVERRIDES, MAX_LVL_TEXT_LENGTH, MAX_MARKER_TEXT_LENGTH, MAX_MATH_DEPTH, MAX_MATH_NODES,
+    MAX_INK_POINTS, MAX_INK_STROKES, MAX_INK_XML_BYTES, MAX_INK_XML_NODES, MAX_LAYOUT_PAGES,
+    MAX_LEVEL_INDENT_PT, MAX_LINKED_TEXTBOX_CHAIN, MAX_LIST_VALUE, MAX_LVL_OVERRIDES,
+    MAX_LVL_TEXT_LENGTH, MAX_MARKER_TEXT_LENGTH, MAX_MATH_DEPTH, MAX_MATH_NODES,
     MAX_NUM_STYLE_LINK_HOPS, MAX_NUMBERING_DEFINITIONS, MAX_PARAGRAPH_LINES,
     MAX_PARAGRAPH_REF_OUTPUT_BYTES, MAX_PARAGRAPH_SPACING_PT, MAX_RASTER_PIXELS,
-    MAX_SECTION_COLUMNS,
-    MAX_SHAPE_POINTS, MAX_SHAPE_TEXTBOX_DEPTH, MAX_STYLE_DEFINITIONS, MAX_STYLE_ID_LEN,
-    MAX_SVG_BYTES, MAX_SVG_XML_NODES, MAX_TABLE_DEPTH, MAX_TABS_PER_LINE, MAX_THEME_SEARCH_NODES,
+    MAX_SECTION_COLUMNS, MAX_SHAPE_POINTS, MAX_SHAPE_TEXTBOX_DEPTH, MAX_STYLE_DEFINITIONS,
+    MAX_STYLE_ID_LEN, MAX_SVG_BYTES, MAX_SVG_XML_NODES, MAX_TABLE_DEPTH, MAX_TABS_PER_LINE,
+    MAX_THEME_SEARCH_NODES,
 };
 pub use line_break::{
     LayoutOptions, MAX_VIEWPORT_WIDTH_PT, MIN_VIEWPORT_WIDTH_PT, ParagraphProofRun,
@@ -82,26 +82,15 @@ pub use line_break::{
 pub use model::{
     AnchorPlacement, AttachmentCardKind, BlockBox, BookmarkPageLocation, BorderBox, BorderEdgeKind,
     CollectedCaptionEntry, CollectedIndexEntry, CollectedTocEntry, CommentBalloonBox,
-    DocumentLayout, DrawingBox, DrawingStyleExtras,
-    FormattingMarkBox, FormattingMarkKind, GlyphPositionSlot, GradientStop, HeaderFooterBox,
-    HeaderFooterRole, InkStroke, InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox,
-    ListMarkerImage, MathLayoutBox, PageBackground, PageCommentAnchor, PageLayout, ParagraphBox,
+    DocumentLayout, DrawingBox, DrawingStyleExtras, FormattingMarkBox, FormattingMarkKind,
+    GlyphPositionSlot, GradientStop, HeaderFooterBox, HeaderFooterRole, InkStroke,
+    InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox, ListMarkerImage,
+    MathLayoutBox, PageBackground, PageCommentAnchor, PageLayout, ParagraphBox,
     PositionedCommentHighlight, PositionedLanguageSpan, PositionedLineNumber, PositionedProofSpan,
     PositionedRun, PositionedRunExtras, PositionedRunKind, RubyLayoutBox, SdtControlBox,
-    SectionColumnBox, ShadingBox,
-    ShadingKind, ShadingPattern, ShadingPatternSpec, ShapeFill, SubDocumentBox, TabLeaderBox,
-    TableBox, TableCellBox, TableRowBox, VmlBackgroundFill, WatermarkBox,
-};
-pub use text_effects::{
-    BevelPreset3d, CameraPreset3d, EffectRectAlign, LegacyTextEffects, LightRig3d,
-    MaterialPreset3d, ShapeEffectsSpec, TextBevelSpec, TextEffectsSpec, TextFillEffect,
-    TextGlowEffect, TextOutlineCap, TextOutlineCompound, TextOutlineDash, TextOutlineEffect,
-    TextOutlineFill, TextOutlineJoin, TextProps3dEffect, TextReflectionEffect, TextScene3dEffect,
-    TextShadowEffect, TextWarpPreset, TextWarpSpec,
-};
-pub use shape_geom::{ShapePathFillMode, ShapeSubpath};
-pub use rocx_contracts::{
-    CombineBrackets, EastAsianLayoutSpec, EmphasisMark, FitTextSpec, RubyAlign,
+    SectionColumnBox, ShadingBox, ShadingKind, ShadingPattern, ShadingPatternSpec, ShapeFill,
+    SubDocumentBox, TabLeaderBox, TableBox, TableCellBox, TableRowBox, VmlBackgroundFill,
+    WatermarkBox,
 };
 pub use numbering::{
     LegacyNumberingSpec, ListMarkerAlign, MultiLevelType, NumberFormat, NumberingCounterSnapshot,
@@ -112,8 +101,19 @@ pub use query::{
     CaretPosition, CaretRect, HitTargetKind, HitTestResult, HitTestScope, SelectionRect, caret_at,
     hit_test, selection_rects,
 };
+pub use rocx_contracts::{
+    CombineBrackets, EastAsianLayoutSpec, EmphasisMark, FitTextSpec, RubyAlign,
+};
 pub use section::{SectionContentBoundsPt, resolve_section_content_size_pt};
+pub use shape_geom::{ShapePathFillMode, ShapeSubpath};
 pub use smartart::{DiagramShapeBox, DiagramShapeImage};
+pub use text_effects::{
+    BevelPreset3d, CameraPreset3d, EffectRectAlign, LegacyTextEffects, LightRig3d,
+    MaterialPreset3d, ShapeEffectsSpec, TextBevelSpec, TextEffectsSpec, TextFillEffect,
+    TextGlowEffect, TextOutlineCap, TextOutlineCompound, TextOutlineDash, TextOutlineEffect,
+    TextOutlineFill, TextOutlineJoin, TextProps3dEffect, TextReflectionEffect, TextScene3dEffect,
+    TextShadowEffect, TextWarpPreset, TextWarpSpec,
+};
 pub use theme::{RgbColor, ThemeCatalog, ThemeColorSlot, ThemeFonts, apply_theme_tint_shade};
 pub use walker::{
     MarkupCatalog, MarkupWalkOptions, ParaChangeMarker, ParaCommentSpan, SdtKind, StoryBlock,

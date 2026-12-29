@@ -393,11 +393,7 @@ fn check_fresh_thresholds(
             .map(|s| {
                 format!(
                     " (e.g. p{}/p{} {:.1}pt -> {:.1}pt: {:?})",
-                    s.baseline_page,
-                    s.roundtrip_page,
-                    s.baseline_x_pt,
-                    s.roundtrip_x_pt,
-                    s.text
+                    s.baseline_page, s.roundtrip_page, s.baseline_x_pt, s.roundtrip_x_pt, s.text
                 )
             })
             .unwrap_or_default();

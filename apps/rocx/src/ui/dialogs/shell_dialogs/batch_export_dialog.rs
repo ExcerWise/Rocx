@@ -335,26 +335,47 @@ pub(in super::super) fn execute_batch_export_dialog(
             return false;
         }
     };
-    match execute_batch_export(&mut ws.state, &dir, &formats) {
-        Ok(report) if report.errors.is_empty() => {
-            ws.dialog_host.batch_export.validation_error = None;
-            true
-        }
-        Ok(report) => {
-            let msg = report
-                .errors
-                .into_iter()
-                .map(|(fmt, err)| format!("{fmt}: {err}"))
+    let targets = batch_export_targets(&ws.state, &dir, &formats);
+    let files = targets
+        .iter()
+        .map(|(_, path)| path.clone())
+        .collect::<Vec<_>>();
+    let collisions = files
+        .iter()
+        .filter(|path| path.is_file())
+        .cloned()
+        .collect::<Vec<_>>();
+    let revision = ws.state.session.store().revision().0;
+    let st = &mut ws.dialog_host.batch_export;
+    let preview = (revision, files, collisions.clone());
+    if !collisions.is_empty() && st.overwrite.as_ref() != Some(&preview) {
+        st.validation_error = Some(format!(
+            "{}\n{}",
+            cat.translate("dialogs.convertMaster.overwriteExisting"),
+            collisions
+                .iter()
+                .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
-                .join("; ");
-            ws.dialog_host.batch_export.validation_error = Some(msg);
-            false
-        }
-        Err(err) => {
-            ws.dialog_host.batch_export.validation_error = Some(err.to_string());
-            false
-        }
+                .join("\n")
+        ));
+        st.overwrite = Some(preview);
+        return false;
     }
+    st.overwrite = None;
+    match execute_batch_export_approved(&mut ws.state, &dir, &formats, &collisions) {
+        Ok(report) => {
+            st.validation_error = None;
+            st.selected_formats = report.errors.iter().map(|(id, _)| id.clone()).collect();
+            st.report.errors = report.errors;
+            for path in report.written {
+                if !st.report.written.contains(&path) {
+                    st.report.written.push(path);
+                }
+            }
+        }
+        Err(err) => st.validation_error = Some(err.to_string()),
+    }
+    false
 }
 
 pub(in super::super) fn build_batch_export_dialog(
@@ -367,6 +388,64 @@ pub(in super::super) fn build_batch_export_dialog(
     let host = &ws.dialog_host;
     let mut body = Vec::new();
     body.extend(error_banner(st.validation_error.as_deref(), cx));
+    let retry = !st.report.errors.is_empty()
+        && st.report.errors.len() == st.selected_formats.len()
+        && st.report.errors.iter().all(|(id, _)| st.is_selected(id));
+    if !st.report.written.is_empty() {
+        body.push(
+            div()
+                .text_sm()
+                .child(format!(
+                    "✓ {} · {}",
+                    st.report.written.len(),
+                    st.report
+                        .written
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ))
+                .into_any_element(),
+        );
+        if let Some(dir) = st
+            .report
+            .written
+            .last()
+            .and_then(|path| path.parent())
+            .map(std::path::Path::to_path_buf)
+        {
+            let w = weak.clone();
+            body.push(
+                Button::new("batch-open-folder")
+                    .outline()
+                    .label(cat.translate("dialogs.batchExport.openFolder"))
+                    .on_click(move |_, _, app| {
+                        if let Err(err) = crate::native_io::open_folder_in_file_manager(&dir) {
+                            let _ = w.update(app, |view, cx| {
+                                view.dialog_host.batch_export.validation_error =
+                                    Some(err.to_string());
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .into_any_element(),
+            );
+        }
+    }
+    for (_, err) in &st.report.errors {
+        body.extend(error_banner(Some(err), cx));
+    }
+    if let Ok((dir, formats)) = st.validate(cat) {
+        for (_, path) in batch_export_targets(&ws.state, &dir, &formats) {
+            let flag = if path.exists() { "⚠ " } else { "" };
+            body.push(
+                div()
+                    .text_xs()
+                    .child(format!("{flag}{}", path.display()))
+                    .into_any_element(),
+            );
+        }
+    }
 
     let w_all = weak.clone();
     let w_none = weak.clone();
@@ -493,6 +572,7 @@ pub(in super::super) fn build_batch_export_dialog(
     let w_cancel = weak;
     let footer = h_flex()
         .flex_row_dir(cx)
+        .flex_wrap()
         .w_full()
         .justify_end()
         .gap_2()
@@ -500,7 +580,11 @@ pub(in super::super) fn build_batch_export_dialog(
             super::super::mnemonics::button_with_mnemonic(
                 "dlg-cancel",
                 Some('C'),
-                &cat.translate("common.cancel"),
+                &cat.translate(if st.report.written.is_empty() {
+                    "common.cancel"
+                } else {
+                    "common.close"
+                }),
                 super::super::mnemonics::current_dialog_show_mnemonics(),
                 cx,
             )
@@ -512,15 +596,26 @@ pub(in super::super) fn build_batch_export_dialog(
         )
         .child(
             super::super::mnemonics::button_with_mnemonic(
-                "dlg-ok",
-                Some('A'),
-                &cat.translate("dialogs.batchExport.exportButton"),
+                if st.overwrite.is_some() {
+                    "batch-overwrite"
+                } else {
+                    "dlg-ok"
+                },
+                st.overwrite.is_none().then_some('A'),
+                &cat.translate(if st.overwrite.is_some() {
+                    "dialogs.convertMaster.overwriteExisting"
+                } else if retry {
+                    "dialogs.batchExport.retry"
+                } else {
+                    "dialogs.batchExport.exportButton"
+                }),
                 super::super::mnemonics::current_dialog_show_mnemonics(),
                 cx,
             )
             .icon(lucide_15_icon(IconName::FolderOutput))
             .small()
             .primary()
+            .disabled(st.selected_formats.is_empty())
             .on_click(move |_, window, app| {
                 let _ = w_ok.update(app, |view, cx| {
                     super::super::confirm_and_close_dialog(
@@ -533,5 +628,11 @@ pub(in super::super) fn build_batch_export_dialog(
             }),
         )
         .into_any_element();
-    (body, footer)
+    (
+        vec![super::super::scrollable_dialog_body(
+            "batch-export-list",
+            body,
+        )],
+        footer,
+    )
 }

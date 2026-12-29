@@ -110,8 +110,21 @@ struct RedactPlan {
     whole_paragraphs: BTreeSet<(StoryScope, NodeId)>,
     delete_drawings: BTreeMap<(StoryScope, NodeId), bool>,
     delete_blocks: BTreeSet<(StoryScope, NodeId)>,
+    applied_marks: BTreeSet<u64>,
     skipped_rects: usize,
     unremovable_nodes: Vec<u64>,
+}
+
+impl EditorSession {
+    /// Returns in-place eligibility and exclusions using the same planner as Apply.
+    pub fn redaction_eligibility(&self) -> Result<(bool, usize, usize), CommandError> {
+        let plan = redact_rect::build_redact_apply_plan(self)?;
+        Ok((
+            !plan.is_empty_mutations(),
+            plan.skipped_rects,
+            plan.unremovable_nodes.len(),
+        ))
+    }
 }
 
 impl RedactPlan {

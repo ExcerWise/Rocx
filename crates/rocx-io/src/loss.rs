@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use rocx_store::{OoxmlElement, OoxmlNode, OoxmlPackage, XmlNamespace, has_vba_macros, part_name_key};
+use rocx_store::{
+    OoxmlElement, OoxmlNode, OoxmlPackage, XmlNamespace, has_vba_macros, part_name_key,
+};
 
 use crate::{FormatId, inspect_hwpx_save_loss, inspect_markdown_save_loss, inspect_odt_save_loss};
 
@@ -156,7 +158,11 @@ pub fn inspect_format_export_loss(pkg: &OoxmlPackage, format: &FormatId) -> Expo
             if has_vba_macros(pkg) {
                 ExportLossReport {
                     format: format.clone(),
-                    categories: vec![UnifiedLossCategory::EmbeddedObjectsAndMacros.as_str().to_owned()],
+                    categories: vec![
+                        UnifiedLossCategory::EmbeddedObjectsAndMacros
+                            .as_str()
+                            .to_owned(),
+                    ],
                     i18n_keys: vec![
                         UnifiedLossCategory::EmbeddedObjectsAndMacros
                             .i18n_key()

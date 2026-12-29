@@ -194,7 +194,10 @@ fn os_confinement_blocks_host_filesystem_network_and_child_spawn() {
             &policy,
         )
         .expect("env var probe completes cleanly");
-    assert!(env_blocked, "parent env var leaked into worker: {env_detail}");
+    assert!(
+        env_blocked,
+        "parent env var leaked into worker: {env_detail}"
+    );
     for user_key in ["USERNAME", "USER"] {
         if std::env::var_os(user_key).is_some_and(|v| !v.is_empty()) {
             let (user_blocked, user_detail) = loader

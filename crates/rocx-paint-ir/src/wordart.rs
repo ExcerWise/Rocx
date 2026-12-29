@@ -32,7 +32,11 @@ pub(crate) struct WordArtWarpContext {
 }
 
 impl WordArtWarpContext {
-    pub(crate) fn from_blocks(warp: &TextWarpSpec, box_rect: Rect, blocks: &[BlockBox]) -> Option<Self> {
+    pub(crate) fn from_blocks(
+        warp: &TextWarpSpec,
+        box_rect: Rect,
+        blocks: &[BlockBox],
+    ) -> Option<Self> {
         if warp.preset.is_identity() || !rect_is_positive_finite(box_rect) {
             return None;
         }
@@ -45,7 +49,11 @@ impl WordArtWarpContext {
         })
     }
 
-    pub(crate) fn from_runs(warp: &TextWarpSpec, box_rect: Rect, runs: &[PositionedRun]) -> Option<Self> {
+    pub(crate) fn from_runs(
+        warp: &TextWarpSpec,
+        box_rect: Rect,
+        runs: &[PositionedRun],
+    ) -> Option<Self> {
         if warp.preset.is_identity() || !rect_is_positive_finite(box_rect) {
             return None;
         }
@@ -156,7 +164,12 @@ pub(crate) fn paint_warped_run(
     let mapped: Vec<(u32, Affine)> = glyphs
         .iter()
         .filter(|g| g.x.is_finite() && g.y.is_finite())
-        .map(|g| (g.glyph_id, Affine::translate((f64::from(g.x), f64::from(g.y)))))
+        .map(|g| {
+            (
+                g.glyph_id,
+                Affine::translate((f64::from(g.x), f64::from(g.y))),
+            )
+        })
         .collect();
     let input = WarpedGlyphsInput {
         run,
@@ -330,7 +343,9 @@ fn subdivide_polyline(flat: &BezPath, max_seg_len: f64, max_vertices: usize) -> 
                     let dist = prev.distance(st);
                     if dist > seg_lim && verts + 2 < max_vertices {
                         let room = max_vertices.saturating_sub(verts);
-                        let steps = ((dist / seg_lim).ceil() as usize).clamp(2, MAX_LINE_SUBDIVISIONS).min(room + 1);
+                        let steps = ((dist / seg_lim).ceil() as usize)
+                            .clamp(2, MAX_LINE_SUBDIVISIONS)
+                            .min(room + 1);
                         for i in 1..steps {
                             let t = (i as f64) / (steps as f64);
                             out.line_to(prev.lerp(st, t));
@@ -393,8 +408,16 @@ pub(crate) fn warp_point(
     let out_x = (dst_rect.x0 + nx * w).clamp(-MAX_WARP_COORD_PT, MAX_WARP_COORD_PT);
     let out_y = (dst_rect.y0 + ny * h).clamp(-MAX_WARP_COORD_PT, MAX_WARP_COORD_PT);
     Point::new(
-        if out_x.is_finite() { out_x } else { dst_rect.x0 },
-        if out_y.is_finite() { out_y } else { dst_rect.y0 },
+        if out_x.is_finite() {
+            out_x
+        } else {
+            dst_rect.x0
+        },
+        if out_y.is_finite() {
+            out_y
+        } else {
+            dst_rect.y0
+        },
     )
 }
 
@@ -426,8 +449,7 @@ fn eval_normalized_warp(warp: &TextWarpSpec, u: f64, v: f64) -> (f64, f64) {
 }
 
 fn eval_arch_up(u: f64, v: f64, adj1: Option<f64>, inner_frac: f64) -> (f64, f64) {
-    let start_deg = adj1
-        .map_or(180.0, |raw| (raw / 60_000.0).clamp(180.0, 265.0));
+    let start_deg = adj1.map_or(180.0, |raw| (raw / 60_000.0).clamp(180.0, 265.0));
     let sweep = 2.0 * (270.0 - start_deg);
     let theta = (start_deg + u * sweep).to_radians();
     let r = 1.0 - v * (1.0 - inner_frac);
@@ -435,8 +457,7 @@ fn eval_arch_up(u: f64, v: f64, adj1: Option<f64>, inner_frac: f64) -> (f64, f64
 }
 
 fn eval_arch_down(u: f64, v: f64, adj1: Option<f64>, inner_frac: f64) -> (f64, f64) {
-    let end_deg = adj1
-        .map_or(0.0, |raw| (raw / 60_000.0).clamp(0.0, 85.0));
+    let end_deg = adj1.map_or(0.0, |raw| (raw / 60_000.0).clamp(0.0, 85.0));
     let start_deg = 180.0 - end_deg;
     let theta = (start_deg - u * (start_deg - end_deg)).to_radians();
     let r = inner_frac + v * (1.0 - inner_frac);
@@ -444,16 +465,14 @@ fn eval_arch_down(u: f64, v: f64, adj1: Option<f64>, inner_frac: f64) -> (f64, f
 }
 
 fn eval_circle(u: f64, v: f64, adj1: Option<f64>, inner_frac: f64) -> (f64, f64) {
-    let start_deg = adj1
-        .map_or(-180.0, |raw| (raw / 60_000.0).clamp(-359.0, 359.0));
+    let start_deg = adj1.map_or(-180.0, |raw| (raw / 60_000.0).clamp(-359.0, 359.0));
     let theta = (start_deg + u * 360.0).to_radians();
     let r = 1.0 - v * (1.0 - inner_frac);
     (0.5 + 0.5 * r * theta.cos(), 0.5 + 0.5 * r * theta.sin())
 }
 
 fn eval_button(u: f64, v: f64, adj1: Option<f64>, inner_frac: f64) -> (f64, f64) {
-    let start_deg = adj1
-        .map_or(195.0, |raw| (raw / 60_000.0).clamp(180.0, 260.0));
+    let start_deg = adj1.map_or(195.0, |raw| (raw / 60_000.0).clamp(180.0, 260.0));
     let sweep = 2.0 * (270.0 - start_deg);
     let theta = (start_deg + u * sweep).to_radians();
     let r = 1.0 - v * (1.0 - inner_frac);
@@ -585,13 +604,7 @@ fn eval_envelope_warp(warp: &TextWarpSpec, u: f64, v: f64) -> (f64, f64) {
     (fx, y_top + v * (y_bot - y_top))
 }
 
-fn wave_envelope(
-    u: f64,
-    v: f64,
-    warp: &TextWarpSpec,
-    cycles: f64,
-    phase: f64,
-) -> (f64, f64, f64) {
+fn wave_envelope(u: f64, v: f64, warp: &TextWarpSpec, cycles: f64, phase: f64) -> (f64, f64, f64) {
     let amp = pct_adj(warp.adj1, 0.125).clamp(0.0, 0.45);
     let slant = pct_adj(warp.adj2, 0.0).clamp(-0.35, 0.35);
     let dy = amp * (2.0 * PI * cycles * u + phase).sin();

@@ -115,10 +115,9 @@ pub(super) fn render_virtual_grid(props: &DocumentLibraryProps<'_>) -> AnyElemen
                                     .to_string_lossy()
                                     .into_owned(),
                                 format_badge: format_badge_for_path(path),
-                                is_hidden: layout
-                                    .model
-                                    .hidden_keys
-                                    .contains(&crate::document_library::normalize_library_key(path)),
+                                is_hidden: layout.model.hidden_keys.contains(
+                                    &crate::document_library::normalize_library_key(path),
+                                ),
                                 is_selected: view
                                     .state
                                     .chrome

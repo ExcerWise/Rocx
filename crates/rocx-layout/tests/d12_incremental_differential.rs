@@ -4148,8 +4148,18 @@ fn d12_vertical_section_and_cell_page_height_margin_change_invalidates_build_cac
     };
 
     for dir in ["tbRl", "lrTb"] {
-        let pkg1 = build_pkg_with_extras(&make_doc(6400, 720, dir), &base_styles_xml(), &settings, &[]);
-        let pkg2 = build_pkg_with_extras(&make_doc(3200, 1440, dir), &base_styles_xml(), &settings, &[]);
+        let pkg1 = build_pkg_with_extras(
+            &make_doc(6400, 720, dir),
+            &base_styles_xml(),
+            &settings,
+            &[],
+        );
+        let pkg2 = build_pkg_with_extras(
+            &make_doc(3200, 1440, dir),
+            &base_styles_xml(),
+            &settings,
+            &[],
+        );
         let measurer = bundled_measurer();
         let opts = LayoutOptions::default();
         let mut cache = IncrementalLayoutCache::new();
@@ -4168,7 +4178,6 @@ fn d12_vertical_section_and_cell_page_height_margin_change_invalidates_build_cac
         );
     }
 }
-
 
 #[test]
 fn d12_incremental_reuse_vertical_paragraphs_on_dirty_page() {
@@ -4274,9 +4283,10 @@ fn d12_incremental_reuse_vertical_paragraphs_on_dirty_page() {
         .expect("warm edit p1");
     let full2 = layout_document_full(&snap2, &measurer, None, &opts).expect("full2");
     assert_d12_exact_equivalence("vert_reuse_edit_p1", &inc2, &full2, &[]);
-    let (BlockBox::Paragraph(c0), BlockBox::Paragraph(c1)) =
-        (&inc2.pages[0].columns[0].blocks[0], &inc2.pages[0].columns[0].blocks[1])
-    else {
+    let (BlockBox::Paragraph(c0), BlockBox::Paragraph(c1)) = (
+        &inc2.pages[0].columns[0].blocks[0],
+        &inc2.pages[0].columns[0].blocks[1],
+    ) else {
         panic!("expected paragraphs");
     };
     assert_eq!(c0.paragraph_id, p0);
@@ -4441,8 +4451,15 @@ fn task6_2_incremental_vs_full_parity_for_comment_task_reaction_and_people_sync(
         .expect("create comment");
     let mut cache = IncrementalLayoutCache::default();
     let snap0 = store.snapshot();
-    let inc0 = layout_document_incremental(&snap0, &measurer, None, &opts, &mut cache, Some(&chg_create))
-        .expect("inc0");
+    let inc0 = layout_document_incremental(
+        &snap0,
+        &measurer,
+        None,
+        &opts,
+        &mut cache,
+        Some(&chg_create),
+    )
+    .expect("inc0");
     let full0 = layout_document_full(&snap0, &measurer, None, &opts).expect("full0");
     assert_d12_exact_equivalence("task6_2_create_comment", &inc0, &full0, &[]);
 
@@ -4465,8 +4482,9 @@ fn task6_2_incremental_vs_full_parity_for_comment_task_reaction_and_people_sync(
         )
         .expect("set comment task");
     let snap1 = store.snapshot();
-    let inc1 = layout_document_incremental(&snap1, &measurer, None, &opts, &mut cache, Some(&chg_task))
-        .expect("inc1");
+    let inc1 =
+        layout_document_incremental(&snap1, &measurer, None, &opts, &mut cache, Some(&chg_task))
+            .expect("inc1");
     let full1 = layout_document_full(&snap1, &measurer, None, &opts).expect("full1");
     assert_d12_exact_equivalence("task6_2_set_task", &inc1, &full1, &[]);
     assert!(
@@ -4496,8 +4514,9 @@ fn task6_2_incremental_vs_full_parity_for_comment_task_reaction_and_people_sync(
         )
         .expect("add comment reaction");
     let snap2 = store.snapshot();
-    let inc2 = layout_document_incremental(&snap2, &measurer, None, &opts, &mut cache, Some(&chg_react))
-        .expect("inc2");
+    let inc2 =
+        layout_document_incremental(&snap2, &measurer, None, &opts, &mut cache, Some(&chg_react))
+            .expect("inc2");
     let full2 = layout_document_full(&snap2, &measurer, None, &opts).expect("full2");
     assert_d12_exact_equivalence("task6_2_add_reaction", &inc2, &full2, &[]);
     assert!(
@@ -4525,9 +4544,15 @@ fn task6_2_incremental_vs_full_parity_for_comment_task_reaction_and_people_sync(
         )
         .expect("tracked insert");
     let snap3 = store.snapshot();
-    let inc3 =
-        layout_document_incremental(&snap3, &measurer, None, &opts, &mut cache, Some(&chg_tracked))
-            .expect("inc3");
+    let inc3 = layout_document_incremental(
+        &snap3,
+        &measurer,
+        None,
+        &opts,
+        &mut cache,
+        Some(&chg_tracked),
+    )
+    .expect("inc3");
     let full3 = layout_document_full(&snap3, &measurer, None, &opts).expect("full3");
     assert_d12_exact_equivalence("task6_2_tracked_people_sync", &inc3, &full3, &[]);
 }

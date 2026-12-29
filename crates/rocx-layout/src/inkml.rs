@@ -120,8 +120,12 @@ impl InkCollector {
         if self.strokes.is_empty() {
             return None;
         }
-        let (mut min_x, mut min_y, mut max_x, mut max_y) =
-            (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
         let mut max_w = 1.0_f64;
         for stroke in &self.strokes {
             max_w = max_w.max(stroke.width_pt);
@@ -381,11 +385,7 @@ fn collect_definitions(node: InkNode<'_>, reg: &mut InkRegistry, depth: usize) {
     }
 }
 
-fn find_ink_descendant<'a>(
-    node: InkNode<'a>,
-    target: &str,
-    depth: usize,
-) -> Option<InkNode<'a>> {
+fn find_ink_descendant<'a>(node: InkNode<'a>, target: &str, depth: usize) -> Option<InkNode<'a>> {
     if depth >= 8 {
         return None;
     }

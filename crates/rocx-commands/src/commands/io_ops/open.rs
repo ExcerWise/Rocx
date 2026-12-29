@@ -296,8 +296,12 @@ pub(super) fn exec_export(
         None => infer_export_format(&early_path)?,
     };
     let raw_target = Path::new(raw_path.trim());
-    let (written_path, byte_len, page_count, diagnostics) =
-        session.export_to_path_with_format_diagnostics(raw_target, fmt)?;
+    let (written_path, byte_len, page_count, diagnostics) = session
+        .export_to_path_with_format_diagnostics(
+            raw_target,
+            fmt,
+            opt_bool(map, "replaceExisting")?.unwrap_or(true),
+        )?;
     let mut payload = json!({
         "path": written_path.to_string_lossy(),
         "bytes": byte_len,

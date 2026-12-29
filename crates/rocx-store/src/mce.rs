@@ -921,9 +921,7 @@ impl<'a, 's> Iterator for LogicalChildrenIter<'a, 's> {
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            Self::Direct { iter, scope } => iter
-                .next()
-                .map(|node| MceLogicalItem { node, scope }),
+            Self::Direct { iter, scope } => iter.next().map(|node| MceLogicalItem { node, scope }),
             Self::Expanded { iter } => iter.next().map(|item| MceLogicalItem {
                 node: item.node,
                 scope: &item.scope,

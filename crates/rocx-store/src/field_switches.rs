@@ -460,15 +460,15 @@ pub fn format_numeric_picture(value: f64, picture: &str) -> Option<String> {
     } else {
         0
     };
-    let chosen = sections.get(chosen_idx).map_or(clean, String::as_str).trim();
+    let chosen = sections
+        .get(chosen_idx)
+        .map_or(clean, String::as_str)
+        .trim();
     if !chosen.contains('0') && !chosen.contains('#') {
         return Some(strip_section_quotes(chosen));
     }
 
-    let normalized_sections: Vec<String> = sections
-        .iter()
-        .map(|s| s.replace('"', "'"))
-        .collect();
+    let normalized_sections: Vec<String> = sections.iter().map(|s| s.replace('"', "'")).collect();
     let normalized = normalized_sections.join(";");
     Some(crate::format_formula_number(value, Some(&normalized)))
 }
@@ -555,7 +555,8 @@ fn parse_iso8601_time(time_part: &str) -> Option<(u8, u8, u8)> {
     if hour > 23 || minute > 59 {
         return None;
     }
-    let (second, after_sec) = if time_part.len() >= 8 && time_part.as_bytes().get(5) == Some(&b':') {
+    let (second, after_sec) = if time_part.len() >= 8 && time_part.as_bytes().get(5) == Some(&b':')
+    {
         let sec = time_part[6..8].parse::<u8>().ok()?;
         if sec > 60 {
             return None;
@@ -712,8 +713,8 @@ const fn weekday_index(year: i32, month: u8, day: u8) -> usize {
         return 0;
     }
     let y = if month < 3 { year - 1 } else { year };
-    let idx = (y + y / 4 - y / 100 + y / 400 + OFFSETS[(month - 1) as usize] + day as i32)
-        .rem_euclid(7);
+    let idx =
+        (y + y / 4 - y / 100 + y / 400 + OFFSETS[(month - 1) as usize] + day as i32).rem_euclid(7);
     idx as usize
 }
 

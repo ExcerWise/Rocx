@@ -7,6 +7,19 @@ use super::{
 };
 
 impl EditorSession {
+    pub(crate) fn consume_applied_marks(&mut self, ids: &std::collections::BTreeSet<u64>) {
+        if let Some(entry) = self.master_expansion_undo.back_mut() {
+            self.redaction_marks.retain(|mark| {
+                if ids.contains(&mark.id) {
+                    entry.applied_marks.push(mark.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
     pub(super) fn record_master_history_step(
         &mut self,
         before: MasterExpansionState,
@@ -31,7 +44,11 @@ impl EditorSession {
             if self.master_expansion_undo.len() >= DEFAULT_HISTORY_LIMIT {
                 self.master_expansion_undo.pop_front();
             }
-            self.master_expansion_undo.push_back(before);
+            self.master_expansion_undo
+                .push_back(super::SessionHistoryEntry {
+                    master: before,
+                    applied_marks: Vec::new(),
+                });
         }
         if !package_wide && let (Some(s), Some(g)) = (story, history_group) {
             self.last_master_history_group = Some((s.clone(), g));
@@ -584,8 +601,14 @@ impl EditorSession {
         let change = res?;
         self.last_master_history_group = None;
         if let Some(prev_master) = self.master_expansion_undo.pop_back() {
-            let cur = std::mem::replace(&mut self.master_expansion, prev_master);
-            self.master_expansion_redo.push_back(cur);
+            let mut entry = prev_master;
+            std::mem::swap(&mut self.master_expansion, &mut entry.master);
+            if !entry.applied_marks.is_empty() {
+                self.redaction_marks
+                    .extend(entry.applied_marks.iter().cloned());
+                self.redaction_marks.sort_by_key(|m| m.id);
+            }
+            self.master_expansion_redo.push_back(entry);
         }
         let _ = self.ime.take_entry();
         self.clear_pending_run_formatting();
@@ -603,7 +626,18 @@ impl EditorSession {
         let change = res?;
         self.last_master_history_group = None;
         if let Some(next_master) = self.master_expansion_redo.pop_back() {
-            let cur = std::mem::replace(&mut self.master_expansion, next_master);
+            let mut cur = next_master;
+            std::mem::swap(&mut self.master_expansion, &mut cur.master);
+            if !cur.applied_marks.is_empty() {
+                let ids: std::collections::BTreeSet<_> =
+                    cur.applied_marks.iter().map(|m| m.id).collect();
+                let active: std::collections::BTreeSet<_> =
+                    self.redaction_marks.iter().map(|m| m.id).collect();
+                cur.applied_marks.retain(|m| active.contains(&m.id));
+                self.redaction_marks.retain(|m| !ids.contains(&m.id));
+                self.suspended_redaction_marks
+                    .retain(|m| !ids.contains(&m.mark.id));
+            }
             if self.master_expansion_undo.len() >= DEFAULT_HISTORY_LIMIT {
                 self.master_expansion_undo.pop_front();
             }

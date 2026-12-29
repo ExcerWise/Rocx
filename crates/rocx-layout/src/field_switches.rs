@@ -74,7 +74,9 @@ pub(crate) fn apply_general_switches_to_text(
     switches: &GeneralFieldSwitches,
     apply_numeric_and_date: bool,
 ) -> String {
-    let star_fmt = switches.number_format.and_then(layout_to_star_number_format);
+    let star_fmt = switches
+        .number_format
+        .and_then(layout_to_star_number_format);
     if !apply_numeric_and_date || switches.number_format.is_none() || star_fmt.is_some() {
         let store_switches = store_sw::StoreGeneralSwitches {
             number_format: star_fmt,
@@ -83,7 +85,11 @@ pub(crate) fn apply_general_switches_to_text(
             picture_date: switches.picture_date.clone(),
             preserve_format: switches.preserve_format,
         };
-        return store_sw::apply_store_switches_to_text(raw, &store_switches, apply_numeric_and_date);
+        return store_sw::apply_store_switches_to_text(
+            raw,
+            &store_switches,
+            apply_numeric_and_date,
+        );
     }
 
     let mut val = raw;

@@ -125,7 +125,11 @@ fn runtime_document_editing_ime_and_render_work() {
         );
         assert!(runtime.ui_actions(&blank).expect("ui_actions").is_empty());
         for action in ["pro.signing.sign_document", "pro.crypto.encrypt_export"] {
-            assert!(runtime.execute_ui_action(&blank, action.to_owned(), "{}".to_owned()).is_err());
+            assert!(
+                runtime
+                    .execute_ui_action(&blank, action.to_owned(), "{}".to_owned())
+                    .is_err()
+            );
         }
     }
     assert!(!blank.page_metrics().expect("metrics").is_empty());
@@ -274,7 +278,10 @@ fn runtime_policy_save_export_recovery_and_reopen_work() {
             false,
         )
         .expect("reopen via sandbox transport");
-    assert!(requests.load(Ordering::Relaxed) > 0, "Android transport was bypassed");
+    assert!(
+        requests.load(Ordering::Relaxed) > 0,
+        "Android transport was bypassed"
+    );
     assert_eq!(
         reopened
             .active_paragraph_text()

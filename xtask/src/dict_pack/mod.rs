@@ -42,8 +42,7 @@ pub struct DictPackOptions {
     pub pack: PackSelection,
 }
 
-const HELP_TEXT: &str =
-    "usage: cargo xtask dict-pack build [--pack <br-indigenous|na-indigenous|all>] [--out <dir>] [--cache <dir>]";
+const HELP_TEXT: &str = "usage: cargo xtask dict-pack build [--pack <br-indigenous|na-indigenous|all>] [--out <dir>] [--cache <dir>]";
 
 /// Parses `cargo xtask dict-pack ...` CLI arguments and executes the build command.
 pub fn run_dict_pack_cli<'a, I>(mut args: I) -> Result<(), String>
@@ -59,7 +58,9 @@ where
             println!("{HELP_TEXT}");
             Ok(())
         }
-        Some(other) => Err(format!("unknown dict-pack subcommand `{other}`\n{HELP_TEXT}")),
+        Some(other) => Err(format!(
+            "unknown dict-pack subcommand `{other}`\n{HELP_TEXT}"
+        )),
     }
 }
 
@@ -95,7 +96,11 @@ where
             other => return Err(format!("unknown dict-pack flag `{other}`\n{HELP_TEXT}")),
         }
     }
-    Ok(DictPackOptions { out_dir, cache_dir, pack })
+    Ok(DictPackOptions {
+        out_dir,
+        cache_dir,
+        pack,
+    })
 }
 
 /// Evaluates whether a word count passes the inclusion threshold (`>= 300`).
@@ -156,8 +161,7 @@ fn build_br_indigenous(out_dir: &Path, fetcher: &CachedFetcher) -> Result<(), St
     }
 
     compiled.sort_by(|a, b| a.bcp47.cmp(&b.bcp47));
-    let (zip_sha, zip_bytes) =
-        write_dictionary_repo(out_dir, &compiled, &excluded, &records)?;
+    let (zip_sha, zip_bytes) = write_dictionary_repo(out_dir, &compiled, &excluded, &records)?;
 
     print_build_summary(
         "br-indigenous-v1",
@@ -201,9 +205,30 @@ fn compile_target_language(
     let mut src_labels = Vec::new();
     let mut licenses = BTreeSet::new();
 
-    collect_ud_source(spec, fetcher, records, &mut words, &mut src_labels, &mut licenses)?;
-    collect_wikimedia_sources(spec, fetcher, records, &mut words, &mut src_labels, &mut licenses)?;
-    collect_cldf_sources(spec, ids_map, chaco_map, &mut words, &mut src_labels, &mut licenses);
+    collect_ud_source(
+        spec,
+        fetcher,
+        records,
+        &mut words,
+        &mut src_labels,
+        &mut licenses,
+    )?;
+    collect_wikimedia_sources(
+        spec,
+        fetcher,
+        records,
+        &mut words,
+        &mut src_labels,
+        &mut licenses,
+    )?;
+    collect_cldf_sources(
+        spec,
+        ids_map,
+        chaco_map,
+        &mut words,
+        &mut src_labels,
+        &mut licenses,
+    );
 
     let Some(tier) = classify_lexicon_tier(words.len()) else {
         return Ok(Err(words.len()));
@@ -262,7 +287,8 @@ fn collect_wikimedia_sources(
 ) -> Result<(), String> {
     let before_en = words.len();
     for cat in spec.en_wikt_cats {
-        let _ = fetch_wiktionary_category_words(fetcher, "en.wiktionary.org", cat, spec.policy, words)?;
+        let _ =
+            fetch_wiktionary_category_words(fetcher, "en.wiktionary.org", cat, spec.policy, words)?;
     }
     if words.len() > before_en {
         src_labels.push("English Wiktionary".to_owned());
@@ -278,7 +304,8 @@ fn collect_wikimedia_sources(
 
     let before_pt = words.len();
     for cat in spec.pt_wikt_cats {
-        let _ = fetch_wiktionary_category_words(fetcher, "pt.wiktionary.org", cat, spec.policy, words)?;
+        let _ =
+            fetch_wiktionary_category_words(fetcher, "pt.wiktionary.org", cat, spec.policy, words)?;
     }
     if words.len() > before_pt {
         src_labels.push("Portuguese Wiktionary".to_owned());

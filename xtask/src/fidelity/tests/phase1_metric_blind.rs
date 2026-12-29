@@ -748,8 +748,16 @@ fn page_sizes_match_is_independent_of_page_count_mismatch() {
 #[test]
 fn compare_zip_parts_ignores_dropped_orphaned_rels_but_flags_owned_rels() {
     let orig = make_zip(&[
-        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
-        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
+        (
+            "[Content_Types].xml",
+            CompressionMethod::Deflated,
+            b"<Types/>",
+        ),
+        (
+            "word/document.xml",
+            CompressionMethod::Deflated,
+            b"<w:document/>",
+        ),
         (
             "word/_rels/document.xml.rels",
             CompressionMethod::Deflated,
@@ -763,8 +771,16 @@ fn compare_zip_parts_ignores_dropped_orphaned_rels_but_flags_owned_rels() {
         ),
     ]);
     let rt_clean = make_zip(&[
-        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
-        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
+        (
+            "[Content_Types].xml",
+            CompressionMethod::Deflated,
+            b"<Types/>",
+        ),
+        (
+            "word/document.xml",
+            CompressionMethod::Deflated,
+            b"<w:document/>",
+        ),
         (
             "word/_rels/document.xml.rels",
             CompressionMethod::Deflated,
@@ -779,8 +795,16 @@ fn compare_zip_parts_ignores_dropped_orphaned_rels_but_flags_owned_rels() {
     );
 
     let rt_missing_doc_rels = make_zip(&[
-        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
-        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
+        (
+            "[Content_Types].xml",
+            CompressionMethod::Deflated,
+            b"<Types/>",
+        ),
+        (
+            "word/document.xml",
+            CompressionMethod::Deflated,
+            b"<w:document/>",
+        ),
     ]);
     let rep_bad = compare_zip_parts(&orig, &rt_missing_doc_rels).expect("compare missing owned");
     assert_eq!(rep_bad.missing_parts, vec!["word/_rels/document.xml.rels"]);
@@ -793,17 +817,53 @@ fn compare_zip_parts_ignores_sanitized_ole_embeddings_but_flags_valid_ones() {
     let ole_magic = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1valid-ole-payload";
     let pe_magic = b"MZ\x90\x00\x03\x00\x00\x00fake-pe";
     let orig = make_zip(&[
-        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
-        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
-        ("word/embeddings/valid.bin", CompressionMethod::Deflated, ole_magic),
-        ("word/embeddings/empty.bin", CompressionMethod::Deflated, b""),
-        ("word/embeddings/payload.bin", CompressionMethod::Deflated, pe_magic),
-        ("word/embeddings/script.bat", CompressionMethod::Deflated, b"@echo hi"),
+        (
+            "[Content_Types].xml",
+            CompressionMethod::Deflated,
+            b"<Types/>",
+        ),
+        (
+            "word/document.xml",
+            CompressionMethod::Deflated,
+            b"<w:document/>",
+        ),
+        (
+            "word/embeddings/valid.bin",
+            CompressionMethod::Deflated,
+            ole_magic,
+        ),
+        (
+            "word/embeddings/empty.bin",
+            CompressionMethod::Deflated,
+            b"",
+        ),
+        (
+            "word/embeddings/payload.bin",
+            CompressionMethod::Deflated,
+            pe_magic,
+        ),
+        (
+            "word/embeddings/script.bat",
+            CompressionMethod::Deflated,
+            b"@echo hi",
+        ),
     ]);
     let rt_sanitized = make_zip(&[
-        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
-        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
-        ("word/embeddings/valid.bin", CompressionMethod::Deflated, ole_magic),
+        (
+            "[Content_Types].xml",
+            CompressionMethod::Deflated,
+            b"<Types/>",
+        ),
+        (
+            "word/document.xml",
+            CompressionMethod::Deflated,
+            b"<w:document/>",
+        ),
+        (
+            "word/embeddings/valid.bin",
+            CompressionMethod::Deflated,
+            ole_magic,
+        ),
     ]);
     let rep_ok = compare_zip_parts(&orig, &rt_sanitized).expect("compare sanitized");
     assert!(
@@ -813,25 +873,40 @@ fn compare_zip_parts_ignores_sanitized_ole_embeddings_but_flags_valid_ones() {
     );
 
     let rt_dropped_valid = make_zip(&[
-        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
-        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
+        (
+            "[Content_Types].xml",
+            CompressionMethod::Deflated,
+            b"<Types/>",
+        ),
+        (
+            "word/document.xml",
+            CompressionMethod::Deflated,
+            b"<w:document/>",
+        ),
     ]);
     let rep_bad = compare_zip_parts(&orig, &rt_dropped_valid).expect("compare dropped valid");
     assert_eq!(rep_bad.missing_parts, vec!["word/embeddings/valid.bin"]);
-    assert_eq!(rep_bad.lost_extension_parts, vec!["word/embeddings/valid.bin"]);
+    assert_eq!(
+        rep_bad.lost_extension_parts,
+        vec!["word/embeddings/valid.bin"]
+    );
 
     // Oversized OLE embedding (> MAX_EMBEDDED_OBJECT_BYTES) is exempted; non-embedding parts are not.
     let oversized = vec![0xAAu8; rocx_store::MAX_EMBEDDED_OBJECT_BYTES + 1];
-    assert!(is_expected_sanitized_ole("word/embeddings/big.bin", &oversized));
-    assert!(!is_expected_sanitized_ole("word/embeddings/small.bin", ole_magic));
+    assert!(is_expected_sanitized_ole(
+        "word/embeddings/big.bin",
+        &oversized
+    ));
+    assert!(!is_expected_sanitized_ole(
+        "word/embeddings/small.bin",
+        ole_magic
+    ));
     assert!(!is_expected_sanitized_ole("word/media/empty.png", b""));
 }
 
 #[test]
 fn diff_validator_reports_uses_signature_counts_without_200_error_truncation_false_positives() {
-    use super::super::schema::{
-        SchemaSignatureCount, ValidatorJsonReport, diff_validator_reports,
-    };
+    use super::super::schema::{SchemaSignatureCount, ValidatorJsonReport, diff_validator_reports};
 
     // Original had 250 errors: 200 in styles.xml (in `errors`) and 50 in document.xml (only in `signature_counts`).
     // Roundtrip fixed styles.xml, leaving only the 50 pre-existing document.xml errors.

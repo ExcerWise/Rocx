@@ -301,14 +301,14 @@ impl SectionHeaderFooterSummary {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct SectionMetrics {
-    width: i32,
-    height: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-    left: i32,
-    gutter: i32,
+pub struct SectionMetrics {
+    pub width: i32,
+    pub height: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub left: i32,
+    pub gutter: i32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -327,6 +327,16 @@ struct SectionWriteSpec {
     vertical_align: Option<SectionVerticalAlign>,
     columns: Option<SectionColumnsSpec>,
     page_borders: Option<PageBordersSpec>,
+}
+
+/// Effective dimensions and the governing properties for the selected paragraph.
+pub fn paragraph_page_setup(
+    part: &OoxmlPart,
+    index: &PartIndex,
+    paragraph: NodeId,
+) -> (SectionMetrics, Option<Arc<OoxmlElement>>) {
+    let section = governing_section_for_paragraph(part, index, paragraph);
+    (metrics_of_section(section.as_ref()), section)
 }
 
 mod sect_pr;

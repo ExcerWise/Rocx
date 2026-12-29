@@ -20,6 +20,12 @@ import java.nio.file.Files
 import java.time.ZoneId
 
 class DialogsAndProofingTest {
+    @Test
+    fun pageMarginsRequireValidLocaleNumbers() {
+        assertEquals(145, marginTwips("7,25"))
+        assertEquals(145, marginTwips("7.25"))
+        listOf("", "NaN", "-3", "1.2.3", "10000", "Infinity").forEach { assertNull(marginTwips(it)) }
+    }
 
     @Test
     fun dialogSlotRouterMapsAllDesktopDialogSlotsAndRejectsUnknown() {

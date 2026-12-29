@@ -1760,7 +1760,10 @@ fn consecutive_codeblock_paragraphs_emit_single_merged_shading_fill_rect() {
     let zip = write_zip_deterministic(&[
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes()),
         ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
         ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
@@ -1814,7 +1817,10 @@ fn barcode_field_paints_background_and_foreground_paths() {
     let zip = write_zip_deterministic(&[
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes()),
         ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
         ("word/settings.xml".to_owned(), settings_xml.as_bytes()),

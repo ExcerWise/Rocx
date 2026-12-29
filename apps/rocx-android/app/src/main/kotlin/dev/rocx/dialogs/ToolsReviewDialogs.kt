@@ -1,6 +1,7 @@
 package dev.rocx.dialogs
 
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.focus.focusRequester
 import dev.rocx.R
 import java.util.Locale
 
@@ -100,7 +101,7 @@ fun ToolsReviewDialogContent(
             dispatchCommand = dispatchCommand,
             onDismiss = onDismiss,
         )
-        is ActiveTabletDialog.RedactionAndPrivacy -> RedactionAndPrivacyDialog(dispatchCommand, onDismiss)
+        is ActiveTabletDialog.RedactionAndPrivacy -> RedactionAndPrivacyDialog(dispatchCommand, callbacks, onDismiss)
         is ActiveTabletDialog.ProtectDocument -> ProtectDocumentDialog(dispatchCommand, onDismiss)
         is ActiveTabletDialog.SaveNamedVersion -> SaveNamedVersionDialog(dispatchCommand, onDismiss)
         is ActiveTabletDialog.LossWarning -> LossWarningDialog(
@@ -1178,14 +1179,16 @@ private fun MasterDocumentWizardDialog(
 @Composable
 private fun RedactionAndPrivacyDialog(
     dispatchCommand: CommandDispatcher,
+    callbacks: DialogHostCallbacks,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var redactQuery by remember { mutableStateOf("") }
     var replacementLabel by remember { mutableStateOf("[REDACTED]") }
     var stripCoreProps by remember { mutableStateOf(true) }
-    var stripComments by remember { mutableStateOf(true) }
-    var stripRevisions by remember { mutableStateOf(true) }
+    val cleaned = stringResource(R.string.ux_cleaned)
+    var stripComments by remember { mutableStateOf(false) }
+    var stripRevisions by remember { mutableStateOf(false) }
     var stripImageMeta by remember { mutableStateOf(true) }
     var markCount by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -1201,34 +1204,67 @@ private fun RedactionAndPrivacyDialog(
 
     LaunchedEffect(Unit) { refreshMarks() }
 
+    var busy by remember { mutableStateOf(false) }
+    var confirmation by remember { mutableStateOf<Pair<Boolean, JSONObject>?>(null) }
+    fun applyPrivacy(copy: Boolean) {
+        val payload = JsonPayloadBuilder.obj(
+            "stripCoreProperties" to stripCoreProps, "stripComments" to stripComments,
+            "acceptAndStripRevisions" to stripRevisions, "stripImageMetadata" to stripImageMeta,
+            "stripAppProperties" to false, "stripCustomProperties" to false,
+            "stripRsids" to false, "stripPrinterAndAuthorSettings" to false,
+        )
+        if (copy) {
+            callbacks.onCleanCopy(payload)
+            return
+        }
+        busy = true
+        scope.launch {
+            dispatchCommand("privacy.stripMetadata", payload).onSuccess {
+                isError = false
+                stripComments = false
+                stripRevisions = false
+                status = cleaned
+            }.onFailure {
+                isError = true
+                status = it.message
+            }
+            busy = false
+        }
+    }
+    fun request(copy: Boolean) {
+        if (!stripComments && !stripRevisions) return applyPrivacy(copy)
+        busy = true
+        scope.launch {
+            dispatchCommand("privacy.auditMetadata", "{}").mapCatching {
+                val root = JSONObject(it)
+                val data = root.optJSONObject("data") ?: root
+                data.getInt("commentCount")
+                data.getInt("revisionCount")
+                confirmation = copy to data
+            }.onFailure {
+                isError = true
+                status = it.message
+            }
+            busy = false
+        }
+    }
+    confirmation?.let { (copy, data) ->
+        val summary = listOfNotNull(
+            if (stripComments) stringResource(R.string.ux_remove_comments) + " (" + data.getInt("commentCount") + ")" else null,
+            if (stripRevisions) stringResource(R.string.ux_revisions) + " (" + data.getInt("revisionCount") + ")" else null,
+        ).joinToString("\n")
+        ConfirmReviewAction(stringResource(if (copy) R.string.ux_clean else R.string.ux_strip), summary,
+            { confirmation = null }, { confirmation = null; applyPrivacy(copy) })
+    }
     TabletDialogFrame(
-        title = "Redaction & Privacy",
-        subtitle = "Audit/strip hidden metadata and permanently redact sensitive content",
+        title = stringResource(R.string.ux_privacy),
+        subtitle = stringResource(R.string.ux_redaction),
         onDismiss = onDismiss,
-        confirmLabel = "Apply Redactions ($markCount)",
-        confirmEnabled = markCount > 0,
-        dismissLabel = "Close",
+        confirmLabel = stringResource(R.string.ux_apply_marks) + " ($markCount)",
+        confirmEnabled = markCount > 0 && !busy,
+        dismissLabel = stringResource(R.string.ux_close),
         statusMessage = status,
         isErrorStatus = isError,
-        extraFooterActions = {
-            ActionTextButton("Strip Metadata", onClick = {
-                scope.launch {
-                    val payload = JsonPayloadBuilder.obj(
-                        "stripCoreProperties" to stripCoreProps,
-                        "stripComments" to stripComments,
-                        "acceptAndStripRevisions" to stripRevisions,
-                        "stripImageMetadata" to stripImageMeta,
-                    )
-                    dispatchCommand("privacy.stripMetadata", payload).onSuccess {
-                        isError = false
-                        status = "Selected metadata stripped."
-                    }.onFailure { err ->
-                        isError = true
-                        status = err.message
-                    }
-                }
-            })
-        },
         onConfirm = {
             scope.launch {
                 dispatchCommand(
@@ -1236,7 +1272,7 @@ private fun RedactionAndPrivacyDialog(
                     JsonPayloadBuilder.obj("replacement" to replacementLabel.ifBlank { "[REDACTED]" }),
                 ).onSuccess {
                     isError = false
-                    status = "Redactions applied permanently."
+                    status = null
                     refreshMarks()
                 }.onFailure { err ->
                     isError = true
@@ -1245,30 +1281,35 @@ private fun RedactionAndPrivacyDialog(
             }
         },
     ) {
-        DialogSectionLabel("Metadata Scrubbing")
+        DialogSectionLabel(stringResource(R.string.ux_privacy))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = stripCoreProps, onCheckedChange = { stripCoreProps = it })
-                DialogRowLabel("Author & Core Properties")
+                Checkbox(enabled = !busy, checked = stripCoreProps, onCheckedChange = { stripCoreProps = it })
+                DialogRowLabel(stringResource(R.string.ux_author))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = stripComments, onCheckedChange = { stripComments = it })
-                DialogRowLabel("Comments")
+                Checkbox(enabled = !busy, checked = stripComments, onCheckedChange = { stripComments = it })
+            DialogRowLabel(stringResource(R.string.ux_remove_comments))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = stripRevisions, onCheckedChange = { stripRevisions = it })
-                DialogRowLabel("Accept & Strip Revisions")
+                Checkbox(enabled = !busy, checked = stripRevisions, onCheckedChange = { stripRevisions = it })
+            DialogRowLabel(stringResource(R.string.ux_revisions))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = stripImageMeta, onCheckedChange = { stripImageMeta = it })
-                DialogRowLabel("Image EXIF/Metadata")
+                Checkbox(enabled = !busy, checked = stripImageMeta, onCheckedChange = { stripImageMeta = it })
+                DialogRowLabel(stringResource(R.string.ux_image_meta))
             }
         }
 
-        DialogSectionLabel("Mark Text for Redaction")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val enabled = !busy && (stripCoreProps || stripComments || stripRevisions || stripImageMeta)
+            ActionTextButton(stringResource(R.string.ux_clean), { request(true) }, enabled)
+            ActionTextButton(stringResource(R.string.ux_strip), { request(false) }, enabled)
+        }
+        DialogSectionLabel(stringResource(R.string.ux_redaction))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1277,7 +1318,7 @@ private fun RedactionAndPrivacyDialog(
             OutlinedTextField(
                 value = redactQuery,
                 onValueChange = { redactQuery = it },
-                label = { Text("Search Term to Mark", lineHeight = 18.sp) },
+            label = { Text(stringResource(R.string.ux_find), lineHeight = 18.sp) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
@@ -1290,7 +1331,7 @@ private fun RedactionAndPrivacyDialog(
                             JsonPayloadBuilder.obj("query" to redactQuery),
                         ).onSuccess {
                             isError = false
-                            status = "Marked matches for \"$redactQuery\"."
+                        status = null
                             refreshMarks()
                         }.onFailure { err ->
                             isError = true
@@ -1300,21 +1341,21 @@ private fun RedactionAndPrivacyDialog(
                 },
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("Mark Matches", fontSize = 13.sp, lineHeight = 20.sp)
+                Text(stringResource(R.string.ux_mark_text), fontSize = 13.sp, lineHeight = 20.sp)
             }
         }
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             OutlinedButton(
                 onClick = {
                     scope.launch {
                         dispatchCommand("redact.addSelection", "{}").onSuccess {
                             isError = false
-                            status = "Marked current selection."
+                        status = null
                             refreshMarks()
                         }.onFailure { err ->
                             isError = true
@@ -1324,13 +1365,13 @@ private fun RedactionAndPrivacyDialog(
                 },
                 modifier = Modifier.heightIn(min = 42.dp),
             ) {
-                Text("Mark Selection", fontSize = 13.sp, lineHeight = 20.sp)
+                Text(stringResource(R.string.ux_mark_selection), fontSize = 13.sp, lineHeight = 20.sp)
             }
-            ActionTextButton("Clear Marks", onClick = {
+            ActionTextButton(stringResource(R.string.ux_clear_marks), onClick = {
                 scope.launch {
                     dispatchCommand("redact.clearMarks", "{}").onSuccess {
                         refreshMarks()
-                        status = "Cleared redaction marks."
+                        status = null
                     }
                 }
             })
@@ -1339,7 +1380,7 @@ private fun RedactionAndPrivacyDialog(
         OutlinedTextField(
             value = replacementLabel,
             onValueChange = { replacementLabel = it },
-            label = { Text("Replacement Text", lineHeight = 18.sp) },
+            label = { Text(stringResource(R.string.ux_replace), lineHeight = 18.sp) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1360,10 +1401,10 @@ private fun ProtectDocumentDialog(
     var isError by remember { mutableStateOf(false) }
 
     TabletDialogFrame(
-        title = "Protect Document",
-        subtitle = "Restrict editing or enforce tracked changes / comments / forms",
+        title = stringResource(R.string.ux_restrict),
+        subtitle = stringResource(R.string.ux_readable),
         onDismiss = onDismiss,
-        confirmLabel = if (editMode == "none") "Remove Protection" else "Start Enforcing",
+        confirmLabel = stringResource(if (editMode == "none" || !enforced) R.string.ux_none else R.string.locale_apply),
         statusMessage = status,
         isErrorStatus = isError,
         onConfirm = {
@@ -1382,25 +1423,32 @@ private fun ProtectDocumentDialog(
             }
         },
     ) {
-        DialogSectionLabel("Editing Restrictions")
+        DialogSectionLabel(stringResource(R.string.ux_restrict))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             listOf(
-                "none" to "No Restrictions",
-                "readOnly" to "Read-Only",
-                "comments" to "Comments Only",
-                "trackedChanges" to "Tracked Changes Only",
-                "forms" to "Filling in Forms",
+            "none" to stringResource(R.string.ux_none),
+            "readOnly" to stringResource(R.string.ux_readonly),
+            "comments" to stringResource(R.string.ux_comments),
+            "trackedChanges" to stringResource(R.string.ux_trackedchanges),
+            "forms" to stringResource(R.string.ux_forms),
             ).forEach { (id, lbl) ->
                 DialogChipButton(lbl, editMode == id, { editMode = id })
             }
         }
+        DialogRowLabel(stringResource(when (if (enforced) editMode else "none") {
+            "comments" -> R.string.ux_comments_desc
+            "forms" -> R.string.ux_forms_desc
+            "trackedChanges" -> R.string.ux_tracked_desc
+            "readOnly" -> R.string.ux_readonly_desc
+            else -> R.string.ux_restore_edits
+        }))
         if (editMode != "none") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = enforced, onCheckedChange = { enforced = it })
-                DialogRowLabel("Enforce protection")
+                DialogRowLabel(stringResource(R.string.ux_restrict))
             }
             OutlinedTextField(
                 value = password,
@@ -1823,16 +1871,33 @@ private fun RecoveryPromptDialog(
     callbacks: DialogHostCallbacks,
     onDismiss: () -> Unit,
 ) {
+    var selected by remember(state.recoverableDrafts, state.recoveryError) { mutableStateOf<String?>(null) }
+    state.recoverableDrafts.singleOrNull { it.documentId == selected }?.let { draft ->
+        ConfirmReviewAction(
+            stringResource(R.string.ux_discard),
+            (draft.displayName ?: draft.documentId) + "\n" + AutoRecoverCoordinator.formatSavedTimestamp(draft.savedAtEpochSecs),
+            { selected = null },
+            {
+                selected = null
+                callbacks.onDiscardRecoveryDraft(draft)
+            },
+        )
+    }
     TabletDialogFrame(
-        title = "AutoRecover Drafts",
-        subtitle = "Unsaved drafts were found from a previous session",
+        title = stringResource(R.string.ux_recovery),
+        subtitle = stringResource(R.string.ux_recovery_hint),
         onDismiss = onDismiss,
         confirmLabel = null,
-        dismissLabel = "Dismiss",
+        dismissLabel = stringResource(R.string.ux_keep),
+        statusMessage = state.recoveryError,
+        isErrorStatus = state.recoveryError != null,
+        extraFooterActions = {
+            if (state.recoveryError != null) ActionTextButton(stringResource(R.string.ux_retry), callbacks.onRefreshDrafts)
+        },
     ) {
         StationaryBorderedLazyList(
             height = 240.dp,
-            emptyText = "No recoverable drafts found.",
+            emptyText = state.recoveryError ?: stringResource(R.string.ux_no_drafts),
             isEmpty = state.recoverableDrafts.isEmpty(),
         ) {
             items(state.recoverableDrafts, key = { it.documentId }) { draft ->
@@ -1861,17 +1926,19 @@ private fun RecoveryPromptDialog(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ActionTextButton(
-                            label = "Discard",
-                            onClick = { callbacks.onDiscardRecoveryDraft(draft.documentId) },
+                        label = stringResource(R.string.ux_discard),
+                        enabled = state.recoveryError == null,
+                        onClick = { selected = draft.documentId },
                         )
                         OutlinedButton(
-                            onClick = {
+                        enabled = state.recoveryError == null,
+                        onClick = {
                                 callbacks.onRestoreRecoveryDraft(draft.documentId)
                                 onDismiss()
                             },
                             modifier = Modifier.heightIn(min = 38.dp),
                         ) {
-                            Text("Restore", fontSize = 13.sp, lineHeight = 20.sp)
+                        Text(stringResource(R.string.ux_restore), fontSize = 13.sp, lineHeight = 20.sp)
                         }
                     }
                 }
@@ -2048,3 +2115,20 @@ private fun parseRedactMarkCount(raw: String): Int = runCatching {
     val data = root.optJSONObject("data") ?: root
     data.optJSONArray("marks")?.length() ?: 0
 }.getOrDefault(0)
+
+@Composable
+private fun ConfirmReviewAction(label: String, summary: String, cancel: () -> Unit, confirm: () -> Unit) {
+    val safe = remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = cancel,
+        title = { Text(label) },
+        text = { Text(summary) },
+        dismissButton = {
+            OutlinedButton(onClick = cancel, modifier = Modifier.focusRequester(safe)) {
+                Text(stringResource(R.string.locale_cancel))
+            }
+            LaunchedEffect(Unit) { safe.requestFocus() }
+        },
+        confirmButton = { ActionTextButton(label, confirm) },
+    )
+}

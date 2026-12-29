@@ -21,6 +21,9 @@ pub use self::dialog::{
     resolve_dialog_mnemonic_label, resolve_mnemonic_action,
 };
 
+#[cfg(test)]
+pub(super) mod dispatch;
+#[cfg(not(test))]
 mod dispatch;
 pub use self::dispatch::collect_duplicate_mnemonics_in_locale;
 pub(super) use self::dispatch::{dispatch_dialog_mnemonic, handle_dialog_ctrl_tab};

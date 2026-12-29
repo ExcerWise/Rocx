@@ -1,12 +1,9 @@
 use crate::ProofError;
 
-const WOOORM_RAW_BASE: &str =
-    "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/";
-const LO_RAW_BASE: &str =
-    "https://raw.githubusercontent.com/LibreOffice/dictionaries/79195b017e6d70151337856c59e7d13d311d6630/";
+const WOOORM_RAW_BASE: &str = "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/";
+const LO_RAW_BASE: &str = "https://raw.githubusercontent.com/LibreOffice/dictionaries/79195b017e6d70151337856c59e7d13d311d6630/";
 const ROCX_DICTS_COMMIT: &str = "a75f65a22b559d58d351b2cfb57d65ec809074f4";
-const ROCX_DICTS_RAW_BASE: &str =
-    "https://raw.githubusercontent.com/ExcerWise/rocx-dictionaries/a75f65a22b559d58d351b2cfb57d65ec809074f4/";
+const ROCX_DICTS_RAW_BASE: &str = "https://raw.githubusercontent.com/ExcerWise/rocx-dictionaries/a75f65a22b559d58d351b2cfb57d65ec809074f4/";
 const ALLOWED_CATALOG_URL_PREFIX: &str = "https://raw.githubusercontent.com/";
 
 /// Category of a downloadable extended proofing pack.
@@ -670,7 +667,12 @@ pub fn validate_catalog_url(url: &str) -> Result<(), ProofError> {
             "pack URL `{url}` contains disallowed path or authority characters"
         )));
     }
-    let _ = (WOOORM_RAW_BASE, LO_RAW_BASE, ROCX_DICTS_COMMIT, ROCX_DICTS_RAW_BASE);
+    let _ = (
+        WOOORM_RAW_BASE,
+        LO_RAW_BASE,
+        ROCX_DICTS_COMMIT,
+        ROCX_DICTS_RAW_BASE,
+    );
     Ok(())
 }
 

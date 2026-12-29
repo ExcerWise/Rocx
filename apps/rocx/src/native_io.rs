@@ -571,6 +571,11 @@ use self::save_target_session::{
 mod execute;
 #[cfg(test)]
 pub(crate) use self::execute::build_open_folder_command;
+pub(crate) use self::execute::{
+    batch_export_targets, confined_templates_dir, confined_templates_dir_for_language,
+    display_path_for_master_subdoc, execute_batch_export_approved, open_folder_in_file_manager,
+    resolve_master_subdoc_target,
+};
 pub use self::execute::{
     build_async_file_dialog, build_sdi_args, build_sdi_command, default_batch_export_dir,
     execute_apply_concordance, execute_batch_export, execute_export, execute_import_styles,
@@ -578,10 +583,6 @@ pub use self::execute::{
     execute_open_file_as_copy, execute_open_file_with_retry, execute_replace_image,
     execute_save_as, execute_save_as_detailed, execute_save_direct, execute_save_direct_detailed,
     sdi_spec_from_state, spawn_sdi_window,
-};
-pub(crate) use self::execute::{
-    confined_templates_dir, confined_templates_dir_for_language, display_path_for_master_subdoc,
-    open_folder_in_file_manager, resolve_master_subdoc_target,
 };
 #[cfg(test)]
 use self::execute::{image_mime_for_path, parse_save_outcome};

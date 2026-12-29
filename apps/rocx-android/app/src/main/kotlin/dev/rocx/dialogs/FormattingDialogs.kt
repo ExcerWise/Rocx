@@ -1,5 +1,8 @@
 package dev.rocx.dialogs
 
+import androidx.compose.ui.res.stringResource
+import dev.rocx.R
+import kotlin.math.roundToInt
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -704,97 +707,104 @@ private fun PageSetupDialog(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var preset by remember { mutableStateOf("letter") }
-    var orientation by remember { mutableStateOf("portrait") }
-    var marginTopPt by remember { mutableStateOf("72") }
-    var marginBottomPt by remember { mutableStateOf("72") }
-    var marginLeftPt by remember { mutableStateOf("72") }
-    var marginRightPt by remember { mutableStateOf("72") }
-    var columnsCount by remember { mutableStateOf("1") }
+    var original by remember { mutableStateOf<JSONObject?>(null) }
+    var preset by remember { mutableStateOf("current") }
+    var orientation by remember { mutableStateOf("") }
+    var marginTopPt by remember { mutableStateOf("") }
+    var marginBottomPt by remember { mutableStateOf("") }
+    var marginLeftPt by remember { mutableStateOf("") }
+    var marginRightPt by remember { mutableStateOf("") }
+    var columnsCount by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
-    var isError by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        dispatchCommand("section.readPageSetup", "{}").mapCatching { raw ->
+            val root = JSONObject(raw)
+            val data = root.optJSONObject("data") ?: root
+            orientation = if (data.getInt("width") > data.getInt("height")) "landscape" else "portrait"
+            marginTopPt = (data.getInt("top") / 20.0).toString()
+            marginBottomPt = (data.getInt("bottom") / 20.0).toString()
+            marginLeftPt = (data.getInt("left") / 20.0).toString()
+            marginRightPt = (data.getInt("right") / 20.0).toString()
+            columnsCount = data.getInt("columns").toString()
+            original = data
+        }.onFailure { status = it.message ?: it.toString() }
+    }
+    val patch = original?.let {
+        pageSetupPatch(it, preset, orientation, columnsCount, listOf(marginTopPt, marginBottomPt, marginLeftPt, marginRightPt))
+    }
+    val invalid = original != null && patch == null
     TabletDialogFrame(
-        title = "Page Setup",
-        subtitle = "Paper size, orientation, margins, and columns",
+        title = stringResource(R.string.ux_page),
+        subtitle = stringResource(R.string.ux_paper),
         onDismiss = onDismiss,
-        confirmLabel = "Apply",
-        statusMessage = status,
-        isErrorStatus = isError,
+        confirmLabel = stringResource(R.string.locale_apply),
+        confirmEnabled = !saving && patch != null && patch.length() > 0,
+        statusMessage = if (invalid) stringResource(R.string.ux_invalid_page) else status,
+        isErrorStatus = invalid || status != null,
         onConfirm = {
-            scope.launch {
-                val cmds = buildList {
-                    add("section.pageSize" to JsonPayloadBuilder.obj("preset" to preset))
-                    add("section.orientation" to JsonPayloadBuilder.obj("orientation" to orientation))
-                    add(
-                        "section.margins" to JsonPayloadBuilder.obj(
-                            "topPt" to (marginTopPt.toDoubleOrNull() ?: 72.0),
-                            "bottomPt" to (marginBottomPt.toDoubleOrNull() ?: 72.0),
-                            "leftPt" to (marginLeftPt.toDoubleOrNull() ?: 72.0),
-                            "rightPt" to (marginRightPt.toDoubleOrNull() ?: 72.0),
-                        ),
-                    )
-                    columnsCount.toIntOrNull()?.coerceIn(1, 12)?.let { cols ->
-                        add("section.columns" to JsonPayloadBuilder.obj("count" to cols))
-                    }
-                }
-                val failure = dispatchBatch(dispatchCommand, cmds)
-                if (failure == null) {
-                    onDismiss()
-                } else {
-                    isError = true
-                    status = failure
+            if (!saving && patch != null && patch.length() > 0) {
+                saving = true
+                scope.launch {
+                    dispatchCommand("section.pageSetupExtended", patch.toString())
+                        .onSuccess { onDismiss() }
+                        .onFailure { status = it.message ?: it.toString() }
+                    saving = false
                 }
             }
         },
     ) {
-        DialogSectionLabel("Paper Size")
+        DialogSectionLabel(stringResource(R.string.ux_paper))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            listOf("letter" to "Letter", "a4" to "A4", "legal" to "Legal", "a5" to "A5", "b5" to "B5", "tabloid" to "Tabloid")
+(listOf("current" to (original?.let { "${it.getInt("width") / 20.0} × ${it.getInt("height") / 20.0} pt" } ?: "…")) +
+            listOf("letter" to "Letter", "a4" to "A4", "legal" to "Legal", "a5" to "A5", "b5" to "B5", "tabloid" to "Tabloid").filter { original?.getJSONObject("presets")?.has(it.first) == true })
                 .forEach { (id, lbl) ->
                     DialogChipButton(lbl, preset == id, { preset = id })
                 }
         }
 
-        DialogSectionLabel("Orientation")
+        DialogSectionLabel(stringResource(R.string.ux_orientation))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DialogChipButton("Portrait", orientation == "portrait", { orientation = "portrait" })
-            DialogChipButton("Landscape", orientation == "landscape", { orientation = "landscape" })
+            DialogChipButton(stringResource(R.string.ux_portrait), orientation == "portrait", { orientation = "portrait" })
+            DialogChipButton(stringResource(R.string.ux_landscape), orientation == "landscape", { orientation = "landscape" })
         }
 
-        DialogSectionLabel("Margins (pt, 72 pt = 1 inch)")
-        Row(
+        DialogSectionLabel(stringResource(R.string.ux_margins))
+        FlowRow(
+            maxItemsInEachRow = 2,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedTextField(
                 value = marginTopPt,
                 onValueChange = { marginTopPt = it },
-                label = { Text("Top", lineHeight = 18.sp) },
+                label = { Text(stringResource(R.string.ux_top), lineHeight = 18.sp) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
                 value = marginBottomPt,
                 onValueChange = { marginBottomPt = it },
-                label = { Text("Bottom", lineHeight = 18.sp) },
+                label = { Text(stringResource(R.string.ux_bottom), lineHeight = 18.sp) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
                 value = marginLeftPt,
                 onValueChange = { marginLeftPt = it },
-                label = { Text("Left", lineHeight = 18.sp) },
+                label = { Text(stringResource(R.string.ux_left), lineHeight = 18.sp) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
                 value = marginRightPt,
                 onValueChange = { marginRightPt = it },
-                label = { Text("Right", lineHeight = 18.sp) },
+                label = { Text(stringResource(R.string.ux_right), lineHeight = 18.sp) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
@@ -803,7 +813,7 @@ private fun PageSetupDialog(
         OutlinedTextField(
             value = columnsCount,
             onValueChange = { columnsCount = it },
-            label = { Text("Columns", lineHeight = 18.sp) },
+            label = { Text(stringResource(R.string.ux_columns), lineHeight = 18.sp) },
             singleLine = true,
             modifier = Modifier.width(160.dp),
         )
@@ -1538,3 +1548,48 @@ private fun parseStyleListJson(rawJson: String): List<StyleSummaryItem> = runCat
         }
     }
 }.getOrDefault(emptyList())
+
+internal fun marginTwips(input: String): Int? {
+    val value = input.trim().replace(',', '.')
+    if (!Regex("""(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)""").matches(value)) return null
+    return value.toDoubleOrNull()?.takeIf { it in 0.0..1584.0 }?.let { (it * 20).roundToInt() }
+}
+
+internal fun pageSetupPatch(
+    original: JSONObject,
+    preset: String,
+    orientation: String,
+    count: String,
+    margins: List<String>,
+): JSONObject? {
+    val patch = JSONObject()
+    val cols = count.toIntOrNull()?.takeIf { it in 1..12 } ?: return null
+    val twips = margins.map { marginTwips(it) ?: return null }
+    val paper = original.getJSONObject("presets").optJSONArray(preset)
+    val oldWidth = original.getInt("width")
+    val oldHeight = original.getInt("height")
+    val w = paper?.getInt(0) ?: oldWidth
+    val h = paper?.getInt(1) ?: oldHeight
+    val landscape = orientation == "landscape"
+    val width = if (landscape) maxOf(w, h) else minOf(w, h)
+    val height = if (landscape) minOf(w, h) else maxOf(w, h)
+    if (twips[0] + twips[1] >= height ||
+        twips[2] + twips[3] + original.getInt("gutter") + (cols - 1) * original.optInt("space", 0) >= width
+    ) return null
+    if (landscape != (oldWidth > oldHeight)) patch.put("orientation", orientation)
+    if (paper != null && (width != oldWidth || height != oldHeight)) {
+        patch.put("pageWidthTwips", width).put("pageHeightTwips", height)
+    }
+    listOf("Top", "Bottom", "Left", "Right").forEachIndexed { index, side ->
+        if (twips[index] != original.getInt(side.lowercase())) patch.put("margin${side}Twips", twips[index])
+    }
+    if (cols != original.getInt("columns")) {
+        val columns = JSONObject().put("count", cols).put("separator", original.getBoolean("separator"))
+        if (!original.isNull("space")) columns.put("spaceTwips", original.getInt("space"))
+        patch.put("columns", columns)
+    }
+    if (patch.length() > 0) {
+        patch.put("expectedAnchor", original.getString("anchor")).put("expectedRevision", original.getString("revision"))
+    }
+    return patch
+}

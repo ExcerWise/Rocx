@@ -471,6 +471,41 @@ fn write_docx(path: &std::path::Path, pkg: &OoxmlPackage) {
     std::fs::write(path, bytes).expect("write docx");
 }
 
+#[test]
+fn metadata_only_copy_retains_deletions_and_comments_after_reopening() {
+    let body = r#"<w:p><w:r><w:t>Keep</w:t></w:r><w:del w:id="7" w:author="Alex" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>Pending</w:delText></w:r></w:del></w:p>"#;
+    let mut session =
+        EditorSession::from_package(build_pkg(body, ""), None, SessionConfig::default()).unwrap();
+    exec(&mut session, "doc.setProperties", json!({"creator":"Pat"})).unwrap();
+    exec(&mut session, "comment.create", json!({"text":"First note"})).unwrap();
+    let rev = session.store().revision();
+    let before = session.audit_privacy_metadata();
+    assert_eq!(before.revision_count, 1);
+    let copy = std::env::temp_dir().join(format!(
+        "rocx-metadata-only-{}.docx",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let options = rocx_contracts::PrivacyScrubOptions {
+        strip_core_properties: true,
+        strip_comments: false,
+        accept_and_strip_revisions: false,
+        ..Default::default()
+    };
+    session.export_clean_copy(&copy, &options).unwrap();
+    assert_eq!(session.store().revision(), rev);
+    assert_eq!(session.audit_privacy_metadata(), before);
+    let mut reopened = EditorSession::new_blank(SessionConfig::default()).unwrap();
+    reopened.open_file(&copy).unwrap();
+    let audit = reopened.audit_privacy_metadata();
+    assert_eq!(audit.comment_count, 1);
+    assert_eq!(audit.revision_count, 1);
+    assert_ne!(audit.author.as_deref(), Some("Pat"));
+    std::fs::remove_file(copy).unwrap();
+}
+
 fn assert_privacy_scrub_and_undo_round_trip() {
     let body = r#"<w:p w:rsidR="00AA11BB"><w:r><w:t>Confidential body</w:t></w:r></w:p>"#;
     let pkg = build_pkg(body, "");
@@ -584,8 +619,7 @@ fn privacy_strip_metadata_preserves_accessibility_properties_when_requested() {
         json!({ "preserveAccessibilityProperties": true }),
     ] {
         let mut session = make_session();
-        exec(&mut session, "comment.create", json!({ "text": "Review" }))
-            .expect("create comment");
+        exec(&mut session, "comment.create", json!({ "text": "Review" })).expect("create comment");
         let scrub = exec(&mut session, "privacy.stripMetadata", params).expect("strip metadata");
         assert!(scrub.changed);
         assert_eq!(scrub.data["clearedCoreFields"], json!(1));
@@ -600,7 +634,9 @@ fn privacy_strip_metadata_preserves_accessibility_properties_when_requested() {
             Some("en-US")
         );
         assert!(read_core_properties(session.package()).creator.is_none());
-        assert!(!rocx_store::core_part_has_privacy_metadata(session.package()));
+        assert!(!rocx_store::core_part_has_privacy_metadata(
+            session.package()
+        ));
     }
 }
 
@@ -781,6 +817,43 @@ fn assert_merge3way_and_codecs_round_trip(read_dir: &std::path::Path, write_dir:
         assert!(exp.data["bytes"].as_u64().unwrap_or(0) > 0);
         assert!(out.exists());
     }
+}
+
+#[test]
+fn check_merge_input_validates_missing_corrupt_and_valid_docx_paths() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rocx-check-merge-{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sandbox = crate::PathSandbox::confined(vec![dir.clone()], vec![dir.clone()]);
+    let session = EditorSession::new_blank(SessionConfig {
+        sandbox,
+        ..SessionConfig::default()
+    })
+    .unwrap();
+    assert!(session.check_merge_input("").is_err());
+    assert!(
+        session
+            .check_merge_input(&dir.join("absent.docx").to_string_lossy())
+            .is_err()
+    );
+    let corrupt = dir.join("corrupt.docx");
+    std::fs::write(&corrupt, b"not-a-docx-zip").unwrap();
+    assert!(
+        session
+            .check_merge_input(&corrupt.to_string_lossy())
+            .is_err()
+    );
+    let valid = dir.join("valid.docx");
+    let pkg = build_pkg(
+        r#"<w:p><w:r><w:t>Hello</w:t></w:r></w:p>"#,
+        r#"<w:zoom w:percent="100"/>"#,
+    );
+    std::fs::write(&valid, pkg.to_bytes().unwrap()).unwrap();
+    assert!(session.check_merge_input(&valid.to_string_lossy()).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 mod m20_redaction_paragraph;

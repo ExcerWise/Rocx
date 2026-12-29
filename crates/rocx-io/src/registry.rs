@@ -795,8 +795,7 @@ fn detect_zip_container(bytes: &[u8], hint: Option<FormatId>) -> FormatId {
             hint,
             None | Some(FormatId::Docx | FormatId::Dotx | FormatId::Docm | FormatId::Dotm)
         );
-        if is_ooxml_or_none
-            && (hint.is_none() || matches!(ooxml, FormatId::Docm | FormatId::Dotm))
+        if is_ooxml_or_none && (hint.is_none() || matches!(ooxml, FormatId::Docm | FormatId::Dotm))
         {
             return ooxml;
         }

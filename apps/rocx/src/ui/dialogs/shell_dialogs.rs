@@ -51,7 +51,8 @@ use crate::measurement::{
     format_percent,
 };
 use crate::native_io::{
-    BATCH_EXPORT_FORMATS, FileDialogKind, default_batch_export_dir, execute_batch_export,
+    BATCH_EXPORT_FORMATS, FileDialogKind, batch_export_targets, default_batch_export_dir,
+    execute_batch_export_approved,
 };
 use crate::pack_download::{
     DownloadedPackPayload, UreqPackFetcher, download_and_prepare_pack_filtered,
@@ -586,6 +587,8 @@ struct DocPropsFieldSpec {
 pub struct BatchExportDialogState {
     pub selected_formats: std::collections::BTreeSet<String>,
     pub output_dir: String,
+    pub overwrite: Option<(u64, Vec<std::path::PathBuf>, Vec<std::path::PathBuf>)>,
+    pub report: crate::native_io::BatchExportReport,
     pub validation_error: Option<String>,
 }
 
@@ -596,6 +599,8 @@ impl Default for BatchExportDialogState {
         Self {
             selected_formats,
             output_dir: String::new(),
+            overwrite: None,
+            report: Default::default(),
             validation_error: None,
         }
     }
@@ -617,6 +622,7 @@ impl BatchExportDialogState {
     }
 
     pub fn toggle_format(&mut self, id: &str, checked: bool) {
+        self.overwrite = None;
         if checked {
             self.selected_formats.insert(id.to_owned());
         } else {
@@ -626,6 +632,7 @@ impl BatchExportDialogState {
     }
 
     pub fn select_all(&mut self) {
+        self.overwrite = None;
         for spec in BATCH_EXPORT_FORMATS {
             self.selected_formats.insert(spec.id.to_owned());
         }
@@ -633,6 +640,7 @@ impl BatchExportDialogState {
     }
 
     pub fn clear_all(&mut self) {
+        self.overwrite = None;
         self.selected_formats.clear();
         self.validation_error = None;
     }

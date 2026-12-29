@@ -260,12 +260,7 @@ pub fn resolve_effective_tray(
     pages: &[PageDisplayList],
     cfg: &PrintPipelineConfig,
 ) -> Option<String> {
-    if let Some(explicit) = cfg
-        .tray
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(explicit) = cfg.tray.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         return Some(explicit.to_owned());
     }
     pages

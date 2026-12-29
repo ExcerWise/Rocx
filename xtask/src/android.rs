@@ -197,9 +197,9 @@ where
             "--debug" => set_variant(&mut explicit_variant, AndroidBuildVariant::Debug)?,
             "--release" => set_variant(&mut explicit_variant, AndroidBuildVariant::Release)?,
             "--variant" => {
-                let raw = iter
-                    .next()
-                    .ok_or_else(|| "missing value for `--variant` (expected `debug` or `release`)".to_owned())?;
+                let raw = iter.next().ok_or_else(|| {
+                    "missing value for `--variant` (expected `debug` or `release`)".to_owned()
+                })?;
                 set_variant(&mut explicit_variant, parse_variant_value(raw)?)?;
             }
             "--device" => {
@@ -209,7 +209,10 @@ where
                 if raw.trim().is_empty() {
                     return Err("`--device` serial must not be empty".to_owned());
                 }
-                set_target(&mut opts.target, DeviceTarget::Serial(raw.trim().to_owned()))?;
+                set_target(
+                    &mut opts.target,
+                    DeviceTarget::Serial(raw.trim().to_owned()),
+                )?;
             }
             "--all-devices" => set_target(&mut opts.target, DeviceTarget::All)?,
             "--avd" => {
@@ -227,7 +230,11 @@ where
             "--no-local-release-signing" => opts.local_release_signing = false,
             "--build-only" => opts.build_only = true,
             "--no-launch" => opts.launch = false,
-            other => return Err(format!("unknown `android` argument `{other}`\n\n{ANDROID_HELP}")),
+            other => {
+                return Err(format!(
+                    "unknown `android` argument `{other}`\n\n{ANDROID_HELP}"
+                ));
+            }
         }
     }
 
@@ -318,7 +325,11 @@ fn unescape_java_property_value(raw: &str) -> String {
 /// Resolves `adb` and `emulator` tool paths from an Android SDK root (falling back to `PATH`).
 pub fn resolve_sdk_tools(sdk_root: Option<&Path>, is_windows: bool) -> AndroidSdkTools {
     let adb_name = if is_windows { "adb.exe" } else { "adb" };
-    let emulator_name = if is_windows { "emulator.exe" } else { "emulator" };
+    let emulator_name = if is_windows {
+        "emulator.exe"
+    } else {
+        "emulator"
+    };
 
     if let Some(root) = sdk_root {
         let candidate_adb = root.join("platform-tools").join(adb_name);
@@ -363,10 +374,7 @@ pub fn parse_adb_devices_output(output: &str) -> Vec<AdbDevice> {
     let mut devices = Vec::new();
     for raw_line in output.lines() {
         let line = raw_line.trim();
-        if line.is_empty()
-            || line.starts_with("List of devices")
-            || line.starts_with('*')
-        {
+        if line.is_empty() || line.starts_with("List of devices") || line.starts_with('*') {
             continue;
         }
         let mut parts = line.split_whitespace();
@@ -819,7 +827,11 @@ fn ensure_avd_running(tools: &AndroidSdkTools, avd_name: &str) -> Result<AdbDevi
         .spawn()
         .map_err(|e| format!("failed to launch `{}`: {e}", emulator.display()))?;
 
-    wait_for_avd_boot(&tools.adb, avd_name, Duration::from_secs(AVD_BOOT_TIMEOUT_SECS))
+    wait_for_avd_boot(
+        &tools.adb,
+        avd_name,
+        Duration::from_secs(AVD_BOOT_TIMEOUT_SECS),
+    )
 }
 
 fn wait_for_avd_boot(adb: &Path, avd_name: &str, timeout: Duration) -> Result<AdbDevice, String> {
@@ -851,16 +863,18 @@ fn get_device_prop(adb: &Path, serial: &str, prop: &str) -> Result<String, Strin
         .map_err(|e| format!("failed to query `{prop}` on `{serial}`: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("`adb getprop {prop}` failed on `{serial}`: {stderr}"));
+        return Err(format!(
+            "`adb getprop {prop}` failed on `{serial}`: {stderr}"
+        ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 fn query_device_specs(adb: &Path, serial: &str) -> Result<DeviceSpecs, String> {
     let api_raw = get_device_prop(adb, serial, "ro.build.version.sdk")?;
-    let api_level = api_raw.parse::<u32>().map_err(|e| {
-        format!("could not parse Android API level `{api_raw}` on `{serial}`: {e}")
-    })?;
+    let api_level = api_raw
+        .parse::<u32>()
+        .map_err(|e| format!("could not parse Android API level `{api_raw}` on `{serial}`: {e}"))?;
 
     let abilist_raw = get_device_prop(adb, serial, "ro.product.cpu.abilist")?;
     let mut abis = parse_abi_list(&abilist_raw);
@@ -975,7 +989,15 @@ fn deploy_apk_to_device(
             device.display_label()
         );
         let launch_output = Command::new(adb)
-            .args(["-s", &device.serial, "shell", "am", "start", "-n", &component])
+            .args([
+                "-s",
+                &device.serial,
+                "shell",
+                "am",
+                "start",
+                "-n",
+                &component,
+            ])
             .output()
             .map_err(|e| format!("failed to launch activity via adb: {e}"))?;
         if !launch_output.status.success() {

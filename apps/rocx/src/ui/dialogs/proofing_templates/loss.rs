@@ -29,12 +29,56 @@ pub(in super::super) fn build_recovery_prompt_dialog(
     } else {
         for (idx, draft) in drafts.iter().enumerate() {
             let doc_id = draft.doc_id.clone();
-            let doc_id_del = draft.doc_id.clone();
+            let candidate = draft.clone();
+            let confirm = ws.dialog_host.discard_candidate.as_ref() == Some(draft);
             let w_restore = weak.clone();
             let w_discard = weak.clone();
             let human_time =
                 crate::recovery_bridge::format_epoch_utc_human(draft.timestamp_epoch_secs);
             let mod_txt = fmt_key(cat, "recovery.modifiedAt", &[("time", &human_time)]);
+            let discard_label = if confirm {
+                format!(
+                    "{} · {}?",
+                    cat.translate("compliance.correctDialog.confirm"),
+                    cat.translate("recovery.discardDraft")
+                )
+            } else {
+                cat.translate("recovery.discardDraft")
+            };
+            let cancel_or_restore = if confirm {
+                let mut cancel = Button::new("cancel-discard")
+                    .outline()
+                    .label(cat.translate("common.cancel"));
+                if let Some(focus) = ws.dialog_host.safe_action_focus.as_ref() {
+                    cancel = cancel.track_focus(focus);
+                }
+                cancel
+                    .on_click(move |_, _, app| {
+                        let _ = w_restore.update(app, |view, cx| {
+                            view.dialog_host.discard_candidate = None;
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element()
+            } else {
+                option_pill_with_icon(
+                    SharedString::from(format!("rec-rst-{idx}")),
+                    IconName::RotateCcw,
+                    cat.translate("recovery.restoreDraft"),
+                    true,
+                    cx,
+                )
+                .on_click(move |_, window, app| {
+                    let _ = w_restore.update(app, |view, cx| {
+                        view.dialog_host.discard_candidate = None;
+                        view.restore_recovery_draft(&doc_id, window, cx);
+                        if view.state.chrome.active_dialog == ActiveDialog::None {
+                            close_active_modal(view, window, cx);
+                        }
+                    });
+                })
+                .into_any_element()
+            };
             list = list.child(
                 h_flex()
                     .flex_row_dir(cx)
@@ -59,34 +103,18 @@ pub(in super::super) fn build_recovery_prompt_dialog(
                         h_flex()
                             .flex_row_dir(cx)
                             .gap_2()
+                            .child(cancel_or_restore)
                             .child(
                                 option_pill_with_icon(
-                                    SharedString::from(format!("rec-rst-{idx}")),
-                                    IconName::RotateCcw,
-                                    cat.translate("recovery.restoreDraft"),
-                                    true,
-                                    cx,
-                                )
-                                .on_click(move |_, window, app| {
-                                    let _ = w_restore.update(app, |view, cx| {
-                                        view.restore_recovery_draft(&doc_id, window, cx);
-                                        if view.state.chrome.active_dialog == ActiveDialog::None {
-                                            close_active_modal(view, window, cx);
-                                        }
-                                    });
-                                }),
-                            )
-                            .child(
-                                option_pill_with_icon(
-                                    SharedString::from(format!("rec-dsc-{idx}")),
+                                    SharedString::from(format!("rec-dsc-{idx}-{confirm}")),
                                     IconName::Trash,
-                                    cat.translate("recovery.discardDraft"),
+                                    discard_label,
                                     false,
                                     cx,
                                 )
                                 .on_click(move |_, window, app| {
                                     let _ = w_discard.update(app, |view, cx| {
-                                        view.discard_recovery_draft(&doc_id_del, cx);
+                                        confirm_discard(view, &candidate, confirm, window, cx);
                                         if view.state.chrome.active_dialog == ActiveDialog::None {
                                             close_active_modal(view, window, cx);
                                         }
@@ -97,14 +125,21 @@ pub(in super::super) fn build_recovery_prompt_dialog(
             );
         }
     }
+    body.extend(error_banner(ws.dialog_host.recovery_error.as_deref(), cx));
     body.push(list.into_any_element());
 
-    let footer = dialog_footer_close_only(cat, cx, move |window, app| {
-        let _ = weak.update(app, |view, cx| {
-            view.dismiss_recovery_prompt(cx);
-            close_active_modal(view, window, cx);
-        });
-    });
+    let footer = Button::new("recovery-keep")
+        .outline()
+        .label(cat.translate("recovery.keep"))
+        .on_click(move |_, window, app| {
+            let _ = weak.update(app, |view, cx| {
+                view.dialog_host.discard_candidate = None;
+                view.dialog_host.recovery_error = None;
+                view.dismiss_recovery_prompt(cx);
+                close_active_modal(view, window, cx);
+            });
+        })
+        .into_any_element();
     (body, footer)
 }
 
@@ -249,7 +284,24 @@ pub(super) fn build_save_loss_dialog(
     cat: &Catalog,
     cx: &App,
 ) -> (Vec<AnyElement>, AnyElement) {
-    let intro = fmt_key(cat, spec.body_key, &[("name", spec.target_display_name)]);
+    let intro = if spec.allow_save_as_docx {
+        fmt_key(cat, spec.body_key, &[("name", spec.target_display_name)])
+    } else {
+        fmt_key(
+            cat,
+            "exportLoss.copyBody",
+            &[
+                ("name", spec.target_display_name),
+                (
+                    "format",
+                    &cat.translate(match spec.kind {
+                        SaveLossPromptKind::Markdown => "exportLoss.format.markdown",
+                        SaveLossPromptKind::Odt => "exportLoss.format.odt",
+                    }),
+                ),
+            ],
+        )
+    };
     let mut cat_list = v_flex()
         .w_full()
         .gap_2()
@@ -270,7 +322,11 @@ pub(super) fn build_save_loss_dialog(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(cat.translate(spec.continue_note_key))
+                .child(cat.translate(if spec.allow_save_as_docx {
+                    spec.continue_note_key
+                } else {
+                    "exportLoss.copyNote"
+                }))
                 .into_any_element(),
         ],
     )];
@@ -311,7 +367,11 @@ pub(super) fn build_save_loss_dialog(
         super::super::mnemonics::button_with_mnemonic(
             spec.confirm_id,
             Some('E'),
-            &cat.translate(spec.confirm_key),
+            &cat.translate(if spec.allow_save_as_docx {
+                spec.confirm_key
+            } else {
+                "exportLoss.continueExport"
+            }),
             super::super::mnemonics::current_dialog_show_mnemonics(),
             cx,
         )
@@ -399,7 +459,11 @@ pub(in super::super) fn build_export_loss_dialog(
     };
     let intro = fmt_key(
         cat,
-        "exportLoss.body",
+        if pending.mode == crate::state::ExportLossMode::Export {
+            "exportLoss.copyBody"
+        } else {
+            "exportLoss.body"
+        },
         &[
             ("name", &pending.target_display_name),
             ("format", &pending.format_label),
@@ -452,7 +516,11 @@ pub(in super::super) fn build_export_loss_dialog(
             super::super::mnemonics::button_with_mnemonic(
                 "export-loss-continue",
                 Some('E'),
-                &cat.translate("exportLoss.continueExport"),
+                &cat.translate(if pending.mode == crate::state::ExportLossMode::Export {
+                    "exportLoss.continueExport"
+                } else {
+                    "toolbar.save"
+                }),
                 super::super::mnemonics::current_dialog_show_mnemonics(),
                 cx,
             )
@@ -466,23 +534,25 @@ pub(in super::super) fn build_export_loss_dialog(
                 });
             }),
         )
-        .child(
-            super::super::mnemonics::button_with_mnemonic(
-                "export-loss-docx",
-                Some('S'),
-                &cat.translate("exportLoss.saveAsDocx"),
-                super::super::mnemonics::current_dialog_show_mnemonics(),
-                cx,
-            )
-            .primary()
-            .icon(lucide_15_icon(IconName::Save))
-            .on_click(move |_, window, app| {
-                let _ = w_docx.update(app, |view, cx| {
-                    close_active_modal(view, window, cx);
-                    super::super::run_on_workspace_window(view, cx, |ws, ws_win, ws_cx| {
-                        ws.redirect_pending_export_loss_to_docx(ws_win, ws_cx);
+        .children(
+            (pending.mode != crate::state::ExportLossMode::Export).then(|| {
+                super::super::mnemonics::button_with_mnemonic(
+                    "export-loss-docx",
+                    Some('S'),
+                    &cat.translate("exportLoss.saveAsDocx"),
+                    super::super::mnemonics::current_dialog_show_mnemonics(),
+                    cx,
+                )
+                .primary()
+                .icon(lucide_15_icon(IconName::Save))
+                .on_click(move |_, window, app| {
+                    let _ = w_docx.update(app, |view, cx| {
+                        close_active_modal(view, window, cx);
+                        super::super::run_on_workspace_window(view, cx, |ws, ws_win, ws_cx| {
+                            ws.redirect_pending_export_loss_to_docx(ws_win, ws_cx);
+                        });
                     });
-                });
+                })
             }),
         )
         .into_any_element();
@@ -587,4 +657,55 @@ pub(crate) fn parse_windows_ver_output(output: &str, arch: &str) -> String {
         }
     }
     format!("Windows ({arch})")
+}
+
+pub(in super::super) fn confirm_discard_step(
+    view: &mut AppWorkspaceView,
+    candidate: &crate::recovery_bridge::PendingRecoveryDraft,
+    confirm: bool,
+    cx: &mut Context<AppWorkspaceView>,
+) -> bool {
+    if !view
+        .state
+        .chrome
+        .pending_recovery_drafts
+        .contains(candidate)
+    {
+        return false;
+    }
+    view.dialog_host.recovery_error = None;
+    if !confirm || view.dialog_host.discard_candidate.as_ref() != Some(candidate) {
+        view.dialog_host.discard_candidate = Some(candidate.clone());
+        return true;
+    }
+    view.dialog_host.discard_candidate = None;
+    match crate::recovery_bridge::scan_recoverable_drafts_in_sandbox(
+        &view.state.profile.recovery_dir(),
+        view.state.session.sandbox(),
+    ) {
+        Ok(current) if current.contains(candidate) => {
+            view.discard_recovery_draft(&candidate.doc_id, cx);
+        }
+        Ok(current) => {
+            view.state.chrome.pending_recovery_drafts = current;
+            cx.notify();
+        }
+        Err(err) => {
+            view.dialog_host.recovery_error = Some(err.to_string());
+            cx.notify();
+        }
+    }
+    false
+}
+
+fn confirm_discard(
+    view: &mut AppWorkspaceView,
+    candidate: &crate::recovery_bridge::PendingRecoveryDraft,
+    confirm: bool,
+    window: &mut gpui_kit::Window,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    if confirm_discard_step(view, candidate, confirm, cx) {
+        view.dialog_host.focus_safe_action(window, cx);
+    }
 }

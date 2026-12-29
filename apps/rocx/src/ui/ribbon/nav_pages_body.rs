@@ -526,7 +526,11 @@ pub(super) fn render_nav_find_body(
     cx: &App,
 ) -> AnyElement {
     let total = props.find_matches.len();
-    let counter_text = if total == 0 {
+    let counter_text = if props.find_error.is_some() {
+        String::new()
+    } else if props.find_input.read(cx).text().to_string().is_empty() {
+        cat.translate("navigation.find.idle")
+    } else if total == 0 {
         cat.translate("navigation.find.noResults")
     } else {
         let cur = (props.active_find_index + 1).min(total).to_string();

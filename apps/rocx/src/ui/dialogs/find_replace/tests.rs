@@ -736,3 +736,23 @@ fn find_replace_scope_hides_comment_scopes_when_reviewing_disabled() {
     assert_eq!(eff_shown, FindScope::DocumentAndComments);
     assert_eq!(list_shown.len(), 4);
 }
+
+#[test]
+fn hiding_reviewing_drops_scope_and_author_until_explicitly_reselected() {
+    let mut fr = FindReplaceDialogState::new(true);
+    fr.set_scope(rocx_commands::FindScope::Comments);
+    fr.comment_author = "Alex".into();
+    fr.status_message = Some("3".into());
+    fr.normalize_review_scope(false);
+    fr.normalize_review_scope(true);
+    assert_eq!(fr.scope, rocx_commands::FindScope::ActiveStory);
+    assert!(fr.comment_author.is_empty() && fr.status_message.is_none());
+    for command in [
+        fr.build_find_command(),
+        fr.build_replace_command(),
+        fr.build_replace_all_command(),
+    ] {
+        assert_eq!(command.params["scope"], "activeStory");
+        assert!(command.params.get("commentAuthor").is_none());
+    }
+}

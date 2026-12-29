@@ -776,14 +776,12 @@ impl AppWorkspaceView {
             let folders = &self.state.settings.document_library.folders;
             let roots_match = !self.library_scanned_roots.is_empty()
                 && self.library_scanned_roots.len() == folders.len()
-                && self
-                    .library_scanned_roots
-                    .iter()
-                    .zip(folders.iter())
-                    .all(|(scanned, configured)| {
+                && self.library_scanned_roots.iter().zip(folders.iter()).all(
+                    |(scanned, configured)| {
                         crate::document_library::library_path_eq(&scanned.root_path, configured)
                             && !scanned.unavailable
-                    });
+                    },
+                );
             if roots_match {
                 self.trigger_library_folder_quick_check(cx);
             } else {
@@ -951,8 +949,9 @@ impl AppWorkspaceView {
             let (updated, any_changed, missing, search_paths) = cx
                 .background_executor()
                 .spawn(async move {
-                    let (mut updated, mut any_changed) =
-                        reconcile_library_roots_quick(&previous, &folders, &excluded, &sandbox, &progress);
+                    let (mut updated, mut any_changed) = reconcile_library_roots_quick(
+                        &previous, &folders, &excluded, &sandbox, &progress,
+                    );
                     if progress.cancelled.load(Ordering::Relaxed) {
                         return (Vec::new(), false, Vec::new(), None);
                     }
@@ -966,7 +965,10 @@ impl AppWorkspaceView {
                         true
                     });
                     let search_paths = any_changed
-                        .then(|| (updated.len() > 1).then(|| Arc::new(collect_all_scanned_paths(&updated))))
+                        .then(|| {
+                            (updated.len() > 1)
+                                .then(|| Arc::new(collect_all_scanned_paths(&updated)))
+                        })
                         .flatten();
                     (updated, any_changed, missing, search_paths)
                 })
@@ -1629,7 +1631,10 @@ impl AppWorkspaceView {
 
         let run_weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let outcome = cx.background_executor().spawn(async move { (task.execute)() }).await;
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { (task.execute)() })
+                .await;
             cx.update(|app| {
                 let _ = run_weak.update(app, |view, cx| {
                     if view.library_task_generation != generation {
@@ -1647,12 +1652,10 @@ impl AppWorkspaceView {
                         }) => {
                             view.state.chrome.last_status_banner = Some(message);
                         }
-                        Ok(
-                            rocx_app_core::edition::EditionLibraryTaskResult::DuplicatesFound {
-                                report,
-                                message,
-                            },
-                        ) => {
+                        Ok(rocx_app_core::edition::EditionLibraryTaskResult::DuplicatesFound {
+                            report,
+                            message,
+                        }) => {
                             view.state.chrome.last_status_banner = Some(message);
                             view.state.chrome.document_library.duplicate_report = Some(report);
                         }
@@ -1743,12 +1746,13 @@ impl AppWorkspaceView {
                 action.description = name.to_owned();
             }
             if let Some(meta) = meta_map.get(only) {
-                dialog.values.insert("tags".to_owned(), meta.tags.join(", "));
+                dialog
+                    .values
+                    .insert("tags".to_owned(), meta.tags.join(", "));
                 dialog.values.insert("owner".to_owned(), meta.owner.clone());
-                dialog.values.insert(
-                    "status".to_owned(),
-                    meta.status.clone().unwrap_or_default(),
-                );
+                dialog
+                    .values
+                    .insert("status".to_owned(), meta.status.clone().unwrap_or_default());
                 dialog.values.insert("due".to_owned(), meta.due.clone());
             }
             dialog
@@ -1759,7 +1763,10 @@ impl AppWorkspaceView {
             let cat = catalog(self.state.session.locale());
             if let Some(action) = dialog.action.as_mut() {
                 let desc = cat
-                    .format("documentLibrary.editMetadataMultiHint", &[("count", &count_str)])
+                    .format(
+                        "documentLibrary.editMetadataMultiHint",
+                        &[("count", &count_str)],
+                    )
                     .unwrap_or_else(|_| {
                         format!("Leave blank to keep existing values across {count_str} files.")
                     });

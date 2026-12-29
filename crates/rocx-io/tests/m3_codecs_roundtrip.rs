@@ -2318,7 +2318,10 @@ fn hwpx_rich_docx_roundtrip_determinism_and_auto_detect() {
     };
     let hwpx_a = export_document_to_hwpx(&ctx, &ExportOptions::default()).expect("export hwpx A");
     let hwpx_b = export_document_to_hwpx(&ctx, &ExportOptions::default()).expect("export hwpx B");
-    assert_eq!(hwpx_a.bytes, hwpx_b.bytes, "HWPX export must be deterministic");
+    assert_eq!(
+        hwpx_a.bytes, hwpx_b.bytes,
+        "HWPX export must be deterministic"
+    );
     assert!(sniff_hwpx_zip_magic(&hwpx_a.bytes));
 
     {

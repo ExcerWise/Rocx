@@ -516,17 +516,69 @@ impl MergeDialogState {
         }
     }
 
+    fn inputs(&self) -> [(&'static str, &'static str, &str); 3] {
+        [
+            (
+                "merge.base",
+                "dialogs.merge.baseDocument",
+                self.base_path.trim(),
+            ),
+            (
+                "merge.ours",
+                "dialogs.merge.oursDocument",
+                self.ours_path.trim(),
+            ),
+            (
+                "merge.theirs",
+                "dialogs.merge.theirsDocument",
+                self.theirs_path.trim(),
+            ),
+        ]
+    }
+
+    pub(super) fn missing_input(&self, cat: &Catalog) -> Option<(&'static str, String)> {
+        self.inputs()
+            .into_iter()
+            .find(|(_, _, value)| value.is_empty())
+            .map(|(field, key, _)| {
+                (
+                    field,
+                    format!(
+                        "{} · {}",
+                        cat.translate(key),
+                        cat.translate("dialogs.mediaOle.browseFile")
+                    ),
+                )
+            })
+    }
+
+    pub(super) fn invalid_input(
+        &self,
+        session: &EditorSession,
+        cat: &Catalog,
+    ) -> Option<(&'static str, String)> {
+        self.inputs().into_iter().find_map(|(field, key, value)| {
+            let message = match session.check_merge_input(value) {
+                Ok(()) => return None,
+                Err(error) => format!(
+                    "{} · {} · {}",
+                    cat.translate(key),
+                    cat.translate("compareDocuments.errors.invalidRevised"),
+                    error
+                ),
+            };
+            Some((field, message))
+        })
+    }
+
     /// Validates paths and builds the canonical `compare.merge3Way` command request.
     pub fn build_command(&self, cat: &Catalog) -> Result<CommandRequest, String> {
-        let base = self.base_path.trim();
-        if base.is_empty() {
-            return Err(cat.translate("compareDocuments.errors.invalidOriginal"));
+        if let Some((_, error)) = self.missing_input(cat) {
+            return Err(error);
         }
+        let base = self.base_path.trim();
         let ours = self.ours_path.trim();
         let theirs = self.theirs_path.trim();
-        if ours.is_empty() || theirs.is_empty() {
-            return Err(cat.translate("compareDocuments.fileRequired"));
-        }
 
         let mut map = Map::new();
         map.insert("basePath".to_owned(), Value::String(base.to_owned()));
@@ -608,11 +660,17 @@ pub(crate) fn apply_picked_merge_file(
 pub(super) fn execute_merge_dialog(
     ws: &mut AppWorkspaceView,
     cat: &Catalog,
+    window: &mut Window,
     cx: &mut Context<AppWorkspaceView>,
 ) -> bool {
     let cmd = match ws.dialog_host.merge.build_command(cat) {
         Ok(cmd) => cmd,
         Err(err) => {
+            if let Some((field, _)) = ws.dialog_host.merge.missing_input(cat)
+                && let Some(input) = ws.dialog_host.inputs.get(field)
+            {
+                input.update(cx, |state, c| state.focus(window, c));
+            }
             ws.dialog_host.merge.validation_error = Some(err);
             ws.dialog_host.merge.status_message = None;
             cx.notify();
@@ -621,7 +679,15 @@ pub(super) fn execute_merge_dialog(
     };
 
     if let Err(err) = ws.state.session.execute_command(cmd) {
-        ws.dialog_host.merge.validation_error = Some(err.to_string());
+        let bad = ws.dialog_host.merge.invalid_input(&ws.state.session, cat);
+        ws.dialog_host.merge.validation_error = Some(if let Some((field, message)) = bad {
+            if let Some(input) = ws.dialog_host.inputs.get(field) {
+                input.update(cx, |state, c| state.focus(window, c));
+            }
+            message
+        } else {
+            err.to_string()
+        });
         ws.dialog_host.merge.status_message = None;
         cx.notify();
         return false;
@@ -730,6 +796,10 @@ pub(super) fn build_merge_dialog(
 ) -> (Vec<AnyElement>, AnyElement) {
     let st = &ws.dialog_host.merge;
     let mut items = vec![
+        div()
+            .text_sm()
+            .child(cat.translate("dialogs.merge.explanation"))
+            .into_any_element(),
         form_row(
             cat.translate("dialogs.merge.baseDocument"),
             merge_browse_row(
@@ -871,7 +941,7 @@ pub(super) fn build_merge_dialog(
             let _ = w_ok.update(app, |view, cx| {
                 let locale = view.state.session.locale();
                 let cat = rocx_i18n::catalog(locale);
-                if execute_merge_dialog(view, cat, cx) {
+                if execute_merge_dialog(view, cat, window, cx) {
                     close_active_modal(view, window, cx);
                 }
             });

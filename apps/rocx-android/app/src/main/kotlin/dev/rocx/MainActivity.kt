@@ -121,6 +121,9 @@ object BackNavigationPolicy {
  * Pure Kotlin startup AutoRecover decision helper.
  */
 object RecoveryStartupPlanner {
+    fun verifiedDiscardTarget(draft: AndroidRecoverableDraft, current: List<AndroidRecoverableDraft>): String? =
+        current.singleOrNull { it.documentId == draft.documentId }?.takeIf { it == draft }?.documentId
+
     fun shouldPromptOnStartup(
         draftCount: Int,
         hasActiveSession: Boolean,
@@ -205,6 +208,22 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK) {
             val uri = result.data?.data ?: return@registerForActivityResult
             openUri(uri)
+        }
+    }
+
+    private var recoveryError by mutableStateOf<String?>(null)
+    private var pendingCleanCopy: ByteArray? = null
+    private var preparingCleanCopy = false
+    private val cleanCopyLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val bytes = pendingCleanCopy
+        pendingCleanCopy = null
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null && bytes != null && uri != activeSession?.sourceUri) {
+            lifecycleScope.launch {
+                runCatching { withContext(Dispatchers.IO) { SafDocumentIO.writeDocumentBytes(this@MainActivity, uri, bytes) } }
+                    .onSuccess { pendingSnackbarMessage = getString(R.string.ux_clean) }
+                    .onFailure { pendingSnackbarMessage = it.message }
+            }
         }
     }
 
@@ -568,6 +587,7 @@ class MainActivity : ComponentActivity() {
             supportedImportExtensions = supportedImportExtensions,
             proofingPacks = proofingPacks,
             recoverableDrafts = recoverableDrafts,
+        recoveryError = recoveryError,
             darkUi = darkUi,
             darkCanvas = session?.summary?.darkCanvas == true,
             spreadMode = session?.spreadMode == true,
@@ -624,7 +644,9 @@ class MainActivity : ComponentActivity() {
             activeSession = activeSession?.copy(spreadMode = enabled)
         },
         onRestoreRecoveryDraft = { docId -> restoreRecoveryDraft(docId) },
-        onDiscardRecoveryDraft = { docId -> discardRecoveryDraft(docId) },
+        onDiscardRecoveryDraft = ::discardRecoveryDraft,
+        onRefreshDrafts = { lifecycleScope.launch { refreshDrafts() } },
+        onCleanCopy = ::prepareCleanCopy,
         onSaveAndClose = { saveActiveSession(closeAfterSave = true) },
         onDiscardAndClose = { closeActiveSession() },
         onConfirmLossyFormatSave = { formatId ->
@@ -637,14 +659,10 @@ class MainActivity : ComponentActivity() {
     )
 
     private fun checkStartupRecoveryDrafts() {
-        val rt = runtime ?: return
         lifecycleScope.launch {
-            val drafts = withContext(Dispatchers.IO) {
-                runCatching {
-                    AutoRecoverCoordinator.listDrafts(rt, AutoRecoverCoordinator.recoveryDir(this@MainActivity))
-                }.getOrDefault(emptyList())
-            }
-            recoverableDrafts = drafts
+            refreshDrafts()
+            val drafts = recoverableDrafts
+            if (recoveryError != null && activeDialog == null) activeDialog = ActiveTabletDialog.RecoveryPrompt
             if (RecoveryStartupPlanner.shouldPromptOnStartup(
                     draftCount = drafts.size,
                     hasActiveSession = activeSession != null,
@@ -667,9 +685,7 @@ class MainActivity : ComponentActivity() {
                     buildActiveSession(rt, doc, sourceUri = null)
                 }
                 replaceActiveSession(nextSession)
-                recoverableDrafts = withContext(Dispatchers.IO) {
-                    runCatching { AutoRecoverCoordinator.listDrafts(rt, recoveryDir) }.getOrDefault(emptyList())
-                }
+                refreshDrafts()
                 activeDialog = null
                 pendingSnackbarMessage = "Recovered draft"
             } catch (t: Throwable) {
@@ -680,17 +696,65 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun discardRecoveryDraft(documentId: String) {
+    private fun discardRecoveryDraft(draft: AndroidRecoverableDraft) {
         val rt = runtime ?: return
+        if (draft !in recoverableDrafts) return
         lifecycleScope.launch {
-            val recoveryDir = AutoRecoverCoordinator.recoveryDir(this@MainActivity)
-            val remaining = withContext(Dispatchers.IO) {
-                runCatching { AutoRecoverCoordinator.discardDraft(rt, recoveryDir, documentId) }
-                runCatching { AutoRecoverCoordinator.listDrafts(rt, recoveryDir) }.getOrDefault(emptyList())
+            val directory = AutoRecoverCoordinator.recoveryDir(this@MainActivity)
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val current = AutoRecoverCoordinator.listDrafts(rt, directory)
+                    val documentId = requireNotNull(RecoveryStartupPlanner.verifiedDiscardTarget(draft, current))
+                    AutoRecoverCoordinator.discardDraft(rt, directory, documentId)
+                }
+            }.onFailure {
+                recoveryError = getString(R.string.ux_discard) + " · " + it.message
+                return@launch
             }
-            recoverableDrafts = remaining
-            if (remaining.isEmpty() && activeDialog is ActiveTabletDialog.RecoveryPrompt) {
-                activeDialog = null
+            refreshDrafts()
+        }
+    }
+
+    private suspend fun refreshDrafts() {
+        val rt = runtime ?: return
+        runCatching {
+            withContext(Dispatchers.IO) {
+                AutoRecoverCoordinator.listDrafts(rt, AutoRecoverCoordinator.recoveryDir(this@MainActivity))
+            }
+        }.onSuccess {
+            recoveryError = null
+            recoverableDrafts = it
+            if (it.isEmpty() && activeDialog is ActiveTabletDialog.RecoveryPrompt) activeDialog = null
+        }.onFailure {
+            recoveryError = getString(R.string.ux_recovery) + " · " + it.message
+        }
+    }
+
+    private fun prepareCleanCopy(payload: String) {
+        if (preparingCleanCopy || pendingCleanCopy != null) return
+        val session = activeSession ?: return
+        val rt = runtime ?: return
+        preparingCleanCopy = true
+        lifecycleScope.launch {
+            try {
+                pendingCleanCopy = withContext(Dispatchers.IO) {
+                    val copy = rt.openDocumentBytes(
+                        bytes = session.doc.exportToBytes("docx"), displayName = "clean.docx",
+                        extensionHint = "docx", elevated = false, skipEmbeddedMedia = false,
+                    )
+                    try {
+                        copy.executeCommand("privacy.stripMetadata", payload)
+                        copy.exportToBytes("docx")
+                    } finally {
+                        copy.close()
+                    }
+                }
+                cleanCopyLauncher.launch(SafDocumentIO.createSaveAsDocumentIntent("clean", "docx"))
+            } catch (error: Exception) {
+                pendingCleanCopy = null
+                pendingSnackbarMessage = error.message
+            } finally {
+                preparingCleanCopy = false
             }
         }
     }

@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::errors::{StoreError, StoreRejection};
 use crate::namespaces::{PrefixTag, RELS_NS, XmlNamespace};
-use crate::xml::NamespaceBinding;
 use crate::opc::{CONTENT_TYPE_KEYMAP_CUSTOMIZATIONS, REL_TYPE_KEYMAP_CUSTOMIZATIONS, TargetMode};
 use crate::opc_names::{part_name_key, rels_part_for};
 use crate::package::OoxmlPackage;
@@ -18,6 +17,7 @@ use crate::package_edit::{add_relationship, ensure_part, remove_part, remove_rel
 use crate::tree::{
     ElementMeta, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart,
 };
+use crate::xml::NamespaceBinding;
 
 const DEFAULT_CUSTOMIZATIONS_PATH: &str = "word/customizations.xml";
 const DEFAULT_CUSTOMIZATIONS_TARGET: &str = "customizations.xml";
@@ -152,7 +152,9 @@ fn collect_style_acds(root: &OoxmlElement) -> BTreeMap<String, String> {
                 continue;
             };
             let based_on = wne_attr(acd, "fciBasedOn").unwrap_or("");
-            if !based_on.eq_ignore_ascii_case("Style") && !based_on.eq_ignore_ascii_case("ApplyStyleName") {
+            if !based_on.eq_ignore_ascii_case("Style")
+                && !based_on.eq_ignore_ascii_case("ApplyStyleName")
+            {
                 continue;
             }
             if let Some(arg) = wne_attr(acd, "argValue")
@@ -165,7 +167,10 @@ fn collect_style_acds(root: &OoxmlElement) -> BTreeMap<String, String> {
     map
 }
 
-fn keymap_target_style(keymap: &OoxmlElement, style_acds: &BTreeMap<String, String>) -> Option<String> {
+fn keymap_target_style(
+    keymap: &OoxmlElement,
+    style_acds: &BTreeMap<String, String>,
+) -> Option<String> {
     for child in &keymap.children {
         let Some(ce) = child.as_element() else {
             continue;
@@ -331,9 +336,8 @@ fn filter_keymaps_and_acds(
                 if is_wne(km, "keymap") && wne_attr(km, "kcmSecondary").is_none() {
                     let target_style = keymap_target_style(km, &style_acds);
                     let km_kcm = wne_attr(km, "kcmPrimary").and_then(parse_kcm_hex);
-                    let conflicts_chord = kcm_primary.is_some()
-                        && km_kcm == kcm_primary
-                        && target_style.is_some();
+                    let conflicts_chord =
+                        kcm_primary.is_some() && km_kcm == kcm_primary && target_style.is_some();
                     let matches_style = target_style.as_deref() == Some(style_id);
                     if matches_style || conflicts_chord {
                         for acd_ref in km.children.iter().filter_map(OoxmlNode::as_element) {
@@ -497,7 +501,9 @@ pub fn upsert_style_shortcut(
     let updated_part = OoxmlPart {
         part_id: part_id.clone(),
         content_type: CONTENT_TYPE_KEYMAP_CUSTOMIZATIONS.to_owned(),
-        root: part.root.with_children(sort_tcg_children(next_tcg_children)),
+        root: part
+            .root
+            .with_children(sort_tcg_children(next_tcg_children)),
     };
     let unchanged = pkg
         .part(&part_id)

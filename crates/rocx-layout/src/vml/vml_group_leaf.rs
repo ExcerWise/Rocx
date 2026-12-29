@@ -76,9 +76,8 @@ pub(super) fn resolve_vml_group_root<'a, 'b>(
         .is_some_and(|z| z < 0);
     let (rel_h, coord_h, rel_v, coord_v) = parse_vml_anchors_with_fallback(group, &props, 0.0, 0.0);
     let wrap_kind = parse_vml_wrap_kind(group);
-    let layout_in_cell = attr_ci(group, "allowincell").is_none_or(|v| {
-        !matches!(v.trim().to_ascii_lowercase().as_str(), "f" | "false" | "0")
-    });
+    let layout_in_cell = attr_ci(group, "allowincell")
+        .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "f" | "false" | "0"));
 
     Some(VmlResolvedShape {
         unrotated_w: width_pt,
@@ -537,9 +536,8 @@ pub(crate) fn resolve_vml_pict_shape<'a, 'b>(
     let (rel_h, coord_h, rel_v, coord_v) =
         parse_vml_anchors_with_fallback(shape, &props, geom.default_left, geom.default_top);
     let wrap_kind = parse_vml_wrap_kind(shape);
-    let layout_in_cell = attr_ci(shape, "allowincell").is_none_or(|v| {
-        !matches!(v.trim().to_ascii_lowercase().as_str(), "f" | "false" | "0")
-    });
+    let layout_in_cell = attr_ci(shape, "allowincell")
+        .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "f" | "false" | "0"));
 
     Some(VmlResolvedShape {
         unrotated_w: width_pt,

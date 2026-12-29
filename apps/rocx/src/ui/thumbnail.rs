@@ -45,11 +45,21 @@ impl AppWorkspaceView {
         }
     }
 
-    pub(super) fn sync_find_matches(&mut self, doc_id: DocumentId, rev: RevisionId) {
+    pub(in crate::ui) fn sync_find_matches(&mut self, doc_id: DocumentId, rev: RevisionId) {
+        if !self
+            .state
+            .chrome
+            .feature_visibility
+            .is_enabled(crate::feature_groups::FeatureGroup::Reviewing)
+        {
+            self.find_search_comments = false;
+            self.dialog_host.find_replace.normalize_review_scope(false);
+        }
         let q = self.find_query.clone();
         let key = (
             doc_id,
             rev,
+            self.state.session.selection().story().clone(),
             q.clone(),
             self.find_match_case,
             self.find_whole_word,

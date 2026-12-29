@@ -293,11 +293,9 @@ impl AndroidDocumentHandle {
         let mut guard = self.lock_state()?;
         let page_index = req.page_index as usize;
         let _ = guard.session.ensure_layout()?;
-        let layout_arc = guard
-            .session
-            .cached_layout()
-            .cloned()
-            .ok_or_else(|| AndroidFfiError::internal("cached layout unavailable after ensure_layout"))?;
+        let layout_arc = guard.session.cached_layout().cloned().ok_or_else(|| {
+            AndroidFfiError::internal("cached layout unavailable after ensure_layout")
+        })?;
         if page_index >= layout_arc.pages.len() {
             return Err(AndroidFfiError::invalid_input(format!(
                 "page index {} out of bounds (page count {})",
@@ -308,7 +306,9 @@ impl AndroidDocumentHandle {
 
         let paint_opts = build_paint_options(&mut guard.session, &layout_arc)?;
         let rev = guard.session.snapshot().revision;
-        let _ = guard.paint_cache.sync_revision_arc(rev, &layout_arc, &paint_opts);
+        let _ = guard
+            .paint_cache
+            .sync_revision_arc(rev, &layout_arc, &paint_opts);
 
         let DocumentState {
             ref session,
@@ -371,9 +371,11 @@ impl AndroidDocumentHandle {
             ));
         }
         let mut guard = self.lock_state()?;
-        let hit = guard
-            .session
-            .hit_test(page_index as usize, Point::new(x_pt, y_pt), HitTestScope::All)?;
+        let hit = guard.session.hit_test(
+            page_index as usize,
+            Point::new(x_pt, y_pt),
+            HitTestScope::All,
+        )?;
         let Some(hit) = hit else {
             return Ok(None);
         };
@@ -527,7 +529,8 @@ impl AndroidDocumentHandle {
         y_pt: f64,
     ) -> Result<AndroidSelectionState, AndroidFfiError> {
         let mut guard = self.lock_state()?;
-        let state = drag_selection_handle(&mut guard.session, is_start_handle, page_index, x_pt, y_pt)?;
+        let state =
+            drag_selection_handle(&mut guard.session, is_start_handle, page_index, x_pt, y_pt)?;
         guard.invalidate_caches();
         Ok(state)
     }
@@ -615,7 +618,9 @@ impl AndroidDocumentHandle {
     }
 
     /// Projects Classic Word compact icon toolbars (`Standard`, `Formatting`).
-    pub fn classic_toolbars_projection(&self) -> Result<Vec<AndroidClassicToolbar>, AndroidFfiError> {
+    pub fn classic_toolbars_projection(
+        &self,
+    ) -> Result<Vec<AndroidClassicToolbar>, AndroidFfiError> {
         let guard = self.lock_state()?;
         Ok(classic_toolbars_projection(&guard.session))
     }
@@ -716,7 +721,8 @@ impl AndroidDocumentHandle {
         let doc_id = guard.session.document_id().clone();
         let revision = guard.session.snapshot().revision;
         let display_name = guard.session.lifecycle().display_name.as_deref();
-        let meta = store.write_snapshot(&doc_id, revision, guard.session.package(), display_name)?;
+        let meta =
+            store.write_snapshot(&doc_id, revision, guard.session.package(), display_name)?;
         Ok(serde_json::json!({
             "documentId": doc_id.as_str(),
             "generation": meta.generation,
@@ -779,7 +785,9 @@ fn build_tile_key(page_index: usize, content_hash: u64, req: &AndroidTileRequest
     ] {
         mixed = mixed.wrapping_mul(0x0100_0000_01b3) ^ word;
     }
-    let scale_key_milli = (req.scale_factor * 1000.0).round().clamp(1.0, f64::from(u32::MAX)) as u32;
+    let scale_key_milli = (req.scale_factor * 1000.0)
+        .round()
+        .clamp(1.0, f64::from(u32::MAX)) as u32;
     let col = u16::try_from(req.origin_x_px / req.width_px.max(1)).unwrap_or(u16::MAX);
     let row = u16::try_from(req.origin_y_px / req.height_px.max(1)).unwrap_or(u16::MAX);
     TileKey {
@@ -788,7 +796,10 @@ fn build_tile_key(page_index: usize, content_hash: u64, req: &AndroidTileRequest
         scale_key_milli,
         col,
         row,
-        clip_y_band_px: (req.origin_y_px, req.origin_y_px.saturating_add(req.height_px)),
+        clip_y_band_px: (
+            req.origin_y_px,
+            req.origin_y_px.saturating_add(req.height_px),
+        ),
     }
 }
 
@@ -821,7 +832,9 @@ fn parse_format_id(raw: &str) -> Result<FormatId, AndroidFfiError> {
     let trimmed = raw.trim().to_ascii_lowercase();
     let trimmed = trimmed.strip_prefix('.').unwrap_or(&trimmed);
     match trimmed {
-        "" => Err(AndroidFfiError::invalid_input("format_id must not be empty")),
+        "" => Err(AndroidFfiError::invalid_input(
+            "format_id must not be empty",
+        )),
         "docx" => Ok(FormatId::Docx),
         "dotx" => Ok(FormatId::Dotx),
         "docm" => Ok(FormatId::Docm),

@@ -225,6 +225,9 @@ impl DialogWindowView {
             && !ev.keystroke.modifiers.alt
         {
             let dialog = self.dialog;
+            if !allows_background_enter(dialog) {
+                return;
+            }
             let is_modeless = self.is_modeless_edition;
             self.workspace.update(cx, |ws, ws_cx| {
                 if is_modeless {
@@ -319,6 +322,7 @@ impl Render for DialogWindowView {
             .into_any_element();
 
         let footer_row = h_flex()
+            .flex_wrap()
             .flex_row_dir(cx)
             .items_center()
             .justify_between()
@@ -354,4 +358,26 @@ impl Render for DialogWindowView {
                     .child(footer_row),
             )
     }
+}
+
+pub(super) fn allows_background_enter(dialog: ActiveDialog) -> bool {
+    !matches!(
+        dialog,
+        ActiveDialog::MailMerge
+            | ActiveDialog::ZoteroCitation
+            | ActiveDialog::ZoteroPrefs
+            | ActiveDialog::ZoteroUnlinkConfirm
+            | ActiveDialog::PrivacyInspector
+            | ActiveDialog::Redaction
+            | ActiveDialog::RecoveryPrompt
+            | ActiveDialog::BatchExport
+            | ActiveDialog::UnsavedChangesPrompt
+            | ActiveDialog::MarkdownSaveLossPrompt
+            | ActiveDialog::OdtSaveLossPrompt
+            | ActiveDialog::ExportLossPrompt
+            | ActiveDialog::ConvertToMasterPrompt
+            | ActiveDialog::ConvertToMasterDocument
+            | ActiveDialog::LibraryBatchRename
+            | ActiveDialog::MultiOpenPrompt
+    )
 }

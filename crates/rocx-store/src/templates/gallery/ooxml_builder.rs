@@ -8,11 +8,11 @@ use crate::namespaces::{
     RELS_NS, WML_NS, XSI_NS,
 };
 use crate::opc::{
-    CONTENT_TYPE_CORE_PROPERTIES, CONTENT_TYPE_FOOTER, CONTENT_TYPE_HEADER,
-    CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES,
-    CONTENT_TYPE_TEMPLATE_MAIN, CONTENT_TYPE_THEME, REL_TYPE_CORE_PROPERTIES, REL_TYPE_FOOTER,
-    REL_TYPE_HEADER, REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
-    REL_TYPE_STYLES, REL_TYPE_THEME, write_zip_deterministic,
+    CONTENT_TYPE_CORE_PROPERTIES, CONTENT_TYPE_FOOTER, CONTENT_TYPE_HEADER, CONTENT_TYPE_NUMBERING,
+    CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, CONTENT_TYPE_TEMPLATE_MAIN,
+    CONTENT_TYPE_THEME, REL_TYPE_CORE_PROPERTIES, REL_TYPE_FOOTER, REL_TYPE_HEADER,
+    REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES,
+    REL_TYPE_THEME, write_zip_deterministic,
 };
 use crate::xml_util::{escape_xml, escape_xml_attr};
 
@@ -139,9 +139,7 @@ impl ScriptFontProfile {
         } else {
             latin
         };
-        format!(
-            r#"<w:rFonts w:ascii="{latin}" w:eastAsia="{ea}" w:hAnsi="{latin}" w:cs="{cs}"/>"#
-        )
+        format!(r#"<w:rFonts w:ascii="{latin}" w:eastAsia="{ea}" w:hAnsi="{latin}" w:cs="{cs}"/>"#)
     }
 }
 
@@ -299,7 +297,10 @@ pub fn build_para(opts: &ParaOptions<'_>, runs_xml: &str, script: &ScriptFontPro
         ppr.push_str("</w:pBdr>");
     }
     if let Some(fill) = opts.shading_fill {
-        let _ = write!(ppr, r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#);
+        let _ = write!(
+            ppr,
+            r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#
+        );
     }
     if script.is_rtl {
         ppr.push_str("<w:bidi/>");
@@ -776,7 +777,10 @@ pub fn build_footer_xml(
     if script.is_rtl {
         ppr.push_str("<w:bidi/>");
     }
-    let _ = write!(ppr, r#"<w:spacing w:before="60" w:after="0"/><w:jc w:val="{jc}"/>"#);
+    let _ = write!(
+        ppr,
+        r#"<w:spacing w:before="60" w:after="0"/><w:jc w:val="{jc}"/>"#
+    );
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}"><w:p><w:pPr>{ppr}</w:pPr>{runs}</w:p></w:ftr>"#
@@ -888,9 +892,15 @@ pub fn assemble_dotx_zip(parts: &DotxPackageParts<'_>) -> Result<Vec<u8>, StoreE
             "word/_rels/document.xml.rels".to_owned(),
             doc_rels_xml.as_bytes(),
         ),
-        ("word/document.xml".to_owned(), parts.document_xml.as_bytes()),
+        (
+            "word/document.xml".to_owned(),
+            parts.document_xml.as_bytes(),
+        ),
         ("word/styles.xml".to_owned(), parts.styles_xml.as_bytes()),
-        ("word/settings.xml".to_owned(), parts.settings_xml.as_bytes()),
+        (
+            "word/settings.xml".to_owned(),
+            parts.settings_xml.as_bytes(),
+        ),
         (
             "word/theme/theme1.xml".to_owned(),
             parts.theme_xml.as_bytes(),

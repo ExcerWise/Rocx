@@ -255,7 +255,7 @@ pub(super) fn confirm_non_form_dialog(
             }
         }
         ActiveDialog::MergeDocuments => {
-            if compare_dialog::execute_merge_dialog(ws, cat, cx) {
+            if compare_dialog::execute_merge_dialog(ws, cat, window, cx) {
                 ws.state.chrome.active_dialog = ActiveDialog::None;
                 ws.dialog_host.mounted_dialog = ActiveDialog::None;
                 cx.notify();
@@ -290,10 +290,14 @@ pub(super) fn confirm_non_form_dialog(
             false
         }
         ActiveDialog::PrivacyInspector => {
-            privacy_dialogs::execute_privacy_strip_dialog(ws, cat, cx);
+            privacy_dialogs::execute_privacy_strip_dialog(ws, cat, window, cx);
             false
         }
-        ActiveDialog::Redaction => false,
+        ActiveDialog::MailMerge
+        | ActiveDialog::ZoteroCitation
+        | ActiveDialog::ZoteroPrefs
+        | ActiveDialog::ZoteroUnlinkConfirm
+        | ActiveDialog::Redaction => false,
         ActiveDialog::RecoveryPrompt => ws.state.chrome.pending_recovery_drafts.is_empty(),
         ActiveDialog::MarkdownSaveLossPrompt => {
             let allow_docx =

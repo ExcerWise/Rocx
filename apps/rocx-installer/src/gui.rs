@@ -192,9 +192,9 @@ impl InstallerWizardState {
             (WizardStep::Welcome, _) => WizardStep::Options,
             (WizardStep::Options, WizardAction::Uninstall) => WizardStep::Result,
             (WizardStep::Options, _) => WizardStep::Associations,
-            (WizardStep::Associations, _)
-            | (WizardStep::Progress, _)
-            | (WizardStep::Result, _) => WizardStep::Result,
+            (WizardStep::Associations, _) | (WizardStep::Progress, _) | (WizardStep::Result, _) => {
+                WizardStep::Result
+            }
         }
     }
 

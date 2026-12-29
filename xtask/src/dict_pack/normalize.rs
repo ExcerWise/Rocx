@@ -107,7 +107,8 @@ pub fn extract_lexc_stems(lexc: &str) -> Vec<String> {
         }
         if let Some(name) = line.strip_prefix("LEXICON") {
             let sec = name.trim();
-            skip_section = sec.eq_ignore_ascii_case("Root") || sec.eq_ignore_ascii_case("Punctuation");
+            skip_section =
+                sec.eq_ignore_ascii_case("Root") || sec.eq_ignore_ascii_case("Punctuation");
             continue;
         }
         if line.starts_with("Multichar_Symbols") || line.starts_with("Definitions") {
@@ -425,20 +426,21 @@ pub fn strip_wikitext_markup(raw: &str) -> String {
         rest = &after[end + 2..];
     }
     out.push_str(rest);
-    out.replace("'''", " ").replace("''", " ").replace("==", " ")
+    out.replace("'''", " ")
+        .replace("''", " ")
+        .replace("==", " ")
 }
 
 fn strip_wiki_table_attrs(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for line in input.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("{|")
-            || trimmed.starts_with("|}")
-            || trimmed.starts_with("|-")
-        {
+        if trimmed.starts_with("{|") || trimmed.starts_with("|}") || trimmed.starts_with("|-") {
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix('|').or_else(|| trimmed.strip_prefix('!'))
+        if let Some(rest) = trimmed
+            .strip_prefix('|')
+            .or_else(|| trimmed.strip_prefix('!'))
             && let Some((_, cell)) = rest.split_once('|')
         {
             out.push_str(cell);
@@ -489,7 +491,9 @@ fn strip_xml_tags(input: &str) -> String {
 /// Cleans raw lexicon strings or prose extracts and inserts valid orthographic words into `out`.
 pub fn collect_clean_words(raw: &str, policy: CleanPolicy, out: &mut BTreeSet<String>) {
     let without_glosses = strip_bracketed_glosses(raw);
-    for segment in without_glosses.split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '/' | '~' | '|')) {
+    for segment in without_glosses
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '/' | '~' | '|'))
+    {
         if segment.starts_with('*') || segment.contains('=') {
             continue;
         }
@@ -523,7 +527,22 @@ fn trim_outer_punctuation(raw: &str, allow_initial_apostrophe: bool) -> &str {
     let mut s = raw.trim_end_matches(|ch: char| {
         matches!(
             ch,
-            '.' | ':' | '!' | '?' | '"' | '“' | '”' | '«' | '»' | '-' | '–' | '—' | '\'' | '’' | '‘' | '`' | '*'
+            '.' | ':'
+                | '!'
+                | '?'
+                | '"'
+                | '“'
+                | '”'
+                | '«'
+                | '»'
+                | '-'
+                | '–'
+                | '—'
+                | '\''
+                | '’'
+                | '‘'
+                | '`'
+                | '*'
         )
     });
     s = s.trim_start_matches(|ch: char| {
@@ -532,7 +551,20 @@ fn trim_outer_punctuation(raw: &str, allow_initial_apostrophe: bool) -> &str {
         }
         matches!(
             ch,
-            '.' | ':' | '!' | '?' | '"' | '“' | '”' | '«' | '»' | '-' | '–' | '—' | '‘' | '`' | '*'
+            '.' | ':'
+                | '!'
+                | '?'
+                | '"'
+                | '“'
+                | '”'
+                | '«'
+                | '»'
+                | '-'
+                | '–'
+                | '—'
+                | '‘'
+                | '`'
+                | '*'
         )
     });
     // Strip unbalanced quote-style apostrophes only when followed by uppercase or very short noise.
@@ -592,7 +624,8 @@ pub fn is_valid_orthographic_word(word: &str, policy: CleanPolicy) -> bool {
     {
         return false;
     }
-    word.chars().all(|ch| is_allowed_orthographic_char(ch, policy))
+    word.chars()
+        .all(|ch| is_allowed_orthographic_char(ch, policy))
 }
 
 fn is_allowed_orthographic_char(ch: char, policy: CleanPolicy) -> bool {
@@ -636,11 +669,67 @@ fn is_common_latin_accent_or_mark(ch: char) -> bool {
             | '\u{0303}'
             | '\u{0304}'
             | '\u{0308}'
-            | 'á' | 'à' | 'â' | 'ã' | 'ä' | 'é' | 'è' | 'ê' | 'ẽ' | 'ë' | 'í' | 'ì' | 'î' | 'ĩ' | 'ï'
-            | 'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'ú' | 'ù' | 'û' | 'ũ' | 'ü' | 'ý' | 'ỹ' | 'ÿ'
-            | 'ñ' | 'ç' | 'ű' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' | 'É' | 'È' | 'Ê' | 'Ẽ' | 'Ë'
-            | 'Í' | 'Ì' | 'Î' | 'Ĩ' | 'Ï' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' | 'Ú' | 'Ù' | 'Û' | 'Ũ'
-            | 'Ü' | 'Ý' | 'Ỹ' | 'Ñ' | 'Ç' | 'Ű'
+            | 'á'
+            | 'à'
+            | 'â'
+            | 'ã'
+            | 'ä'
+            | 'é'
+            | 'è'
+            | 'ê'
+            | 'ẽ'
+            | 'ë'
+            | 'í'
+            | 'ì'
+            | 'î'
+            | 'ĩ'
+            | 'ï'
+            | 'ó'
+            | 'ò'
+            | 'ô'
+            | 'õ'
+            | 'ö'
+            | 'ú'
+            | 'ù'
+            | 'û'
+            | 'ũ'
+            | 'ü'
+            | 'ý'
+            | 'ỹ'
+            | 'ÿ'
+            | 'ñ'
+            | 'ç'
+            | 'ű'
+            | 'Á'
+            | 'À'
+            | 'Â'
+            | 'Ã'
+            | 'Ä'
+            | 'É'
+            | 'È'
+            | 'Ê'
+            | 'Ẽ'
+            | 'Ë'
+            | 'Í'
+            | 'Ì'
+            | 'Î'
+            | 'Ĩ'
+            | 'Ï'
+            | 'Ó'
+            | 'Ò'
+            | 'Ô'
+            | 'Õ'
+            | 'Ö'
+            | 'Ú'
+            | 'Ù'
+            | 'Û'
+            | 'Ũ'
+            | 'Ü'
+            | 'Ý'
+            | 'Ỹ'
+            | 'Ñ'
+            | 'Ç'
+            | 'Ű'
     )
 }
 
@@ -653,13 +742,78 @@ fn is_na_extended_latin_char(ch: char) -> bool {
             | '\u{0323}'
             | '\u{0328}'
             | '\u{0331}'
-            | 'æ' | 'ø' | 'å' | 'Æ' | 'Ø' | 'Å' | 'ĸ'
-            | 'ą' | 'ę' | 'į' | 'ǫ' | 'ų' | 'Ą' | 'Ę' | 'Į' | 'Ǫ' | 'Ų'
-            | 'ł' | 'Ł' | 'ɬ'
-            | 'č' | 'š' | 'ž' | 'ȟ' | 'ǧ' | 'ǩ' | 'ǰ' | 'Č' | 'Š' | 'Ž' | 'Ȟ' | 'Ǧ' | 'Ǩ'
-            | 'ā' | 'ē' | 'ī' | 'ō' | 'ū' | 'ȳ' | 'Ā' | 'Ē' | 'Ī' | 'Ō' | 'Ū' | 'Ȳ'
-            | 'ŋ' | 'Ŋ' | 'ə' | 'Ə' | 'ƛ' | 'ʷ' | 'ʸ' | 'ᶻ'
-            | 'ḍ' | 'Ḍ' | 'ḥ' | 'Ḥ' | 'ṣ' | 'Ṣ' | 'ṭ' | 'Ṭ' | 'ȧ' | 'Ȧ' | 'ė' | 'Ė' | 'ȯ'
-            | 'Ȯ' | 'ḣ' | 'Ḣ' | 'ḵ' | 'Ḵ' | 'ẍ' | 'Ẍ'
+            | 'æ'
+            | 'ø'
+            | 'å'
+            | 'Æ'
+            | 'Ø'
+            | 'Å'
+            | 'ĸ'
+            | 'ą'
+            | 'ę'
+            | 'į'
+            | 'ǫ'
+            | 'ų'
+            | 'Ą'
+            | 'Ę'
+            | 'Į'
+            | 'Ǫ'
+            | 'Ų'
+            | 'ł'
+            | 'Ł'
+            | 'ɬ'
+            | 'č'
+            | 'š'
+            | 'ž'
+            | 'ȟ'
+            | 'ǧ'
+            | 'ǩ'
+            | 'ǰ'
+            | 'Č'
+            | 'Š'
+            | 'Ž'
+            | 'Ȟ'
+            | 'Ǧ'
+            | 'Ǩ'
+            | 'ā'
+            | 'ē'
+            | 'ī'
+            | 'ō'
+            | 'ū'
+            | 'ȳ'
+            | 'Ā'
+            | 'Ē'
+            | 'Ī'
+            | 'Ō'
+            | 'Ū'
+            | 'Ȳ'
+            | 'ŋ'
+            | 'Ŋ'
+            | 'ə'
+            | 'Ə'
+            | 'ƛ'
+            | 'ʷ'
+            | 'ʸ'
+            | 'ᶻ'
+            | 'ḍ'
+            | 'Ḍ'
+            | 'ḥ'
+            | 'Ḥ'
+            | 'ṣ'
+            | 'Ṣ'
+            | 'ṭ'
+            | 'Ṭ'
+            | 'ȧ'
+            | 'Ȧ'
+            | 'ė'
+            | 'Ė'
+            | 'ȯ'
+            | 'Ȯ'
+            | 'ḣ'
+            | 'Ḣ'
+            | 'ḵ'
+            | 'Ḵ'
+            | 'ẍ'
+            | 'Ẍ'
     )
 }

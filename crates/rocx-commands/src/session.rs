@@ -645,8 +645,8 @@ pub struct EditorSession {
     audit_sink: Option<Arc<dyn AuditSink>>,
     query_cache: Mutex<SessionQueryCache>,
     master_expansion: MasterExpansionState,
-    master_expansion_undo: VecDeque<MasterExpansionState>,
-    master_expansion_redo: VecDeque<MasterExpansionState>,
+    master_expansion_undo: VecDeque<SessionHistoryEntry>,
+    master_expansion_redo: VecDeque<SessionHistoryEntry>,
     last_master_history_group: Option<(StoryScope, HistoryGroup)>,
     mail_merge: SessionMailMergeState,
     zotero_config: ZoteroConfig,
@@ -771,8 +771,8 @@ struct SessionMutationBackup {
     proof_languagetool_config: LanguageToolConfig,
     sandbox: PathSandbox,
     master_expansion: MasterExpansionState,
-    master_expansion_undo: VecDeque<MasterExpansionState>,
-    master_expansion_redo: VecDeque<MasterExpansionState>,
+    master_expansion_undo: VecDeque<SessionHistoryEntry>,
+    master_expansion_redo: VecDeque<SessionHistoryEntry>,
     last_master_history_group: Option<(StoryScope, HistoryGroup)>,
     mail_merge: SessionMailMergeState,
     zotero_config: ZoteroConfig,
@@ -843,6 +843,14 @@ struct ImeCommitOps<'a> {
     pending_opentype: Option<&'a OpenTypeFeatureSettings>,
     pending_variations: Option<&'a [FontVariationCoord]>,
     tracked: Option<&'a TrackedAuthoringConfig>,
+}
+
+/// Session data associated with one store history step. Only a successful
+/// redaction application consumes marks. Ordinary edits leave this list empty.
+#[derive(Clone, Debug)]
+struct SessionHistoryEntry {
+    master: MasterExpansionState,
+    applied_marks: Vec<RedactionMark>,
 }
 
 #[cfg(test)]

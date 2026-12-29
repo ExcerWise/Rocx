@@ -212,11 +212,13 @@ fn transform_grayscale(cmd: &DisplayCommand, cache: &mut RasterCache) -> Display
             image: convert_raster_grayscale(image, cache),
             opacity: *opacity,
         },
-        DisplayCommand::FillPathBrush(fill) => DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
-            path: fill.path.clone(),
-            fill_rule: fill.fill_rule,
-            brush: convert_brush_grayscale(&fill.brush, cache),
-        })),
+        DisplayCommand::FillPathBrush(fill) => {
+            DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+                path: fill.path.clone(),
+                fill_rule: fill.fill_rule,
+                brush: convert_brush_grayscale(&fill.brush, cache),
+            }))
+        }
         DisplayCommand::StrokePathBrush(stroke) => {
             DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
                 path: stroke.path.clone(),
@@ -357,7 +359,11 @@ fn transform_black_text_fill_brush(fill: &BrushFillPath) -> Option<DisplayComman
             }
         }
         PaintBrush::LinearGradient { stops, .. } | PaintBrush::RadialGradient { stops, .. } => {
-            if !stops.is_empty() && stops.iter().all(|s| is_opaque_or_translucent_white(s.color)) {
+            if !stops.is_empty()
+                && stops
+                    .iter()
+                    .all(|s| is_opaque_or_translucent_white(s.color))
+            {
                 Some(DisplayCommand::FillPathBrush(Box::new(fill.clone())))
             } else if is_small_vector_mark(&fill.path) {
                 Some(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {

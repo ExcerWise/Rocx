@@ -62,7 +62,10 @@ fn decode_hex_nibble(byte: u8) -> Result<u8, FontError> {
     }
 }
 
-pub(crate) fn validate_and_xor_odttf_header(guid: &str, bytes: &[u8]) -> Result<Vec<u8>, FontError> {
+pub(crate) fn validate_and_xor_odttf_header(
+    guid: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, FontError> {
     if bytes.len() > MAX_EMBEDDED_FONT_BYTES {
         return Err(FontError::ResourceLimitExceeded(format!(
             "embedded ODTTF payload ({} bytes) exceeds MAX_EMBEDDED_FONT_BYTES ({MAX_EMBEDDED_FONT_BYTES})",

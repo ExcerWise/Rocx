@@ -18,10 +18,6 @@ pub use authoring::{TrackedAuthoringConfig, TrackedAuthoringEngine};
 pub use comments::{
     CommentAnchorSpec, CommentEntry, CommentService, CommentThread, RichCommentDraft,
 };
-pub use rocx_store::{
-    CommentListKind, CommentListMarker, CommentMention, CommentReaction, CommentRichParagraph,
-    CommentRichSpan, CommentRunStyle, CommentTaskState,
-};
 pub use compare::{CompareOptions, CompareOutcome, CompareStats, compare_packages};
 pub use error::ReviewError;
 pub use inventory::{ChangeAtom, ChangeGroup, RevisionInventory, RevisionNavigator};
@@ -34,5 +30,9 @@ pub use merge::{MergeOptions, MergeOutcome, MergeStats, merge_packages};
 pub use resolve::{
     ResolutionReport, accept_all_filtered, accept_change_group, reject_all_filtered,
     reject_change_group,
+};
+pub use rocx_store::{
+    CommentListKind, CommentListMarker, CommentMention, CommentReaction, CommentRichParagraph,
+    CommentRichSpan, CommentRunStyle, CommentTaskState,
 };
 pub use time::{current_utc_iso8601, format_utc_iso8601};

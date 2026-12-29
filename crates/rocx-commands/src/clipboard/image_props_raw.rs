@@ -123,9 +123,8 @@ fn extract_raw_wrap_polygon(wrap_el: &RawXmlElement) -> Option<Vec<(i64, i64)>> 
 }
 
 fn extract_raw_wrap(ce: &RawXmlElement) -> Option<DrawingWrap> {
-    let wrap_text = || {
-        raw_unprefixed_attr(ce, "wrapText").map_or(DrawingWrapText::BothSides, parse_wrap_text)
-    };
+    let wrap_text =
+        || raw_unprefixed_attr(ce, "wrapText").map_or(DrawingWrapText::BothSides, parse_wrap_text);
     match ce.local_name.as_ref() {
         "wrapTopAndBottom" => Some(DrawingWrap::TopAndBottom),
         "wrapSquare" => Some(DrawingWrap::Square {
@@ -328,12 +327,10 @@ fn read_raw_image_adjust_ext(
 
 fn pct_to_offset_i16(raw: &str) -> Option<i16> {
     let val = parse_pct_1000(raw)?;
-    Some(
-        (f64::from(val) / 1000.0).round().clamp(
-            f64::from(ImageEffectsSpec::MIN_OFFSET),
-            f64::from(ImageEffectsSpec::MAX_OFFSET),
-        ) as i16,
-    )
+    Some((f64::from(val) / 1000.0).round().clamp(
+        f64::from(ImageEffectsSpec::MIN_OFFSET),
+        f64::from(ImageEffectsSpec::MAX_OFFSET),
+    ) as i16)
 }
 
 fn apply_raw_blip_child(

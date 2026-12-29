@@ -198,9 +198,7 @@ fn run_fixture_cases(
                         env.timeout,
                     ));
                 }
-                let base_ref = base_pdf_cache
-                    .as_ref()
-                    .expect("baseline cache initialized");
+                let base_ref = base_pdf_cache.as_ref().expect("baseline cache initialized");
                 run_single_case(
                     env.state,
                     &mut cached_orig_schema,
@@ -268,8 +266,8 @@ pub fn load_resumed_cases(path: &Path) -> Result<BTreeMap<String, CaseResult>, S
     if !path.is_file() {
         return Ok(BTreeMap::new());
     }
-    let file = File::open(path)
-        .map_err(|err| format!("open resume log `{}`: {err}", path.display()))?;
+    let file =
+        File::open(path).map_err(|err| format!("open resume log `{}`: {err}", path.display()))?;
     let reader = BufReader::new(file);
     let mut map = BTreeMap::new();
     for line in reader.lines() {
@@ -356,7 +354,11 @@ fn resolve_engines(opts: &FidelityOptions) -> Result<Vec<EngineHandle>, String> 
 
 /// Returns the canonical staging path used when rendering both baseline and roundtrip files
 /// so document `FILENAME` / `FILENAME \p` fields evaluate identically.
-pub fn staged_eval_path(work_root: &Path, fixture: &DiscoveredFixture, engine: EngineKind) -> PathBuf {
+pub fn staged_eval_path(
+    work_root: &Path,
+    fixture: &DiscoveredFixture,
+    engine: EngineKind,
+) -> PathBuf {
     let slug = sanitize_slug(&fixture.id);
     let raw_name = fixture
         .path
@@ -635,7 +637,10 @@ fn run_single_case(
                 ctx,
                 &key,
                 start,
-                format!("roundtrip render ({}) failed: {err}", ctx.engine.kind.as_str()),
+                format!(
+                    "roundtrip render ({}) failed: {err}",
+                    ctx.engine.kind.as_str()
+                ),
             );
         }
         let schema = if ctx.opts.schema_check {
@@ -723,7 +728,14 @@ fn evaluate_visual_and_build(
 
     let rendered_base = match &base_cache.rendered {
         Ok(base) => base,
-        Err(err) => return failed_case(ctx, key, start, format!("baseline visual prep failed: {err}")),
+        Err(err) => {
+            return failed_case(
+                ctx,
+                key,
+                start,
+                format!("baseline visual prep failed: {err}"),
+            );
+        }
     };
     let mut visual = match compare_pdf_against_baseline(
         rendered_base,

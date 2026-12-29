@@ -109,10 +109,14 @@ impl AndroidAppRuntime {
     pub fn new_blank_document(&self) -> Result<Arc<AndroidDocumentHandle>, AndroidFfiError> {
         let cfg = self.build_session_config();
         if self.hooks.mandatory_template().is_some() {
-            return Err(AndroidFfiError::invalid_input("managed template required for new documents"));
+            return Err(AndroidFfiError::invalid_input(
+                "managed template required for new documents",
+            ));
         }
         let mut session = EditorSession::new_blank(cfg)?;
-        self.hooks.prepare_new_document(&mut session).map_err(AndroidFfiError::internal)?;
+        self.hooks
+            .prepare_new_document(&mut session)
+            .map_err(AndroidFfiError::internal)?;
         self.apply_runtime_policies(&mut session)?;
         Ok(Arc::new(AndroidDocumentHandle::new(session)))
     }
@@ -361,8 +365,8 @@ impl AndroidAppRuntime {
         let mut loader = SandboxedDocumentLoader::with_transport(transport_adapter);
         hooks.configure_sandbox_loader(&mut loader);
 
-        let adapted_sink: Option<Arc<dyn AuditSink>> =
-            audit_sink.map(|sink| Arc::new(AndroidAuditSinkAdapter::new(sink)) as Arc<dyn AuditSink>);
+        let adapted_sink: Option<Arc<dyn AuditSink>> = audit_sink
+            .map(|sink| Arc::new(AndroidAuditSinkAdapter::new(sink)) as Arc<dyn AuditSink>);
 
         Ok(Self {
             profile,
@@ -402,12 +406,20 @@ impl AndroidAppRuntime {
         if !effective.require_audit_logging {
             session.set_audit_sink(guard.audit_sink.clone());
         }
-        effective.disabled_commands.extend(guard.policy.disabled_commands.iter().cloned());
-        effective.disabled_export_formats.extend(guard.policy.disabled_export_formats.iter().cloned());
+        effective
+            .disabled_commands
+            .extend(guard.policy.disabled_commands.iter().cloned());
+        effective
+            .disabled_export_formats
+            .extend(guard.policy.disabled_export_formats.iter().cloned());
         effective.block_external_network |= guard.policy.block_external_network;
         effective.require_audit_logging |= guard.policy.require_audit_logging;
-        effective.locked_watermark = effective.locked_watermark.or_else(|| guard.policy.locked_watermark.clone());
-        effective.mandatory_template_path = effective.mandatory_template_path.or_else(|| guard.policy.mandatory_template_path.clone());
+        effective.locked_watermark = effective
+            .locked_watermark
+            .or_else(|| guard.policy.locked_watermark.clone());
+        effective.mandatory_template_path = effective
+            .mandatory_template_path
+            .or_else(|| guard.policy.mandatory_template_path.clone());
         session.set_policy(effective);
         Ok(())
     }

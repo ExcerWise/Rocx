@@ -157,9 +157,9 @@ fn comment_balloons_scale_page_and_paint_non_overlapping_right_margin_cards() {
     )
     .expect("paint on");
     let cmds = &on[0].commands;
-    let has_scale = cmds.iter().any(|c| {
-        matches!(c, DisplayCommand::PushTransform(a) if (a.as_coeffs()[0] - 0.76).abs() < 0.05)
-    });
+    let has_scale = cmds.iter().any(
+        |c| matches!(c, DisplayCommand::PushTransform(a) if (a.as_coeffs()[0] - 0.76).abs() < 0.05),
+    );
     assert!(has_scale, "expected uniform markup page scale transform");
 
     let has_connector = cmds
@@ -234,10 +234,10 @@ fn show_comment_balloons_is_noop_when_document_has_no_comments() {
 fn rich_comment_balloons_layout_and_paint_lists_formatting_hyperlinks_tasks_and_header_anchor() {
     use rocx_store::{
         CONTENT_TYPE_COMMENTS, CONTENT_TYPE_COMMENTS_EXTENDED, CONTENT_TYPE_COMMENTS_EXTENSIBLE,
-        CONTENT_TYPE_COMMENTS_IDS, CONTENT_TYPE_HEADER, CONTENT_TYPE_PEOPLE, RELS_NS,
-        REL_TYPE_COMMENTS, REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_COMMENTS_EXTENSIBLE,
-        REL_TYPE_COMMENTS_IDS, REL_TYPE_HEADER, REL_TYPE_HYPERLINK, REL_TYPE_PEOPLE, W14_NS,
-        W15_NS, W16CEX_NS, W16CID_NS,
+        CONTENT_TYPE_COMMENTS_IDS, CONTENT_TYPE_HEADER, CONTENT_TYPE_PEOPLE, REL_TYPE_COMMENTS,
+        REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_COMMENTS_EXTENSIBLE, REL_TYPE_COMMENTS_IDS,
+        REL_TYPE_HEADER, REL_TYPE_HYPERLINK, REL_TYPE_PEOPLE, RELS_NS, W14_NS, W15_NS, W16CEX_NS,
+        W16CID_NS,
     };
 
     let ct = format!(
@@ -364,7 +364,10 @@ fn rich_comment_balloons_layout_and_paint_lists_formatting_hyperlinks_tasks_and_
     let bytes = write_zip_deterministic(&[
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes()),
         ("word/header1.xml".to_owned(), hdr_xml.as_bytes()),
         ("word/styles.xml".to_owned(), styles.as_bytes()),

@@ -600,6 +600,8 @@ pub(super) fn exec_redact_apply_to_document(
     let plan = build_redact_apply_plan(session)?;
     let applied_ops = apply_redact_plan_atomically(session, &plan, replacement)?;
     if applied_ops > 0 {
+        // Text offsets no longer describe the original content once it is replaced.
+        session.consume_applied_marks(&plan.applied_marks);
         session.normalize_selection_after_mutation();
         if let Some(selected_drawing) = session.selection().selected_drawing() {
             let story = session.selection().story();
@@ -645,13 +647,18 @@ pub(super) fn build_redact_apply_plan(session: &EditorSession) -> Result<RedactP
                     u32_to_usize(utf16_start),
                     u32_to_usize(utf16_end),
                 );
+                if ranges.is_empty() {
+                    plan.unremovable_nodes.push(paragraph_id.0);
+                    continue;
+                }
+                plan.applied_marks.insert(mark.id);
                 plan.para_ranges
                     .entry((story, paragraph_id))
                     .or_default()
                     .extend(ranges);
             }
             RedactionTarget::BlockNode { part_id, node_id } => {
-                collect_block_redact_target(session, &part_id, node_id, &mut plan);
+                collect_block_redact_target(session, &part_id, node_id, mark.id, &mut plan);
             }
         }
     }
@@ -662,6 +669,7 @@ pub(super) fn collect_block_redact_target(
     session: &EditorSession,
     part_id: &PartId,
     node_id: NodeId,
+    mark_id: u64,
     plan: &mut RedactPlan,
 ) {
     let Some(story) = story_scope_for_part_id(session.package(), part_id) else {
@@ -678,6 +686,9 @@ pub(super) fn collect_block_redact_target(
     };
     match elem.kind {
         NodeKind::Paragraph => {
+            // Consume text targets so a later Apply cannot redact replacement text.
+            // Removed objects retain their IDs for stale-target reporting.
+            plan.applied_marks.insert(mark_id);
             plan.whole_paragraphs.insert((story, node_id));
         }
         NodeKind::Table | NodeKind::TableRow => {

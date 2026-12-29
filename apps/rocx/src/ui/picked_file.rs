@@ -194,6 +194,7 @@ impl AppWorkspaceView {
                     .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
             }
             Err(err) => {
+                self.dialog_host.recovery_error = Some(err.to_string());
                 self.state.chrome.last_status_banner = Some(err.to_string());
             }
         }
@@ -217,6 +218,7 @@ impl AppWorkspaceView {
                 }
             }
             Err(err) => {
+                self.dialog_host.recovery_error = Some(err.to_string());
                 self.state.chrome.last_status_banner = Some(err.to_string());
             }
         }
@@ -250,8 +252,14 @@ impl AppWorkspaceView {
             };
         let cat = rocx_i18n::catalog(self.state.session.locale());
         let title = open_dialog_title(kind, cat);
-        let dialog =
-            build_async_file_dialog(kind, &title, default_dir.as_deref(), None, Some(window));
+        let dialog = build_async_file_dialog(
+            self.state.session.locale(),
+            kind,
+            &title,
+            default_dir.as_deref(),
+            None,
+            Some(window),
+        );
         let fut = dialog.pick_file();
         let win_handle = window.window_handle();
         let weak = cx.entity().downgrade();
@@ -284,8 +292,14 @@ impl AppWorkspaceView {
         let default_dir = default_open_dir_for_kind(&self.state, kind);
         let cat = rocx_i18n::catalog(self.state.session.locale());
         let title = open_dialog_title(kind, cat);
-        let dialog =
-            build_async_file_dialog(kind, &title, default_dir.as_deref(), None, Some(window));
+        let dialog = build_async_file_dialog(
+            self.state.session.locale(),
+            kind,
+            &title,
+            default_dir.as_deref(),
+            None,
+            Some(window),
+        );
         let fut = dialog.pick_files();
         let win_handle = window.window_handle();
         let weak = cx.entity().downgrade();
@@ -478,14 +492,15 @@ impl AppWorkspaceView {
                 )
             });
         }
-        let title = if as_template {
-            "Save As Template"
+        let title = rocx_i18n::catalog(self.state.session.locale()).translate(if as_template {
+            "desktop.saveAsTemplate"
         } else {
-            "Save As"
-        };
+            "desktop.fileSaveAs"
+        });
         let dialog = build_async_file_dialog(
+            self.state.session.locale(),
             target.kind,
-            title,
+            &title,
             target.directory.as_deref(),
             Some(&target.file_name),
             Some(window),
@@ -534,6 +549,7 @@ impl AppWorkspaceView {
         };
         let title = cat.translate(title_key);
         let dialog = build_async_file_dialog(
+            self.state.session.locale(),
             target.kind,
             &title,
             target.directory.as_deref(),
@@ -576,6 +592,7 @@ impl AppWorkspaceView {
         let cat = rocx_i18n::catalog(self.state.session.locale());
         let title = cat.translate("nativeDialog.exportRedactedPdf");
         let dialog = build_async_file_dialog(
+            self.state.session.locale(),
             FileDialogKind::ExportRedactedPdf,
             &title,
             target.directory.as_deref(),
@@ -613,8 +630,10 @@ impl AppWorkspaceView {
         self.async_file_dialog_active = true;
         let default_dir = default_open_dir_for_kind(&self.state, FileDialogKind::ExtractMedia);
         let dialog = build_async_file_dialog(
+            self.state.session.locale(),
             FileDialogKind::ExtractMedia,
-            "Extract Embedded Copy",
+            &rocx_i18n::catalog(self.state.session.locale())
+                .translate("dialogs.mediaOle.extractButton"),
             default_dir.as_deref(),
             Some(default_filename),
             Some(window),

@@ -13,8 +13,8 @@ use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
 use rocx_layout::{BlockBox, DocumentLayout, LayoutOptions, layout_document_full};
 use rocx_store::{
     CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS,
-    OPC_RELS_NS, OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
-    write_zip_deterministic,
+    OPC_RELS_NS, OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES,
+    WML_NS, write_zip_deterministic,
 };
 
 fn build_pkg(doc_xml: &str, styles_xml: &str, settings_xml: &str) -> OoxmlPackage {
@@ -56,9 +56,15 @@ fn build_pkg(doc_xml: &str, styles_xml: &str, settings_xml: &str) -> OoxmlPackag
         ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes().to_vec()),
         ("word/styles.xml".to_owned(), styles_xml.as_bytes().to_vec()),
-        ("word/settings.xml".to_owned(), settings_xml.as_bytes().to_vec()),
+        (
+            "word/settings.xml".to_owned(),
+            settings_xml.as_bytes().to_vec(),
+        ),
     ];
-    let refs: Vec<(String, &[u8])> = entries.iter().map(|(k, v)| (k.clone(), v.as_slice())).collect();
+    let refs: Vec<(String, &[u8])> = entries
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_slice()))
+        .collect();
     let bytes = write_zip_deterministic(&refs).expect("zip");
     OoxmlPackage::from_bytes(&bytes, &ResourceLimits::default())
         .expect("parse")
@@ -78,7 +84,12 @@ fn default_settings() -> &'static str {
 <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#
 }
 
-fn layout_with_opts(doc_xml: &str, styles_xml: &str, settings_xml: &str, opts: &LayoutOptions<'_>) -> DocumentLayout {
+fn layout_with_opts(
+    doc_xml: &str,
+    styles_xml: &str,
+    settings_xml: &str,
+    opts: &LayoutOptions<'_>,
+) -> DocumentLayout {
     let pkg = build_pkg(doc_xml, styles_xml, settings_xml);
     let registry = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
     let measurer = ShapedTextMeasurer::new(registry);
@@ -127,13 +138,29 @@ fn frame_pr_inheritance_merges_attributes_and_groups_consecutive_paragraphs() {
     let page = &layout.pages[0];
 
     // Framed paragraphs must be emitted inside a positioned floating anchor, NOT as raw full-width body blocks.
-    assert_eq!(page.floating_anchors.len(), 1, "consecutive matching framePr paragraphs must group into one floating frame");
+    assert_eq!(
+        page.floating_anchors.len(),
+        1,
+        "consecutive matching framePr paragraphs must group into one floating frame"
+    );
     let frame = &page.floating_anchors[0];
     // w=6480 twips = 324pt, hAnchor="page", xAlign="center" on 612pt page => x0 = (612 - 324)/2 = 144.0pt
-    assert!((frame.rect.width() - 324.0).abs() < 1.0, "expected width 324pt, got {}", frame.rect.width());
-    assert!((frame.rect.x0 - 144.0).abs() < 1.0, "expected centered x0=144pt, got {}", frame.rect.x0);
+    assert!(
+        (frame.rect.width() - 324.0).abs() < 1.0,
+        "expected width 324pt, got {}",
+        frame.rect.width()
+    );
+    assert!(
+        (frame.rect.x0 - 144.0).abs() < 1.0,
+        "expected centered x0=144pt, got {}",
+        frame.rect.x0
+    );
     let db = frame.drawing.as_ref().expect("frame drawing payload");
-    assert_eq!(db.textbox_blocks.len(), 2, "both framed paragraphs should be grouped inside the frame");
+    assert_eq!(
+        db.textbox_blocks.len(),
+        2,
+        "both framed paragraphs should be grouped inside the frame"
+    );
 
     // Normal body paragraph must be positioned below frame.rect.y1 + vSpace (240 twips = 12pt) because wrap="notBeside".
     assert_eq!(page.columns[0].blocks.len(), 1);
@@ -199,8 +226,17 @@ fn trailing_page_break_before_section_change_does_not_create_blank_page() {
   </w:body>
 </w:document>"#
     );
-    let layout_a = layout_with_opts(&doc_a, default_styles(), default_settings(), &LayoutOptions::default());
-    assert_eq!(layout_a.pages.len(), 2, "pattern A must produce 2 pages, not 3");
+    let layout_a = layout_with_opts(
+        &doc_a,
+        default_styles(),
+        default_settings(),
+        &LayoutOptions::default(),
+    );
+    assert_eq!(
+        layout_a.pages.len(),
+        2,
+        "pattern A must produce 2 pages, not 3"
+    );
     assert!(layout_a.pages[0].width_pt > layout_a.pages[0].height_pt);
     assert!(layout_a.pages[1].height_pt > layout_a.pages[1].width_pt);
 
@@ -216,8 +252,17 @@ fn trailing_page_break_before_section_change_does_not_create_blank_page() {
   </w:body>
 </w:document>"#
     );
-    let layout_b = layout_with_opts(&doc_b, default_styles(), default_settings(), &LayoutOptions::default());
-    assert_eq!(layout_b.pages.len(), 2, "pattern B must produce 2 pages, not 3");
+    let layout_b = layout_with_opts(
+        &doc_b,
+        default_styles(),
+        default_settings(),
+        &LayoutOptions::default(),
+    );
+    assert_eq!(
+        layout_b.pages.len(),
+        2,
+        "pattern B must produce 2 pages, not 3"
+    );
     assert!((layout_b.pages[0].width_pt - 250.0).abs() < 1.0);
     assert!((layout_b.pages[1].width_pt - 400.0).abs() < 1.0);
 }
@@ -248,7 +293,11 @@ fn trailing_empty_sect_pr_after_large_space_after_stays_on_section_page() {
 </w:document>"#
     );
     let layout = layout_with_opts(&doc, &styles, default_settings(), &LayoutOptions::default());
-    assert_eq!(layout.pages.len(), 2, "trailing empty sectPr para must not spill to phantom sec0 page");
+    assert_eq!(
+        layout.pages.len(),
+        2,
+        "trailing empty sectPr para must not spill to phantom sec0 page"
+    );
     assert!(layout.pages[0].width_pt > layout.pages[0].height_pt);
     assert!(layout.pages[1].height_pt > layout.pages[1].width_pt);
 }
@@ -263,7 +312,12 @@ fn default_section_size_respects_a4_override_when_pg_sz_absent() {
   </w:body>
 </w:document>"#
     );
-    let letter = layout_with_opts(&doc, default_styles(), default_settings(), &LayoutOptions::default());
+    let letter = layout_with_opts(
+        &doc,
+        default_styles(),
+        default_settings(),
+        &LayoutOptions::default(),
+    );
     assert!((letter.pages[0].width_pt - 612.0).abs() < 0.5);
     assert!((letter.pages[0].height_pt - 792.0).abs() < 0.5);
 

@@ -2067,8 +2067,14 @@ mod pdf_export {
         let joined = streams.join("\n");
         let cm_count = joined.split_whitespace().filter(|t| *t == "cm").count();
         let bt_count = joined.split_whitespace().filter(|t| *t == "BT").count();
-        assert!(cm_count >= 3, "expected >=3 per-glyph cm transforms, got {cm_count}");
-        assert!(bt_count >= 3, "expected >=3 CID text blocks, got {bt_count}");
+        assert!(
+            cm_count >= 3,
+            "expected >=3 per-glyph cm transforms, got {cm_count}"
+        );
+        assert!(
+            bt_count >= 3,
+            "expected >=3 CID text blocks, got {bt_count}"
+        );
     }
 
     #[test]
@@ -2108,9 +2114,18 @@ mod pdf_export {
         assert!(pdf_bytes.starts_with(b"%PDF-1."));
         assert!(pdf_bytes.windows(5).any(|w| w == b"%%EOF"));
         let extracted = extract_pdf_text_via_cmaps(&pdf_bytes);
-        assert!(extracted.contains("basetxt"), "missing ruby base in PDF: {extracted:?}");
-        assert!(extracted.contains("rubytxt"), "missing ruby rt in PDF: {extracted:?}");
-        assert!(extracted.contains("MarkWord"), "missing emphasis text in PDF: {extracted:?}");
+        assert!(
+            extracted.contains("basetxt"),
+            "missing ruby base in PDF: {extracted:?}"
+        );
+        assert!(
+            extracted.contains("rubytxt"),
+            "missing ruby rt in PDF: {extracted:?}"
+        );
+        assert!(
+            extracted.contains("MarkWord"),
+            "missing emphasis text in PDF: {extracted:?}"
+        );
     }
 
     #[test]
@@ -2354,12 +2369,24 @@ mod pdf_export {
         let zip_bytes = write_zip_deterministic(&[
             ("[Content_Types].xml".to_owned(), ct.as_bytes()),
             ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
-            ("word/diagrams/_rels/data1.xml.rels".to_owned(), data_rels.as_bytes()),
-            ("word/diagrams/_rels/drawing1.xml.rels".to_owned(), drw_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            (
+                "word/diagrams/_rels/data1.xml.rels".to_owned(),
+                data_rels.as_bytes(),
+            ),
+            (
+                "word/diagrams/_rels/drawing1.xml.rels".to_owned(),
+                drw_rels.as_bytes(),
+            ),
             ("word/document.xml".to_owned(), doc_xml.as_bytes()),
             ("word/diagrams/data1.xml".to_owned(), data_xml.as_bytes()),
-            ("word/diagrams/drawing1.xml".to_owned(), drawing_xml.as_bytes()),
+            (
+                "word/diagrams/drawing1.xml".to_owned(),
+                drawing_xml.as_bytes(),
+            ),
             ("word/media/node_pdf.png".to_owned(), &png_2x2),
         ])
         .unwrap();
@@ -2395,9 +2422,8 @@ mod pdf_export {
         let measurer =
             ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
         let pkg_snap = store.snapshot();
-        let layout =
-            layout_document_full(&pkg_snap, &measurer, None, &LayoutOptions::default())
-                .expect("layout");
+        let layout = layout_document_full(&pkg_snap, &measurer, None, &LayoutOptions::default())
+            .expect("layout");
         let (pdf_bytes, warnings) = export_document_to_pdf(
             &ExportContext {
                 package: &pkg_snap,
@@ -2410,8 +2436,14 @@ mod pdf_export {
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
         assert!(pdf_bytes.starts_with(b"%PDF-1."));
         let extracted = extract_pdf_text_via_cmaps(&pdf_bytes);
-        assert!(extracted.contains("NodePhoto"), "missing drawing1 text: {extracted:?}");
-        assert!(extracted.contains("Advisor"), "missing OrgChart text: {extracted:?}");
+        assert!(
+            extracted.contains("NodePhoto"),
+            "missing drawing1 text: {extracted:?}"
+        );
+        assert!(
+            extracted.contains("Advisor"),
+            "missing OrgChart text: {extracted:?}"
+        );
         let pdf_lossy = String::from_utf8_lossy(&pdf_bytes);
         assert!(
             pdf_lossy.contains("/Subtype/Image") || pdf_lossy.contains("/Subtype /Image"),

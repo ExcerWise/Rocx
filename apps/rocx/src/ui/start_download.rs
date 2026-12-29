@@ -197,8 +197,7 @@ impl AppWorkspaceView {
     ) {
         let is_md_export =
             format.eq_ignore_ascii_case("md") || format.eq_ignore_ascii_case("markdown");
-        let is_odt_export =
-            format.eq_ignore_ascii_case("odt") || format.eq_ignore_ascii_case("fodt");
+        let is_odt_export = format.eq_ignore_ascii_case("odt");
         let staged = if is_md_export {
             self.state
                 .stage_markdown_save_if_lossy(MarkdownSaveMode::Export {

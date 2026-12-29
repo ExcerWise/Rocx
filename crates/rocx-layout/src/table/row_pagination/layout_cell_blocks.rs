@@ -36,10 +36,8 @@ pub(super) fn resolve_cell_paragraph_floating_anchors(
         origin.cell_x1,
         origin.cell_y1,
     );
-    let eff_style = effective_para_style_for_page(
-        &p.para_style,
-        ap.display_page_number.is_multiple_of(2),
-    );
+    let eff_style =
+        effective_para_style_for_page(&p.para_style, ap.display_page_number.is_multiple_of(2));
     for parsed in &p.floating_anchors {
         let ctx = if parsed.layout_in_cell {
             AnchorResolveCtx {

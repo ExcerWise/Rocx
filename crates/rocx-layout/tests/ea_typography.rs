@@ -16,7 +16,7 @@ use rocx_layout::{
 use rocx_store::{
     CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES,
     OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
-    REL_TYPE_STYLES, StoryScope, TreeDocOp, TreePackageStore, TransactionOptions, WML_NS,
+    REL_TYPE_STYLES, StoryScope, TransactionOptions, TreeDocOp, TreePackageStore, WML_NS,
     write_zip_deterministic,
 };
 
@@ -109,7 +109,10 @@ fn kinsoku_locale_defaults_and_settings_overrides_govern_line_breaks() {
         .iter()
         .map(|g| f64::from(g.advance_pt))
         .sum();
-    assert!(w_8 > 36.0, "8 CJK chars must exceed 36pt section floor: {w_8}");
+    assert!(
+        w_8 > 36.0,
+        "8 CJK chars must exceed 36pt section floor: {w_8}"
+    );
     let col_8_twips = ((w_8 + 0.5 + 36.0) * 20.0).round() as u32;
 
     let doc_ja_on_tight = doc_ja_on.replace(r#"w:w="12240""#, &format!(r#"w:w="{col_8_twips}""#));
@@ -229,7 +232,10 @@ fn overflow_punct_and_top_line_punct_govern_margin_hang_and_opening_compression(
             <w:sectPr><w:pgSz w:w="{col_8_twips}" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
         </w:body></w:document>"#
     );
-    let doc_no_hang = doc_hang.replace(r#"w:overflowPunct w:val="1""#, r#"w:overflowPunct w:val="0""#);
+    let doc_no_hang = doc_hang.replace(
+        r#"w:overflowPunct w:val="1""#,
+        r#"w:overflowPunct w:val="0""#,
+    );
 
     let p_hang = first_para(&build_pkg(&doc_hang, &styles, &empty_settings));
     let p_no_hang = first_para(&build_pkg(&doc_no_hang, &styles, &empty_settings));
@@ -381,8 +387,14 @@ fn doc_grid_char_snapping_adjust_right_ind_char_indents_and_run_opt_out() {
     // col_width = 2720/20 - 36 = 100pt; with char_pitch=12pt, adjustRightInd="1" snaps right edge to 96pt (+18 margin = 114pt).
     let right_on = p_adj_on.lines[0].runs[0].x_pt + p_adj_on.lines[0].runs[0].width_pt - 18.0;
     let right_off = p_adj_off.lines[0].runs[0].x_pt + p_adj_off.lines[0].runs[0].width_pt - 18.0;
-    assert!((right_on - 96.0).abs() < 0.05, "adjustRightInd=1 right={right_on}");
-    assert!((right_off - 100.0).abs() < 0.05, "adjustRightInd=0 right={right_off}");
+    assert!(
+        (right_on - 96.0).abs() < 0.05,
+        "adjustRightInd=1 right={right_on}"
+    );
+    assert!(
+        (right_off - 100.0).abs() < 0.05,
+        "adjustRightInd=0 right={right_off}"
+    );
 }
 
 #[test]

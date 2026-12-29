@@ -93,7 +93,10 @@ fn build_chart_pkg(chart_xml: Option<&str>, rel_id: &str) -> OoxmlPackage {
     let mut entries: Vec<(String, Vec<u8>)> = vec![
         ("[Content_Types].xml".to_owned(), ct.into_bytes()),
         ("_rels/.rels".to_owned(), root_rels.into_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.into_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.into_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.into_bytes()),
         ("word/styles.xml".to_owned(), styles_xml.into_bytes()),
         ("word/settings.xml".to_owned(), settings_xml.into_bytes()),
@@ -101,7 +104,10 @@ fn build_chart_pkg(chart_xml: Option<&str>, rel_id: &str) -> OoxmlPackage {
     if let Some(xml) = chart_xml {
         entries.push(("word/charts/chart1.xml".to_owned(), xml.as_bytes().to_vec()));
     }
-    let refs: Vec<(String, &[u8])> = entries.iter().map(|(k, v)| (k.clone(), v.as_slice())).collect();
+    let refs: Vec<(String, &[u8])> = entries
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_slice()))
+        .collect();
     let bytes = write_zip_deterministic(&refs).expect("zip");
     OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT)
         .expect("open")
@@ -164,15 +170,23 @@ fn chart_renders_chart_space_plot_area_dashes_title_legend_axes_and_bars() {
 </c:chartSpace>"#
     );
     let shapes = first_drawing_shapes(Some(&chart_xml), "rIdChart");
-    assert!(shapes.len() >= 10, "expected full bar chart shapes, got {}", shapes.len());
+    assert!(
+        shapes.len() >= 10,
+        "expected full bar chart shapes, got {}",
+        shapes.len()
+    );
 
     // Chart area dashed border (sysDash -> Dash) and plot area border (lgDashDot -> DashDot)
     assert!(
-        shapes.iter().any(|s| s.stroke_width_pt >= 2.5 && s.stroke_dash == ShapeStrokeDash::Dash),
+        shapes
+            .iter()
+            .any(|s| s.stroke_width_pt >= 2.5 && s.stroke_dash == ShapeStrokeDash::Dash),
         "chartSpace spPr border with sysDash must map to ShapeStrokeDash::Dash"
     );
     assert!(
-        shapes.iter().any(|s| s.stroke_width_pt >= 1.2 && s.stroke_dash == ShapeStrokeDash::DashDot),
+        shapes
+            .iter()
+            .any(|s| s.stroke_width_pt >= 1.2 && s.stroke_dash == ShapeStrokeDash::DashDot),
         "plotArea spPr border with lgDashDot must map to ShapeStrokeDash::DashDot"
     );
     // Series 0 bars with sysDot border & Series 1 bars
@@ -180,10 +194,16 @@ fn chart_renders_chart_space_plot_area_dashes_title_legend_axes_and_bars() {
         .iter()
         .filter(|s| s.stroke_dash == ShapeStrokeDash::Dot && s.fill_color.is_some())
         .count();
-    assert_eq!(s0_bars, 3, "expected 3 series-0 dotted-border bars, got {s0_bars}");
+    assert_eq!(
+        s0_bars, 3,
+        "expected 3 series-0 dotted-border bars, got {s0_bars}"
+    );
 
     let total_runs: usize = shapes.iter().map(|s| s.runs.len()).sum();
-    assert!(total_runs >= 4, "expected title, axis ticks, and legend text runs, got {total_runs}");
+    assert!(
+        total_runs >= 4,
+        "expected title, axis ticks, and legend text runs, got {total_runs}"
+    );
 }
 
 #[test]
@@ -236,7 +256,7 @@ mod extended_charts {
     };
     use rocx_store::{
         C16R2_NS, CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
-        CONTENT_TYPE_STYLES, CX1_NS, CX_NS, MC_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+        CONTENT_TYPE_STYLES, CX_NS, CX1_NS, MC_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
         REL_TYPE_CHART, REL_TYPE_CHART_EX, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
         REL_TYPE_STYLES, WML_NS, write_zip_deterministic,
     };
@@ -359,13 +379,19 @@ mod extended_charts {
         let entries: Vec<(String, Vec<u8>)> = vec![
             ("[Content_Types].xml".to_owned(), ct_xml.into_bytes()),
             ("_rels/.rels".to_owned(), root_rels_xml.into_bytes()),
-            ("word/_rels/document.xml.rels".to_owned(), doc_rels_xml.into_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels_xml.into_bytes(),
+            ),
             ("word/document.xml".to_owned(), doc_xml.into_bytes()),
             ("word/styles.xml".to_owned(), styles_xml.into_bytes()),
             ("word/settings.xml".to_owned(), settings_xml.into_bytes()),
             (zip_part, chart_xml.as_bytes().to_vec()),
         ];
-        let refs: Vec<(String, &[u8])> = entries.iter().map(|(k, v)| (k.clone(), v.as_slice())).collect();
+        let refs: Vec<(String, &[u8])> = entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_slice()))
+            .collect();
         let bytes = write_zip_deterministic(&refs).expect("zip");
         let _ = (C16R2_NS, REL_TYPE_CHART);
         OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT)
@@ -447,12 +473,35 @@ mod extended_charts {
         assert!(texts.iter().any(|t| t == "Volume"));
         assert!(texts.iter().any(|t| t == "Rate"));
         // Primary volume title on left, secondary rate title on right.
-        let vol_x = shapes.iter().find(|s| shape_text(s) == "Volume").unwrap().rect.x0;
-        let rate_x = shapes.iter().find(|s| shape_text(s) == "Rate").unwrap().rect.x0;
-        assert!(rate_x > vol_x + 150.0, "secondary title x={rate_x} must be right of primary x={vol_x}");
+        let vol_x = shapes
+            .iter()
+            .find(|s| shape_text(s) == "Volume")
+            .unwrap()
+            .rect
+            .x0;
+        let rate_x = shapes
+            .iter()
+            .find(|s| shape_text(s) == "Rate")
+            .unwrap()
+            .rect
+            .x0;
+        assert!(
+            rate_x > vol_x + 150.0,
+            "secondary title x={rate_x} must be right of primary x={vol_x}"
+        );
         // Filled bars + polyline path.
-        assert!(shapes.iter().filter(|s| s.fill_color.is_some() && s.vector_path.is_none()).count() >= 4);
-        assert!(shapes.iter().any(|s| s.vector_path.is_some() && s.stroke_color.is_some()));
+        assert!(
+            shapes
+                .iter()
+                .filter(|s| s.fill_color.is_some() && s.vector_path.is_none())
+                .count()
+                >= 4
+        );
+        assert!(
+            shapes
+                .iter()
+                .any(|s| s.vector_path.is_some() && s.stroke_color.is_some())
+        );
     }
 
     #[test]
@@ -488,13 +537,16 @@ mod extended_charts {
             );
             let shapes = first_drawing_shapes(Some(&xml), "rIdChart");
             let texts = collect_texts(&shapes);
-            assert!(texts.iter().any(|t| t == "Speed"), "missing radar vertex label");
+            assert!(
+                texts.iter().any(|t| t == "Speed"),
+                "missing radar vertex label"
+            );
             assert!(texts.iter().any(|t| t == "Cost"));
             let has_closed_filled_poly = shapes.iter().any(|s| {
                 s.fill_color.is_some()
-                    && s.vector_path
-                        .as_ref()
-                        .is_some_and(|p| p.elements().iter().any(|e| matches!(e, PathEl::ClosePath)))
+                    && s.vector_path.as_ref().is_some_and(|p| {
+                        p.elements().iter().any(|e| matches!(e, PathEl::ClosePath))
+                    })
             });
             assert_eq!(has_closed_filled_poly, expect_fill, "style={style}");
             let marker_count = shapes
@@ -507,14 +559,21 @@ mod extended_charts {
                 })
                 .count();
             if expect_markers {
-                assert!(marker_count >= 5, "expected vertex markers for marker radar");
+                assert!(
+                    marker_count >= 5,
+                    "expected vertex markers for marker radar"
+                );
             }
         }
     }
 
     #[test]
     fn surface_and_surface3d_wireframe_and_band_fmts_render() {
-        for (tag, wireframe) in [("surfaceChart", "0"), ("surface3DChart", "1"), ("surface3DChart", "0")] {
+        for (tag, wireframe) in [
+            ("surfaceChart", "0"),
+            ("surface3DChart", "1"),
+            ("surface3DChart", "0"),
+        ] {
             let xml = format!(
                 r#"<c:chartSpace xmlns:c="{C_NS}" xmlns:a="{A_NS}">
   <c:chart><c:plotArea>
@@ -550,11 +609,18 @@ mod extended_charts {
             let cells: Vec<&DiagramShapeBox> = if tag == "surface3DChart" {
                 shapes.iter().filter(|s| s.vector_path.is_some()).collect()
             } else {
-                shapes.iter().filter(|s| s.fill_color.is_some() || s.stroke_color.is_some()).collect()
+                shapes
+                    .iter()
+                    .filter(|s| s.fill_color.is_some() || s.stroke_color.is_some())
+                    .collect()
             };
             assert!(!cells.is_empty(), "tag={tag} wf={wireframe}");
             if wireframe == "1" {
-                assert!(cells.iter().all(|s| s.fill_color.is_none() || s.stroke_color.is_some()));
+                assert!(
+                    cells
+                        .iter()
+                        .all(|s| s.fill_color.is_none() || s.stroke_color.is_some())
+                );
             } else {
                 assert!(cells.iter().any(|s| s.fill_color.is_some()));
             }
@@ -590,16 +656,25 @@ mod extended_charts {
             .filter(|s| s.fill_color.is_some() && s.vector_path.is_some())
             .collect();
         // 2 main slices + 1 "Other" slice + 2 secondary slices = 5 wedges.
-        assert!(wedges.len() >= 5, "expected >= 5 wedges, got {}", wedges.len());
+        assert!(
+            wedges.len() >= 5,
+            "expected >= 5 wedges, got {}",
+            wedges.len()
+        );
         let left_wedges = wedges.iter().filter(|w| w.rect.center().x < 220.0).count();
         let right_wedges = wedges.iter().filter(|w| w.rect.center().x >= 220.0).count();
         assert!(left_wedges >= 2 && right_wedges >= 2);
         // Connecting tangent lines (`serLines`).
         let connectors = shapes_pie
             .iter()
-            .filter(|s| s.fill_color.is_none() && s.vector_path.is_some() && s.stroke_color.is_some())
+            .filter(|s| {
+                s.fill_color.is_none() && s.vector_path.is_some() && s.stroke_color.is_some()
+            })
             .count();
-        assert!(connectors >= 2, "expected 2 serLines connectors, got {connectors}");
+        assert!(
+            connectors >= 2,
+            "expected 2 serLines connectors, got {connectors}"
+        );
 
         // Bar-of-pie with custom split indices.
         let xml_bar = format!(
@@ -648,7 +723,11 @@ mod extended_charts {
             .find(|s| s.fill_color.is_some() && s.vector_path.is_some())
             .expect("doughnut full ring shape");
         let path = full_ring.vector_path.as_ref().unwrap();
-        assert_eq!(count_subpaths(path), 2, "360deg ring must use outer+inner dual subpaths");
+        assert_eq!(
+            count_subpaths(path),
+            2,
+            "360deg ring must use outer+inner dual subpaths"
+        );
         assert!(signed_polygon_area_of_first_subpath(path).abs() > 100.0);
 
         // Multi-slice + multi-ring doughnut with holeSize=25.
@@ -713,20 +792,34 @@ mod extended_charts {
             .iter()
             .filter(|s| s.fill_color.is_some() && s.vector_path.is_some())
             .collect();
-        assert_eq!(hidden_bubbles.len(), 2, "negative bubble hidden when showNegBubbles=0");
+        assert_eq!(
+            hidden_bubbles.len(),
+            2,
+            "negative bubble hidden when showNegBubbles=0"
+        );
         assert!(hidden_bubbles[1].rect.width() > hidden_bubbles[0].rect.width() * 2.0);
 
         let shown_neg = first_drawing_shapes(Some(&make_xml("1")), "rIdChart");
         let neg_bubble = shown_neg
             .iter()
-            .filter(|s| s.fill_color == Some(RgbColor::new(255, 255, 255)) && s.stroke_color.is_some() && s.vector_path.is_some())
+            .filter(|s| {
+                s.fill_color == Some(RgbColor::new(255, 255, 255))
+                    && s.stroke_color.is_some()
+                    && s.vector_path.is_some()
+            })
             .count();
-        assert_eq!(neg_bubble, 1, "negative bubble rendered white-filled with stroke when showNegBubbles=1");
+        assert_eq!(
+            neg_bubble, 1,
+            "negative bubble rendered white-filled with stroke when showNegBubbles=1"
+        );
         let total_shown_bubbles = shown_neg
             .iter()
             .filter(|s| s.fill_color.is_some() && s.vector_path.is_some())
             .count();
-        assert_eq!(total_shown_bubbles, 3, "expected 2 positive + 1 negative bubble");
+        assert_eq!(
+            total_shown_bubbles, 3,
+            "expected 2 positive + 1 negative bubble"
+        );
     }
 
     #[test]
@@ -755,7 +848,10 @@ mod extended_charts {
         );
         let pct_shapes = first_drawing_shapes(Some(&pct_xml), "rIdChart");
         let pct_texts = collect_texts(&pct_shapes);
-        assert!(pct_texts.iter().any(|t| t == "100"), "expected 0..100 domain on percentStacked");
+        assert!(
+            pct_texts.iter().any(|t| t == "100"),
+            "expected 0..100 domain on percentStacked"
+        );
         let area_polys = pct_shapes
             .iter()
             .filter(|s| s.fill_color.is_some() && s.vector_path.is_some())
@@ -790,13 +886,18 @@ mod extended_charts {
                 .iter()
                 .filter(|s| s.fill_color.is_some() && s.vector_path.is_some())
                 .count();
-            assert!(filled_polys >= 3, "{tag} emitted only {filled_polys} 3D faces");
+            assert!(
+                filled_polys >= 3,
+                "{tag} emitted only {filled_polys} 3D faces"
+            );
         }
     }
 
     #[test]
     fn data_labels_error_bars_trendlines_and_nine_markers_render() {
-        let symbols = ["diamond", "square", "triangle", "x", "star", "plus", "dash", "dot", "circle"];
+        let symbols = [
+            "diamond", "square", "triangle", "x", "star", "plus", "dash", "dot", "circle",
+        ];
         let mut series_xml = String::new();
         for (i, sym) in symbols.iter().enumerate() {
             let y = 10 + i * 3;
@@ -821,9 +922,14 @@ mod extended_charts {
         let marker_shapes = first_drawing_shapes(Some(&xml_markers), "rIdChart");
         let small_markers = marker_shapes
             .iter()
-            .filter(|s| s.vector_path.is_some() && s.rect.width() <= 10.0 && s.rect.height() <= 10.0)
+            .filter(|s| {
+                s.vector_path.is_some() && s.rect.width() <= 10.0 && s.rect.height() <= 10.0
+            })
             .count();
-        assert!(small_markers >= 18, "expected >= 18 marker shapes across 9 symbols, got {small_markers}");
+        assert!(
+            small_markers >= 18,
+            "expected >= 18 marker shapes across 9 symbols, got {small_markers}"
+        );
 
         // Trendlines, ErrorBars, and DataLabels with delete + leader lines.
         let xml_embellished = format!(
@@ -868,15 +974,26 @@ mod extended_charts {
         );
         let shapes = first_drawing_shapes(Some(&xml_embellished), "rIdChart");
         let texts = collect_texts(&shapes);
-        assert!(texts.iter().any(|t| t.contains("y =") && t.contains("R² =")), "missing trendline eq/R2: {texts:?}");
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("y =") && t.contains("R² =")),
+            "missing trendline eq/R2: {texts:?}"
+        );
         assert!(texts.iter().any(|t| t.contains("P1") && t.contains("10")));
         // Point index 1 ("P2, 22") deleted via <c:dLbl><c:idx val="1"/><c:delete val="1"/></c:dLbl>.
-        assert!(!texts.iter().any(|t| t.contains("P2") && t.contains("22")), "deleted label should be omitted");
+        assert!(
+            !texts.iter().any(|t| t.contains("P2") && t.contains("22")),
+            "deleted label should be omitted"
+        );
         let dashed_trendlines = shapes
             .iter()
             .filter(|s| s.stroke_dash == ShapeStrokeDash::Dash && s.vector_path.is_some())
             .count();
-        assert!(dashed_trendlines >= 6, "expected dashed trendlines, got {dashed_trendlines}");
+        assert!(
+            dashed_trendlines >= 6,
+            "expected dashed trendlines, got {dashed_trendlines}"
+        );
     }
 
     #[test]
@@ -917,11 +1034,29 @@ mod extended_charts {
         let y1000 = y_of("1000");
         // Reversed Y axis: 1 is at top (smallest y), 1000 at bottom (largest y), evenly spaced on log10 scale!
         assert!(y1 < y10 && y10 < y100 && y100 < y1000);
-        assert!(((y100 - y10) - (y10 - y1)).abs() < 4.0, "log spacing mismatch");
+        assert!(
+            ((y100 - y10) - (y10 - y1)).abs() < 4.0,
+            "log spacing mismatch"
+        );
         // Reversed catAx: FirstCat is to the right of SecondCat.
-        let x_first = shapes.iter().find(|s| shape_text(s) == "FirstCat").unwrap().rect.center().x;
-        let x_second = shapes.iter().find(|s| shape_text(s) == "SecondCat").unwrap().rect.center().x;
-        assert!(x_first > x_second, "reversed catAx should invert category order");
+        let x_first = shapes
+            .iter()
+            .find(|s| shape_text(s) == "FirstCat")
+            .unwrap()
+            .rect
+            .center()
+            .x;
+        let x_second = shapes
+            .iter()
+            .find(|s| shape_text(s) == "SecondCat")
+            .unwrap()
+            .rect
+            .center()
+            .x;
+        assert!(
+            x_first > x_second,
+            "reversed catAx should invert category order"
+        );
         // Minor gridlines across 3 log10 decades (2..=9, 20..=90, 200..=900) = 24 light thin lines.
         let minor_lines = shapes
             .iter()
@@ -931,7 +1066,10 @@ mod extended_charts {
                     && (s.stroke_width_pt - 0.5).abs() < 1e-6
             })
             .count();
-        assert_eq!(minor_lines, 24, "expected 24 log10 minor gridlines, got {minor_lines}");
+        assert_eq!(
+            minor_lines, 24,
+            "expected 24 log10 minor gridlines, got {minor_lines}"
+        );
     }
 
     #[test]
@@ -980,10 +1118,16 @@ mod extended_charts {
         let wf_texts = collect_texts(&wf_shapes);
         assert!(wf_texts.iter().any(|t| t == "Cashflow Waterfall"));
         assert!(wf_texts.iter().any(|t| t == "Start"));
-        assert!(wf_shapes.iter().any(|s| s.stroke_dash == ShapeStrokeDash::Dash && s.vector_path.is_some()), "missing waterfall connector");
+        assert!(
+            wf_shapes
+                .iter()
+                .any(|s| s.stroke_dash == ShapeStrokeDash::Dash && s.vector_path.is_some()),
+            "missing waterfall connector"
+        );
 
         // Direct c16r2:chart binding for treemap, sunburst, histogram, boxWhisker, funnel.
-        let c16r2_graphic = format!(r#"<a:graphicData uri="{CX_NS}"><c16r2:chart r:id="rIdCx2"/></a:graphicData>"#);
+        let c16r2_graphic =
+            format!(r#"<a:graphicData uri="{CX_NS}"><c16r2:chart r:id="rIdCx2"/></a:graphicData>"#);
 
         let treemap_xml = format!(
             r#"<cx:chartSpace xmlns:cx="{CX_NS}">
@@ -1019,7 +1163,13 @@ mod extended_charts {
             "rIdCx2",
             &sunburst_xml,
         ));
-        assert!(sb_shapes.iter().filter(|s| s.fill_color.is_some() && s.vector_path.is_some()).count() >= 5);
+        assert!(
+            sb_shapes
+                .iter()
+                .filter(|s| s.fill_color.is_some() && s.vector_path.is_some())
+                .count()
+                >= 5
+        );
 
         let histogram_xml = format!(
             r#"<cx:chartSpace xmlns:cx="{CX_NS}">
@@ -1044,7 +1194,13 @@ mod extended_charts {
             "rIdCx2",
             &histogram_xml,
         ));
-        assert!(hist_shapes.iter().filter(|s| s.fill_color.is_some()).count() >= 3);
+        assert!(
+            hist_shapes
+                .iter()
+                .filter(|s| s.fill_color.is_some())
+                .count()
+                >= 3
+        );
 
         let box_xml = format!(
             r#"<cx:chartSpace xmlns:cx="{CX_NS}">
@@ -1076,7 +1232,10 @@ mod extended_charts {
             "rIdCx2",
             &box_xml,
         ));
-        assert!(bw_shapes.iter().any(|s| s.vector_path.is_some()), "expected box/whisker geometry");
+        assert!(
+            bw_shapes.iter().any(|s| s.vector_path.is_some()),
+            "expected box/whisker geometry"
+        );
         assert!(collect_texts(&bw_shapes).iter().any(|t| t == "Alpha"));
 
         let funnel_xml = format!(
@@ -1261,7 +1420,9 @@ mod extended_charts {
 
     #[test]
     fn histogram_recomputes_bin_width_when_clamped_to_64_bins() {
-        let c16r2_graphic = format!(r#"<a:graphicData uri="{CX_NS}"><c16r2:chart r:id="rIdCxHist"/></a:graphicData>"#);
+        let c16r2_graphic = format!(
+            r#"<a:graphicData uri="{CX_NS}"><c16r2:chart r:id="rIdCxHist"/></a:graphicData>"#
+        );
         let hist_xml = format!(
             r#"<cx:chartSpace xmlns:cx="{CX_NS}">
   <cx:chartData><cx:data id="0">
@@ -1329,10 +1490,22 @@ mod extended_charts {
 </c:chartSpace>"#
         );
         let shapes = first_drawing_shapes(Some(&xml), "rIdChart");
-        let left_title = shapes.iter().find(|s| shape_text(s) == "LeftYTitle").unwrap();
-        let right_title = shapes.iter().find(|s| shape_text(s) == "RightYTitle").unwrap();
-        assert_eq!(left_title.runs[0].vertical_orientation, VerticalRunOrientation::RotatedCcw90);
-        assert_eq!(right_title.runs[0].vertical_orientation, VerticalRunOrientation::RotatedCw90);
+        let left_title = shapes
+            .iter()
+            .find(|s| shape_text(s) == "LeftYTitle")
+            .unwrap();
+        let right_title = shapes
+            .iter()
+            .find(|s| shape_text(s) == "RightYTitle")
+            .unwrap();
+        assert_eq!(
+            left_title.runs[0].vertical_orientation,
+            VerticalRunOrientation::RotatedCcw90
+        );
+        assert_eq!(
+            right_title.runs[0].vertical_orientation,
+            VerticalRunOrientation::RotatedCw90
+        );
 
         let left_tick_min_x = shapes
             .iter()
@@ -1344,8 +1517,18 @@ mod extended_charts {
             .filter(|s| matches!(shape_text(s).as_str(), "50" | "75"))
             .map(|s| s.rect.x1)
             .fold(f64::NEG_INFINITY, f64::max);
-        assert!(left_title.rect.x1 <= left_tick_min_x, "left title {} overlaps ticks {}", left_title.rect.x1, left_tick_min_x);
-        assert!(right_title.rect.x0 >= right_tick_max_x, "right title {} overlaps ticks {}", right_title.rect.x0, right_tick_max_x);
+        assert!(
+            left_title.rect.x1 <= left_tick_min_x,
+            "left title {} overlaps ticks {}",
+            left_title.rect.x1,
+            left_tick_min_x
+        );
+        assert!(
+            right_title.rect.x0 >= right_tick_max_x,
+            "right title {} overlaps ticks {}",
+            right_title.rect.x0,
+            right_tick_max_x
+        );
     }
 
     #[test]
@@ -1384,7 +1567,10 @@ mod extended_charts {
 </c:chartSpace>"#
         );
         let line_texts = collect_texts(&first_drawing_shapes(Some(&pct_line_xml), "rIdChart"));
-        assert!(line_texts.iter().any(|t| t == "25%"), "missing percentStacked line label: {line_texts:?}");
+        assert!(
+            line_texts.iter().any(|t| t == "25%"),
+            "missing percentStacked line label: {line_texts:?}"
+        );
 
         for tag in ["bar3DChart", "line3DChart", "area3DChart", "pie3DChart"] {
             let xml_3d = format!(
@@ -1403,7 +1589,10 @@ mod extended_charts {
 </c:chartSpace>"#
             );
             let texts_3d = collect_texts(&first_drawing_shapes(Some(&xml_3d), "rIdChart"));
-            assert!(texts_3d.iter().any(|t| t == "34"), "{tag} missing data label 34: {texts_3d:?}");
+            assert!(
+                texts_3d.iter().any(|t| t == "34"),
+                "{tag} missing data label 34: {texts_3d:?}"
+            );
         }
     }
 }

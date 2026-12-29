@@ -62,7 +62,7 @@ impl EditionHooks for ReloadMockHooks {
                     details: vec!["ok".to_owned()],
                     updated_docx_bytes: Some(bytes),
                     spawn_workspace_path: None,
-                ..Default::default()
+                    ..Default::default()
                 })
             }
             _ => Err("policy blocked: mock denial".to_owned()),
@@ -202,26 +202,64 @@ fn signed_mobile_license_limits_actions_and_preserves_managed_policy_after_resta
             .with_license_path(dir.join("license.rocxlic"))
             .with_license_verifying_keys(vec![key.public_key()]);
         AndroidAppRuntime::new_with_hooks(
-            dir.to_string_lossy().into_owned(), Box::new(InProcessTransport), None, Arc::new(hooks),
-        ).unwrap()
+            dir.to_string_lossy().into_owned(),
+            Box::new(InProcessTransport),
+            None,
+            Arc::new(hooks),
+        )
+        .unwrap()
     };
-    let license = |expiry| serde_json::to_vec(&sign_license_file(LicenseClaims {
-        schema_version: 1, license_id: "ROCX-MOBILE-0001".into(), customer: "Mobile".into(),
-        seats: 1, modules: vec!["pro.enterprise-policy".into()],
-        issued_at_utc: "2025-01-01T00:00:00Z".into(), expires_at_utc: expiry, tier: None,
-    }, "test", &key).unwrap()).unwrap();
+    let license = |expiry| {
+        serde_json::to_vec(
+            &sign_license_file(
+                LicenseClaims {
+                    schema_version: 1,
+                    license_id: "ROCX-MOBILE-0001".into(),
+                    customer: "Mobile".into(),
+                    seats: 1,
+                    modules: vec!["pro.enterprise-policy".into()],
+                    issued_at_utc: "2025-01-01T00:00:00Z".into(),
+                    expires_at_utc: expiry,
+                    tier: None,
+                },
+                "test",
+                &key,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
     let runtime = start();
-    assert!(runtime.install_license_bytes(license(Some("2025-02-01T00:00:00Z".into()))).is_err());
+    assert!(
+        runtime
+            .install_license_bytes(license(Some("2025-02-01T00:00:00Z".into())))
+            .is_err()
+    );
     runtime.install_license_bytes(license(None)).unwrap();
     drop(runtime);
     std::fs::create_dir_all(dir.join("managed")).unwrap();
-    std::fs::write(dir.join("managed/policy.json"), br#"{"disabledExportFormats":["html"]}"#).unwrap();
+    std::fs::write(
+        dir.join("managed/policy.json"),
+        br#"{"disabledExportFormats":["html"]}"#,
+    )
+    .unwrap();
     let runtime = start();
     assert!(runtime.about_license_prompt().is_none());
     let doc = runtime.new_blank_document().unwrap();
-    assert!(doc.state.lock().unwrap().session.policy().is_export_format_blocked("html"));
+    assert!(
+        doc.state
+            .lock()
+            .unwrap()
+            .session
+            .policy()
+            .is_export_format_blocked("html")
+    );
     assert!(!runtime.formats.security_providers().crypto().is_supported());
-    assert!(runtime.execute_ui_action(&doc, "pro.signing.sign_document".into(), "{}".into()).is_err());
+    assert!(
+        runtime
+            .execute_ui_action(&doc, "pro.signing.sign_document".into(), "{}".into())
+            .is_err()
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

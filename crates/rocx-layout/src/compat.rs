@@ -305,13 +305,9 @@ impl CompatibilityProfile {
                 self.has_flag(FLAG_USE_WORD97_LINE_BREAK_RULES)
             }
             CompatibilityRule::SpaceForUnderline => self.has_flag(FLAG_SPACE_FOR_UL),
-            CompatibilityRule::SuppressBottomSpacing => {
-                self.has_flag(FLAG_SUPPRESS_BOTTOM_SPACING)
-            }
+            CompatibilityRule::SuppressBottomSpacing => self.has_flag(FLAG_SUPPRESS_BOTTOM_SPACING),
             CompatibilityRule::SuppressTopSpacing => self.has_flag(FLAG_SUPPRESS_TOP_SPACING),
-            CompatibilityRule::SuppressTopSpacingWP => {
-                self.has_flag(FLAG_SUPPRESS_TOP_SPACING_WP)
-            }
+            CompatibilityRule::SuppressTopSpacingWP => self.has_flag(FLAG_SUPPRESS_TOP_SPACING_WP),
             CompatibilityRule::SuppressSpaceBeforeAfterPageBreak => {
                 self.has_flag(FLAG_SUPPRESS_SP_BF_AFTER_PG_BRK)
             }
@@ -344,9 +340,7 @@ impl CompatibilityProfile {
             CompatibilityRule::WrapTrailSpaces => self.has_flag(FLAG_WRAP_TRAIL_SPACES),
             CompatibilityRule::ShapeLayoutLikeWW8 => self.has_flag(FLAG_SHAPE_LAYOUT_LIKE_WW8),
             CompatibilityRule::LayoutRawTableWidth => self.has_flag(FLAG_LAYOUT_RAW_TABLE_WIDTH),
-            CompatibilityRule::LayoutTableRowsApart => {
-                self.has_flag(FLAG_LAYOUT_TABLE_ROWS_APART)
-            }
+            CompatibilityRule::LayoutTableRowsApart => self.has_flag(FLAG_LAYOUT_TABLE_ROWS_APART),
             CompatibilityRule::UseSingleBorderForContiguousCells => {
                 self.has_flag(FLAG_USE_SINGLE_BORDER_FOR_CONTIGUOUS_CELLS)
             }

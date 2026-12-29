@@ -1,83 +1,143 @@
 use super::*;
 
+// Keep the exhaustive match and the test inventory together. A new variant must
+// have a coverage decision, including any data-dependent forms.
+macro_rules! dialog_cases {
+    ($($name:ident $({$field:ident:$flag:literal})?),+ $(,)?) => {
+        pub(super) fn all_dialogs() -> Vec<ActiveDialog> {
+            let cases = vec![$(ActiveDialog::$name $({ $field: $flag })?),+];
+            for case in &cases {
+                match case {
+                    ActiveDialog::None => panic!("None has no dialog"),
+                    $(ActiveDialog::$name $({ $field: $flag })? => (),)+
+                }
+            }
+            cases
+        }
+    };
+}
+dialog_cases! {
+Font,
+Paragraph,
+Tabs,
+BordersAndShading,
+PageSetup,
+TableProperties,
+SplitCell,
+ImageProperties,
+ImageCrop,
+ImageResize,
+Hyperlink,
+Bookmark,
+Equation,
+Watermark,
+FindReplace{replace:false},
+FindReplace{replace:true},
+WordCount,
+NewStyle,
+ModifyStyle,
+ManageStyles,
+TableStyle,
+Spelling,
+Language,
+Print,
+About,
+RecoveryPrompt,
+UnsavedChangesPrompt,
+CompareDocuments,
+SaveNamedVersion,
+MarkdownSaveLossPrompt,
+OdtSaveLossPrompt,
+PasteSpecial,
+PageBorders,
+ProtectDocument,
+Settings,
+InsertSymbol,
+GoTo,
+DocumentProperties,
+InsertTable,
+DropCap,
+LineNumbers,
+TableFormula,
+TableSort,
+ConvertTextTable{table_to_text:false},
+ConvertTextTable{table_to_text:true},
+MultilevelList,
+Caption,
+TableOfFigures,
+CrossReference,
+MarkIndexEntry,
+InsertIndex,
+ManageSources,
+InsertCitation,
+MasterDocument,
+MarkTocEntry,
+CompressImage,
+InsertShape,
+ShapeProperties,
+ShapeResize,
+SmartArt,
+InsertBarcode,
+InsertMediaOle,
+ContentControl,
+Thesaurus,
+Hyphenation,
+MergeDocuments,
+PrivacyInspector,
+Redaction,
+ExportLossPrompt,
+ColorPicker,
+BatchExport,
+ImportNotices,
+FontViewer,
+Compliance,
+ComplianceCorrect,
+OnboardingWizard,
+ConvertToMasterPrompt,
+ConvertToMasterDocument,
+MultiOpenPrompt,
+MasterApplyTemplate,
+EditionAction,
+LanguagesOverview,
+UpdateCheck,
+MailMerge,
+LibraryBatchRename,
+RenameWorkspace,
+ZoteroCitation,
+ZoteroPrefs,
+ZoteroUnlinkConfirm,
+}
+
 #[test]
-fn all_dialog_titles_and_validation_messages_resolve_across_all_14_locales() {
-    let kinds = [
-        ActiveDialog::Font,
-        ActiveDialog::Paragraph,
-        ActiveDialog::Tabs,
-        ActiveDialog::BordersAndShading,
-        ActiveDialog::PageBorders,
-        ActiveDialog::PageSetup,
-        ActiveDialog::TableProperties,
-        ActiveDialog::SplitCell,
-        ActiveDialog::TableFormula,
-        ActiveDialog::TableSort,
-        ActiveDialog::ConvertTextTable {
-            table_to_text: false,
-        },
-        ActiveDialog::ConvertTextTable {
-            table_to_text: true,
-        },
-        ActiveDialog::ImageProperties,
-        ActiveDialog::ImageCrop,
-        ActiveDialog::ImageResize,
-        ActiveDialog::ShapeResize,
-        ActiveDialog::CompressImage,
-        ActiveDialog::InsertShape,
-        ActiveDialog::ShapeProperties,
-        ActiveDialog::SmartArt,
-        ActiveDialog::Hyperlink,
-        ActiveDialog::Bookmark,
-        ActiveDialog::Equation,
-        ActiveDialog::Watermark,
-        ActiveDialog::DropCap,
-        ActiveDialog::LineNumbers,
-        ActiveDialog::MultilevelList,
-        ActiveDialog::Caption,
-        ActiveDialog::TableOfFigures,
-        ActiveDialog::CrossReference,
-        ActiveDialog::MarkIndexEntry,
-        ActiveDialog::MarkTocEntry,
-        ActiveDialog::InsertIndex,
-        ActiveDialog::ManageSources,
-        ActiveDialog::InsertCitation,
-        ActiveDialog::MasterDocument,
-        ActiveDialog::MasterApplyTemplate,
-        ActiveDialog::ConvertToMasterPrompt,
-        ActiveDialog::ConvertToMasterDocument,
-        ActiveDialog::MultiOpenPrompt,
-        ActiveDialog::FindReplace { replace: true },
-        ActiveDialog::WordCount,
-        ActiveDialog::NewStyle,
-        ActiveDialog::ModifyStyle,
-        ActiveDialog::ManageStyles,
-        ActiveDialog::TableStyle,
-        ActiveDialog::Spelling,
-        ActiveDialog::Language,
-        ActiveDialog::Print,
-        ActiveDialog::About,
-        ActiveDialog::RecoveryPrompt,
-        ActiveDialog::UnsavedChangesPrompt,
-        ActiveDialog::CompareDocuments,
-        ActiveDialog::SaveNamedVersion,
-        ActiveDialog::ProtectDocument,
-        ActiveDialog::Settings,
-        ActiveDialog::InsertSymbol,
-        ActiveDialog::GoTo,
-        ActiveDialog::DocumentProperties,
-        ActiveDialog::InsertTable,
-        ActiveDialog::ImportNotices,
-        ActiveDialog::FontViewer,
-        ActiveDialog::MailMerge,
-        ActiveDialog::Compliance,
-        ActiveDialog::ComplianceCorrect,
-        ActiveDialog::LanguagesOverview,
-        ActiveDialog::UpdateCheck,
-    ];
+fn all_dialog_titles_and_validation_messages_resolve_across_all_locales() {
+    let kinds = all_dialogs();
     for locale in Locale::ALL {
         let cat = catalog(locale);
-        for kind in kinds {
+        for key in [
+            "dialogs.smartArt.editTitle",
+            "dialogs.barcode.editTitle",
+            "dialogs.equation.insertTitle",
+            "dialogs.contentControl.insertTitle",
+            "update.title",
+            "update.titleAvailable",
+        ] {
+            let text = cat.translate(key);
+            assert!(
+                !text.is_empty() && !text.starts_with("??") && text != key,
+                "{key} in {locale:?}"
+            );
+        }
+        for &kind in &kinds {
+            let replace = matches!(kind, ActiveDialog::FindReplace { replace: true });
+            assert!(
+                super::super::mnemonics::collect_duplicate_mnemonics_in_locale(kind, replace, cat)
+                    .is_empty(),
+                "duplicate mnemonic for {kind:?}"
+            );
+            assert!(
+                crate::ui::help::dialog_help_url(kind, locale).is_some(),
+                "missing F1 destination for {kind:?}"
+            );
             let title = dialog_title_for_kind(&kind, cat);
             assert!(
                 !title.is_empty() && !title.starts_with("??"),
@@ -120,7 +180,7 @@ fn all_dialog_titles_and_validation_messages_resolve_across_all_14_locales() {
 }
 
 #[test]
-fn all_dialog_catalog_keys_resolve_across_all_14_locales() {
+fn all_dialog_catalog_keys_resolve_across_all_locales() {
     let dialog_keys = [
         "revisions.formattingDetails.fontFamily",
         "revisions.formattingDetails.fontSize",
@@ -602,4 +662,27 @@ fn blur_normalization_updates_host_fields_and_paired_image_dimensions() {
         super::super::normalize_host_field_on_blur(&mut host, "unknown.key"),
         None
     );
+}
+
+#[test]
+fn consequential_actions_require_a_focused_control() {
+    use super::super::dialog_window::allows_background_enter;
+    for dialog in [
+        ActiveDialog::PrivacyInspector,
+        ActiveDialog::RecoveryPrompt,
+        ActiveDialog::Redaction,
+        ActiveDialog::MarkdownSaveLossPrompt,
+        ActiveDialog::OdtSaveLossPrompt,
+        ActiveDialog::ExportLossPrompt,
+        ActiveDialog::BatchExport,
+        ActiveDialog::MailMerge,
+        ActiveDialog::ZoteroCitation,
+        ActiveDialog::ZoteroPrefs,
+        ActiveDialog::ZoteroUnlinkConfirm,
+    ] {
+        assert!(!allows_background_enter(dialog), "{dialog:?}");
+    }
+    assert!(allows_background_enter(ActiveDialog::FindReplace {
+        replace: false
+    }));
 }

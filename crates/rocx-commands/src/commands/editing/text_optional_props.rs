@@ -477,7 +477,8 @@ pub(super) fn delete_non_collapsed_selection(
                 StoreRejection::TrackedChangesUnsupported,
             ));
         }
-        let op = super::super::structure::delete_selected_drawing_or_embedded_op(session, drawing_id);
+        let op =
+            super::super::structure::delete_selected_drawing_or_embedded_op(session, drawing_id);
         session.transact_story(story.clone(), [op], TransactionOptions::interactive())?;
         session.set_pending_run_props(None);
         let mut next_sel = session.selection().clone();
@@ -673,7 +674,9 @@ pub(super) fn exec_split_paragraph(
             );
 
             let created_tail = if let Some(cfg) = tracked.as_ref() {
-                TrackedAuthoringEngine::split_paragraph(store, &part_id, split_para, split_off, cfg)?;
+                TrackedAuthoringEngine::split_paragraph(
+                    store, &part_id, split_para, split_off, cfg,
+                )?;
                 let tail_id = find_paragraph_after_in_store(store, &story, split_para);
                 if let Some(style_id) = effective_tail_style_id.as_deref()
                     && let Some(part) = story_part(store.package(), &story)
@@ -1081,7 +1084,11 @@ mod ordinal_superscript_tests {
 
     fn type_chars(session: &mut EditorSession, s: &str) {
         for ch in s.chars() {
-            exec(session, "edit.insertText", json!({ "text": ch.to_string() }));
+            exec(
+                session,
+                "edit.insertText",
+                json!({ "text": ch.to_string() }),
+            );
         }
     }
 
@@ -1115,7 +1122,12 @@ mod ordinal_superscript_tests {
             .tokens
             .into_iter()
             .filter_map(|tok| match tok {
-                InlineToken::Text { text, style, vanish: false, .. } => Some((
+                InlineToken::Text {
+                    text,
+                    style,
+                    vanish: false,
+                    ..
+                } => Some((
                     text,
                     style.vertical_align,
                     style.is_bold(),
@@ -1134,7 +1146,10 @@ mod ordinal_superscript_tests {
         project_final_paragraph_text(para)
     }
 
-    fn range_vertical_aligns(session: &EditorSession, para_idx: usize) -> Vec<(String, VerticalAlign)> {
+    fn range_vertical_aligns(
+        session: &EditorSession,
+        para_idx: usize,
+    ) -> Vec<(String, VerticalAlign)> {
         first_para_tokens(session, para_idx)
             .into_iter()
             .map(|(t, va, _, _, _)| (t, va))
@@ -1158,7 +1173,11 @@ mod ordinal_superscript_tests {
         let mut saw_base_x = false;
         for (text, va, bold, font, size) in &toks {
             assert!(*bold, "bold must be preserved on {text:?}");
-            assert_eq!(font.as_deref(), Some("Georgia"), "font must be preserved on {text:?}");
+            assert_eq!(
+                font.as_deref(),
+                Some("Georgia"),
+                "font must be preserved on {text:?}"
+            );
             assert_eq!(*size, 14.0, "size must be preserved on {text:?}");
             if text == "st" {
                 assert_eq!(*va, VerticalAlign::Superscript);
@@ -1210,7 +1229,11 @@ mod ordinal_superscript_tests {
 
         // Spanish `1a ` does NOT auto-superscript.
         let mut es = blank_session();
-        exec(&mut es, "proof.setRunLanguage", json!({ "lang": "es-ES", "scope": "document" }));
+        exec(
+            &mut es,
+            "proof.setRunLanguage",
+            json!({ "lang": "es-ES", "scope": "document" }),
+        );
         type_chars(&mut es, "1a ");
         assert!(
             range_vertical_aligns(&es, 0)
@@ -1220,7 +1243,11 @@ mod ordinal_superscript_tests {
 
         // German `1. ` does NOT auto-superscript.
         let mut de = blank_session();
-        exec(&mut de, "proof.setRunLanguage", json!({ "lang": "de-DE", "scope": "document" }));
+        exec(
+            &mut de,
+            "proof.setRunLanguage",
+            json!({ "lang": "de-DE", "scope": "document" }),
+        );
         type_chars(&mut de, "1. ");
         assert!(
             range_vertical_aligns(&de, 0)
@@ -1233,7 +1260,11 @@ mod ordinal_superscript_tests {
         type_chars(&mut np, "1st");
         exec(&mut np, "edit.selectAll", json!({}));
         exec(&mut np, "proof.setRunLanguage", json!({ "noProof": true }));
-        exec(&mut np, "edit.moveCaret", json!({ "unit": "document", "direction": "end" }));
+        exec(
+            &mut np,
+            "edit.moveCaret",
+            json!({ "unit": "document", "direction": "end" }),
+        );
         exec(&mut np, "edit.insertText", json!({ "text": " " }));
         assert!(
             range_vertical_aligns(&np, 0)
@@ -1249,7 +1280,11 @@ mod ordinal_superscript_tests {
         type_chars(&mut fr, "1er");
         exec(&mut fr, "edit.selectAll", json!({}));
         exec(&mut fr, "proof.setRunLanguage", json!({ "lang": "fr-FR" }));
-        exec(&mut fr, "edit.moveCaret", json!({ "unit": "document", "direction": "end" }));
+        exec(
+            &mut fr,
+            "edit.moveCaret",
+            json!({ "unit": "document", "direction": "end" }),
+        );
         exec(&mut fr, "edit.insertText", json!({ "text": " " }));
         assert!(
             range_vertical_aligns(&fr, 0)
@@ -1263,7 +1298,11 @@ mod ordinal_superscript_tests {
         type_chars(&mut fr2, "2ème");
         exec(&mut fr2, "edit.selectAll", json!({}));
         exec(&mut fr2, "proof.setRunLanguage", json!({ "lang": "fr-FR" }));
-        exec(&mut fr2, "edit.moveCaret", json!({ "unit": "document", "direction": "end" }));
+        exec(
+            &mut fr2,
+            "edit.moveCaret",
+            json!({ "unit": "document", "direction": "end" }),
+        );
         exec(&mut fr2, "edit.insertText", json!({ "text": "," }));
         assert!(
             range_vertical_aligns(&fr2, 0)

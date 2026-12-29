@@ -28,19 +28,7 @@ fn dialog_f1_help_and_shortcut_bypass_work_for_all_dialogs() {
         ActiveDialog::About,
         true
     ));
-    for dlg in [
-        ActiveDialog::About,
-        ActiveDialog::GoTo,
-        ActiveDialog::FindReplace { replace: false },
-        ActiveDialog::PasteSpecial,
-        ActiveDialog::InsertTable,
-        ActiveDialog::ColorPicker,
-        ActiveDialog::FontViewer,
-        ActiveDialog::MailMerge,
-        ActiveDialog::Compliance,
-        ActiveDialog::ComplianceCorrect,
-        ActiveDialog::LanguagesOverview,
-    ] {
+    for dlg in super::dialog_titles_validation::all_dialogs() {
         assert!(
             crate::ui::help::dialog_help_url(dlg, Locale::En).is_some(),
             "expected help URL for {dlg:?}"
@@ -102,93 +90,20 @@ fn issue8_tabbed_dialogs_pin_fixed_panel_heights() {
 
 #[test]
 fn dialog_resizability_defaults_to_false_with_explicit_exceptions() {
-    let all_dialogs = [
-        ActiveDialog::Font,
-        ActiveDialog::Paragraph,
-        ActiveDialog::Tabs,
-        ActiveDialog::BordersAndShading,
-        ActiveDialog::PageSetup,
-        ActiveDialog::TableProperties,
-        ActiveDialog::SplitCell,
-        ActiveDialog::ImageProperties,
-        ActiveDialog::ImageCrop,
-        ActiveDialog::ImageResize,
-        ActiveDialog::Hyperlink,
-        ActiveDialog::Bookmark,
-        ActiveDialog::Equation,
-        ActiveDialog::Watermark,
-        ActiveDialog::FindReplace { replace: false },
-        ActiveDialog::FindReplace { replace: true },
-        ActiveDialog::WordCount,
-        ActiveDialog::NewStyle,
-        ActiveDialog::ModifyStyle,
-        ActiveDialog::ManageStyles,
-        ActiveDialog::TableStyle,
-        ActiveDialog::Spelling,
-        ActiveDialog::Language,
-        ActiveDialog::Print,
-        ActiveDialog::About,
-        ActiveDialog::RecoveryPrompt,
-        ActiveDialog::UnsavedChangesPrompt,
-        ActiveDialog::CompareDocuments,
-        ActiveDialog::SaveNamedVersion,
-        ActiveDialog::MarkdownSaveLossPrompt,
-        ActiveDialog::OdtSaveLossPrompt,
-        ActiveDialog::PasteSpecial,
-        ActiveDialog::PageBorders,
-        ActiveDialog::ProtectDocument,
-        ActiveDialog::Settings,
-        ActiveDialog::InsertSymbol,
-        ActiveDialog::GoTo,
-        ActiveDialog::DocumentProperties,
-        ActiveDialog::InsertTable,
-        ActiveDialog::DropCap,
-        ActiveDialog::LineNumbers,
-        ActiveDialog::TableFormula,
-        ActiveDialog::TableSort,
-        ActiveDialog::ConvertTextTable {
-            table_to_text: false,
-        },
-        ActiveDialog::MultilevelList,
-        ActiveDialog::Caption,
-        ActiveDialog::TableOfFigures,
-        ActiveDialog::CrossReference,
-        ActiveDialog::MarkIndexEntry,
-        ActiveDialog::InsertIndex,
-        ActiveDialog::ManageSources,
-        ActiveDialog::InsertCitation,
-        ActiveDialog::MasterDocument,
-        ActiveDialog::MasterApplyTemplate,
-        ActiveDialog::ConvertToMasterPrompt,
-        ActiveDialog::ConvertToMasterDocument,
-        ActiveDialog::MultiOpenPrompt,
-        ActiveDialog::MarkTocEntry,
-        ActiveDialog::CompressImage,
-        ActiveDialog::InsertShape,
-        ActiveDialog::ShapeProperties,
-        ActiveDialog::ShapeResize,
-        ActiveDialog::SmartArt,
-        ActiveDialog::InsertBarcode,
-        ActiveDialog::InsertMediaOle,
-        ActiveDialog::ContentControl,
-        ActiveDialog::Thesaurus,
-        ActiveDialog::Hyphenation,
-        ActiveDialog::MergeDocuments,
-        ActiveDialog::PrivacyInspector,
-        ActiveDialog::Redaction,
-        ActiveDialog::ExportLossPrompt,
-        ActiveDialog::ColorPicker,
-        ActiveDialog::BatchExport,
-        ActiveDialog::ImportNotices,
-        ActiveDialog::FontViewer,
-        ActiveDialog::MailMerge,
-        ActiveDialog::Compliance,
-        ActiveDialog::ComplianceCorrect,
-        ActiveDialog::LanguagesOverview,
-        ActiveDialog::UpdateCheck,
-    ];
+    let all_dialogs = super::dialog_titles_validation::all_dialogs();
     for dlg in all_dialogs {
-        let expected = matches!(dlg, ActiveDialog::Print | ActiveDialog::ImportNotices);
+        let expected = matches!(
+            dlg,
+            ActiveDialog::Print
+                | ActiveDialog::ImportNotices
+                | ActiveDialog::Settings
+                | ActiveDialog::Paragraph
+                | ActiveDialog::Tabs
+                | ActiveDialog::ManageSources
+                | ActiveDialog::PrivacyInspector
+                | ActiveDialog::Redaction
+                | ActiveDialog::BatchExport
+        );
         assert_eq!(
             super::super::dialog_is_resizable(&dlg),
             expected,

@@ -23,6 +23,27 @@ fn verify_merge_dialog_commands(cat: &rocx_i18n::Catalog) {
     merge.base_path = "base.docx".to_string();
     merge.ours_path = "ours.docx".to_string();
     merge.theirs_path = "theirs.docx".to_string();
+    for (row, key) in [
+        "dialogs.merge.baseDocument",
+        "dialogs.merge.oursDocument",
+        "dialogs.merge.theirsDocument",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut invalid = merge.clone();
+        match row {
+            0 => invalid.base_path.clear(),
+            1 => invalid.ours_path.clear(),
+            _ => invalid.theirs_path.clear(),
+        }
+        assert!(
+            invalid
+                .build_command(cat)
+                .unwrap_err()
+                .contains(&cat.translate(key))
+        );
+    }
     merge.ours_author = "Alice".to_string();
     merge.theirs_author = "Bob".to_string();
     merge.conflict_policy = MergeConflictPolicy::PreferOurs;
@@ -54,9 +75,10 @@ fn verify_privacy_dialog_commands() {
         people_count: 0,
         zotero_pref_count: 0,
     };
-    let mut privacy = PrivacyInspectorDialogState::from_report(report);
+    let privacy = PrivacyInspectorDialogState::from_report(report);
     assert!(privacy.has_any_findings());
-    privacy.scrub.strip_comments = false;
+    assert!(!privacy.scrub.strip_comments);
+    assert!(!privacy.scrub.accept_and_strip_revisions);
     let scrub_req = privacy
         .build_strip_command()
         .expect("valid strip metadata command");
@@ -145,11 +167,6 @@ fn verify_redaction_dialog_commands(cat: &rocx_i18n::Catalog) -> RedactionDialog
     assert_eq!(export_req.params["outputPath"], "out-redacted.pdf");
     assert_eq!(export_req.params["dpi"], 300);
     assert_eq!(export_req.params["stripAllMetadata"], true);
-    assert_eq!(super::redaction_marks_overflow_label(12, cat), None);
-    assert_eq!(
-        super::redaction_marks_overflow_label(15, cat),
-        Some("+3 more".to_string())
-    );
     redact.marks.clear();
     redact
 }
@@ -182,9 +199,25 @@ fn verify_live_privacy_and_redaction_session(
         ))
         .unwrap();
 
-    let live_priv = PrivacyInspectorDialogState::from_session(&session);
+    let mut live_priv = PrivacyInspectorDialogState::from_session(&session);
     assert!(live_priv.has_any_findings());
-    assert!(live_priv.scrub.strip_comments);
+    assert!(!live_priv.scrub.strip_comments);
+    session
+        .execute_command(live_priv.build_strip_command().unwrap())
+        .unwrap();
+    assert_eq!(session.audit_privacy_metadata().comment_count, 1);
+    live_priv.scrub.strip_comments = true;
+    let copy = dir.join("clean.docx");
+    session.export_clean_copy(&copy, &live_priv.scrub).unwrap();
+    assert!(session.export_clean_copy(&copy, &live_priv.scrub).is_err());
+    assert_eq!(session.audit_privacy_metadata().comment_count, 1);
+    let mut reopened = EditorSession::new_blank(SessionConfig {
+        sandbox: PathSandbox::confined(vec![dir.clone()], vec![dir.clone()]),
+        ..SessionConfig::default()
+    })
+    .unwrap();
+    reopened.open_file(&copy).unwrap();
+    assert_eq!(reopened.audit_privacy_metadata().comment_count, 0);
     session
         .execute_command(live_priv.build_strip_command().unwrap())
         .expect("strip comments");
@@ -212,5 +245,68 @@ fn verify_live_privacy_and_redaction_session(
         .expect("apply redactions to document");
     assert_eq!(apply_out.data["appliedCount"], serde_json::json!(1));
     assert_eq!(apply_out.data["skippedRects"], serde_json::json!(1));
+    assert_eq!(session.redaction_eligibility().unwrap(), (false, 1, 0));
+    assert!(session.undo().is_some());
+    assert_eq!(session.redaction_eligibility().unwrap(), (true, 1, 0));
+    assert!(session.redo().is_some());
+    assert_eq!(session.redaction_eligibility().unwrap(), (false, 1, 0));
+    for x in 1..=12 {
+        redact.rect_x_pt = x.to_string();
+        session
+            .execute_command(redact.build_add_rect_command(cat).unwrap())
+            .unwrap();
+    }
+    redact.sync_marks_from_session(&session);
+    let last = redact.marks[12].id;
+    session
+        .execute_command(redact.build_remove_mark_command(last).unwrap())
+        .unwrap();
+    redact.sync_marks_from_session(&session);
+    assert_eq!(redact.marks.len(), 12);
+    assert!(redact.marks.iter().all(|m| m.id != last));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn privacy_confirmation_and_redaction_exclusions_cover_all_branches() {
+    let cat = rocx_i18n::catalog(rocx_i18n::Locale::En);
+    assert_eq!(super::privacy::exclusions(cat, 0, 0), "");
+    let rect_only = super::privacy::exclusions(cat, 2, 0);
+    assert!(rect_only.contains("2"));
+    assert!(rect_only.contains(&cat.translate("dialogs.redaction.applyAndExport")));
+    let nodes_only = super::privacy::exclusions(cat, 0, 3);
+    assert!(nodes_only.contains("3"));
+    assert!(nodes_only.contains(&cat.translate("dialogs.redaction.cannotApply")));
+    let both = super::privacy::exclusions(cat, 2, 3);
+    assert!(both.contains(&rect_only) && both.contains(&nodes_only));
+
+    let mut st = PrivacyInspectorDialogState::default();
+    st.scrub = rocx_contracts::PrivacyScrubOptions {
+        strip_core_properties: false,
+        strip_app_properties: false,
+        strip_custom_properties: false,
+        strip_comments: false,
+        accept_and_strip_revisions: false,
+        strip_rsids: false,
+        strip_printer_and_author_settings: false,
+        strip_image_metadata: false,
+        ..rocx_contracts::PrivacyScrubOptions::default()
+    };
+    // Nothing selected blocks without arming review confirmation.
+    assert!(super::privacy::review_confirmation_required(&mut st, false));
+    assert_eq!(st.review_confirmation, None);
+
+    // Metadata-only bypasses confirmation.
+    st.scrub.strip_core_properties = true;
+    assert!(!super::privacy::review_confirmation_required(
+        &mut st, false
+    ));
+    assert_eq!(st.review_confirmation, None);
+
+    // Review actions arm confirmation with requested copy flag and stay blocked while pending.
+    st.scrub.strip_comments = true;
+    assert!(super::privacy::review_confirmation_required(&mut st, true));
+    assert_eq!(st.review_confirmation, Some(true));
+    assert!(super::privacy::review_confirmation_required(&mut st, false));
+    assert_eq!(st.review_confirmation, Some(true));
 }

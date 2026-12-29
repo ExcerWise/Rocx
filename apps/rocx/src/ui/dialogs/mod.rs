@@ -5,12 +5,11 @@ pub mod compare_dialog;
 pub mod compliance_dialog;
 pub mod convert_master_dialog;
 pub mod edition_action_dialog;
-pub mod library_rename_dialog;
-pub mod rename_workspace_dialog;
 pub mod find_replace;
 pub mod font_viewer;
 pub mod formatting_dialogs;
 pub mod languages_overview_dialog;
+pub mod library_rename_dialog;
 pub mod mail_merge_dialog;
 pub mod master_template_dialog;
 pub mod mnemonics;
@@ -20,6 +19,7 @@ pub mod print_dialog;
 pub mod privacy_dialogs;
 pub mod proofing_templates;
 pub mod protect_dialog;
+pub mod rename_workspace_dialog;
 pub mod shell_dialogs;
 pub mod steppers_previews;
 pub mod style_dialogs;
@@ -73,6 +73,9 @@ pub(crate) enum EditionActionSlot {
 /// Persistent dialog state + input entity registry held across renders on [`AppWorkspaceView`].
 #[derive(Default)]
 pub(crate) struct DialogHost {
+    pub(crate) discard_candidate: Option<crate::recovery_bridge::PendingRecoveryDraft>,
+    pub(crate) safe_action_focus: Option<FocusHandle>,
+    pub(crate) recovery_error: Option<String>,
     pub(crate) mounted_dialog: ActiveDialog,
     pub(crate) pending_dialog_mount: Option<ActiveDialog>,
     pub(crate) dialog_mount_generation: u64,
@@ -194,6 +197,12 @@ pub(crate) struct DialogHost {
 }
 
 impl DialogHost {
+    fn focus_safe_action(&mut self, window: &mut Window, cx: &mut Context<AppWorkspaceView>) {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.safe_action_focus = Some(focus);
+        cx.notify();
+    }
     pub(crate) fn should_mount_dialog(&self, target: ActiveDialog) -> bool {
         if target == ActiveDialog::None || self.pending_dialog_mount == Some(target) {
             return false;
@@ -674,3 +683,6 @@ struct BlurSyncOutcome {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+pub(super) use tests::headless::verify_dialog_builders_in_app;

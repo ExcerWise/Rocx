@@ -6,9 +6,7 @@ use std::sync::Arc;
 
 use rocx_contracts::ResourceLimits;
 use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
-use rocx_layout::{
-    LayoutOptions, RgbColor, layout_document_full,
-};
+use rocx_layout::{LayoutOptions, RgbColor, layout_document_full};
 use rocx_paint_ir::painter::{PaintOptions, paint_document_layout};
 use rocx_paint_ir::{DisplayCommand, PaintBrush, Rgba8};
 use rocx_store::{
@@ -52,7 +50,8 @@ fn build_pkg(doc_xml: &str, media_name: &str, media_bytes: Vec<u8>) -> OoxmlPack
             </w:style>
         </w:styles>"#
     );
-    let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"><w:displayBackgroundShape/></w:settings>"#);
+    let settings_xml =
+        format!(r#"<w:settings xmlns:w="{WML_NS}"><w:displayBackgroundShape/></w:settings>"#);
     let ct = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
     );
@@ -65,15 +64,23 @@ fn build_pkg(doc_xml: &str, media_name: &str, media_bytes: Vec<u8>) -> OoxmlPack
     let mut parts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     parts.insert("[Content_Types].xml".to_owned(), ct.into_bytes());
     parts.insert("_rels/.rels".to_owned(), root_rels.into_bytes());
-    parts.insert("word/_rels/document.xml.rels".to_owned(), doc_rels.into_bytes());
+    parts.insert(
+        "word/_rels/document.xml.rels".to_owned(),
+        doc_rels.into_bytes(),
+    );
     parts.insert("word/document.xml".to_owned(), doc_xml.as_bytes().to_vec());
     parts.insert("word/styles.xml".to_owned(), styles_xml.into_bytes());
     parts.insert("word/settings.xml".to_owned(), settings_xml.into_bytes());
     parts.insert(format!("word/media/{media_name}"), media_bytes);
 
-    let borrowed: Vec<(String, &[u8])> = parts.iter().map(|(k, v)| (k.clone(), v.as_slice())).collect();
+    let borrowed: Vec<(String, &[u8])> = parts
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_slice()))
+        .collect();
     let zip = write_zip_deterministic(&borrowed).expect("zip");
-    OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("open pkg").0
+    OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+        .expect("open pkg")
+        .0
 }
 
 #[test]
@@ -94,21 +101,40 @@ fn vml_pattern_page_background_paints_recolored_tile_image() {
     let pkg = build_pkg(&doc_xml, "pattern.gif", pattern_gif_bytes());
     let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
     let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
     assert!(layout.page_background.is_some());
 
-    let painted = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
-    let img_cmd = painted[0].commands.iter().find_map(|c| match c {
-        DisplayCommand::FillPathBrush(cmd) => match &cmd.brush {
-            PaintBrush::Pattern { image, .. } => Some(image),
+    let painted =
+        paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+    let img_cmd = painted[0]
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            DisplayCommand::FillPathBrush(cmd) => match &cmd.brush {
+                PaintBrush::Pattern { image, .. } => Some(image),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    }).expect("pattern background must emit FillPathBrush(Pattern)");
+        })
+        .expect("pattern background must emit FillPathBrush(Pattern)");
 
-    let has_silver = img_cmd.rgba8.as_chunks::<4>().0.iter().any(|px| px[0] == 0xC0 && px[1] == 0xC0 && px[2] == 0xC0);
-    let has_yellow = img_cmd.rgba8.as_chunks::<4>().0.iter().any(|px| px[0] == 0xFF && px[1] == 0xFF && px[2] == 0x00);
-    assert!(has_silver, "expected silver foreground pixels from fillcolor");
+    let has_silver = img_cmd
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[0] == 0xC0 && px[1] == 0xC0 && px[2] == 0xC0);
+    let has_yellow = img_cmd
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[0] == 0xFF && px[1] == 0xFF && px[2] == 0x00);
+    assert!(
+        has_silver,
+        "expected silver foreground pixels from fillcolor"
+    );
     assert!(has_yellow, "expected yellow background pixels from color2");
 }
 
@@ -152,8 +178,10 @@ fn shape_gradient_pattern_and_striped_shd_emit_native_brush_fills() {
     let pkg = build_pkg(&doc_xml, "dot.png", solid_png_bytes(4, 4, [0, 0, 255, 255]));
     let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
     let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
-    let painted = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let painted =
+        paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
 
     let has_pattern = painted[0].commands.iter().any(|c| {
         matches!(
@@ -275,7 +303,8 @@ fn drawingml_rich_strokes_multi_subpath_custgeom_effects_and_arrowheads_paint() 
     let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
     let layout =
         layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
-    let painted = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+    let painted =
+        paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
     let cmds = &painted[0].commands;
 
     assert!(
@@ -299,7 +328,10 @@ fn drawingml_rich_strokes_multi_subpath_custgeom_effects_and_arrowheads_paint() 
         "expected pattern StrokePathBrush for pattFill stroke"
     );
     assert!(
-        cmds.iter().filter(|c| matches!(c, DisplayCommand::FillPath { .. })).count() >= 3,
+        cmds.iter()
+            .filter(|c| matches!(c, DisplayCommand::FillPath { .. }))
+            .count()
+            >= 3,
         "expected FillPath commands for multi-subpath custGeom + arrowhead"
     );
 }
@@ -422,9 +454,10 @@ fn fix_round1_rotated_grouped_dml_txbody_warp_media_order_and_pattern_diag() {
         .map(|o| push_idx + 1 + o)
         .expect("PopTransform");
     assert!(
-        cmds[push_idx + 1..pop_idx]
-            .iter()
-            .any(|c| matches!(c, DisplayCommand::FillPath { .. } | DisplayCommand::FillPathBrush(_))),
+        cmds[push_idx + 1..pop_idx].iter().any(|c| matches!(
+            c,
+            DisplayCommand::FillPath { .. } | DisplayCommand::FillPathBrush(_)
+        )),
         "warped grouped DML txBody must emit FillPath/FillPathBrush inside PushTransform..PopTransform"
     );
     assert!(
@@ -446,7 +479,11 @@ fn fix_round1_rotated_grouped_dml_txbody_warp_media_order_and_pattern_diag() {
         .enumerate()
         .filter_map(|(idx, c)| matches!(c, DisplayCommand::DrawImage { .. }).then_some(idx))
         .collect();
-    assert_eq!(img_indices.len(), 2, "expected grouped pic + standalone FramedPic DrawImage commands");
+    assert_eq!(
+        img_indices.len(),
+        2,
+        "expected grouped pic + standalone FramedPic DrawImage commands"
+    );
     let grp_img_idx = img_indices[0];
     let grp_fill_before = cmds[..grp_img_idx].iter().any(
         |c| matches!(c, DisplayCommand::FillRect { color, .. } if *color == Rgba8::rgb(0x00, 0xAA, 0x88)),
@@ -516,19 +553,23 @@ fn task34_vml_primitives_groups_pattern_fill_and_body_wordart_paint_cleanly() {
     let cmds = &pages[0].commands;
 
     assert!(
-        cmds.iter().any(|c| matches!(c, DisplayCommand::PushTransform(_))),
+        cmds.iter()
+            .any(|c| matches!(c, DisplayCommand::PushTransform(_))),
         "rotated body WordArt must emit PushTransform"
     );
     assert!(
-        cmds.iter().any(|c| matches!(c, DisplayCommand::FillPathBrush(_))),
+        cmds.iter()
+            .any(|c| matches!(c, DisplayCommand::FillPathBrush(_))),
         "VML gradient WordArt and VML pattern fill must emit FillPathBrush"
     );
     assert!(
-        cmds.iter().any(|c| matches!(c, DisplayCommand::StrokePathBrush(_))),
+        cmds.iter()
+            .any(|c| matches!(c, DisplayCommand::StrokePathBrush(_))),
         "VML stroke dash/outline must emit StrokePathBrush"
     );
     assert!(
-        cmds.iter().any(|c| matches!(c, DisplayCommand::FillPath { .. })),
+        cmds.iter()
+            .any(|c| matches!(c, DisplayCommand::FillPath { .. })),
         "VML group oval + arrowhead must emit FillPath"
     );
 }
@@ -623,7 +664,11 @@ fn task34_fix1_vml_pattern_subpaths_arc_and_rotated_group_image_rect() {
         })
         .collect();
     // Exactly 2 pattern FillPathBrush commands: 1 for v:arc pie wedge (not open arc), 1 for 2nd subpath of v:shape (not nf 1st subpath).
-    assert_eq!(brush_fills.len(), 2, "must skip ShapePathFillMode::None subpaths for VmlPatternImage");
+    assert_eq!(
+        brush_fills.len(),
+        2,
+        "must skip ShapePathFillMode::None subpaths for VmlPatternImage"
+    );
 
     let draw_img = cmds
         .iter()

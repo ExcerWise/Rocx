@@ -133,6 +133,9 @@ pub(super) fn build_paragraph_sidebar(
         ),
     ];
     let mut sidebar = v_flex()
+        .id("paragraph-sidebar")
+        .min_h(px(0.0))
+        .overflow_y_scrollbar()
         .w(px(176.0))
         .flex_shrink_0()
         .gap_1()

@@ -2,9 +2,7 @@
 
 use std::io::Write;
 
-use rocx_api::{
-    ConvertOptions, ConvertReport, ConvertRuntime, convert_file_with_registry,
-};
+use rocx_api::{ConvertOptions, ConvertReport, ConvertRuntime, convert_file_with_registry};
 
 use crate::CliRuntimeHooks;
 use crate::cli::ConvertArgs;
@@ -30,12 +28,17 @@ pub fn run_convert_with_hooks<W: Write, E: Write>(
     if let Some(configure) = &hooks.font_configurator {
         runtime = runtime.with_font_configurator(configure.as_ref());
     }
-    let report =
-        match convert_file_with_registry(&args.input, &args.output, args.from, args.to, &opts, &runtime)
-        {
-            Ok(report) => report,
-            Err(api_err) => return report_api_error(err, "convert", &api_err),
-        };
+    let report = match convert_file_with_registry(
+        &args.input,
+        &args.output,
+        args.from,
+        args.to,
+        &opts,
+        &runtime,
+    ) {
+        Ok(report) => report,
+        Err(api_err) => return report_api_error(err, "convert", &api_err),
+    };
 
     if args.json {
         return write_json_line(out, err, &report);

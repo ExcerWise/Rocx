@@ -99,7 +99,10 @@ impl std::fmt::Debug for SandboxedDocumentLoader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SandboxedDocumentLoader")
             .field("explicit_worker_exe", &self.explicit_worker_exe)
-            .field("has_capability_provider", &self.capability_provider.is_some())
+            .field(
+                "has_capability_provider",
+                &self.capability_provider.is_some(),
+            )
             .field("has_transport", &self.transport.is_some())
             .finish()
     }
@@ -550,10 +553,7 @@ fn run_transport_request(
     })
 }
 
-fn validate_extra_args(
-    extra_args: &[String],
-    policy: &SandboxPolicy,
-) -> Result<(), SandboxError> {
+fn validate_extra_args(extra_args: &[String], policy: &SandboxPolicy) -> Result<(), SandboxError> {
     if extra_args.len() > MAX_EXTRA_ARGS {
         return Err(SandboxError {
             kind: SandboxFailureKind::ProtocolViolation,

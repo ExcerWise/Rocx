@@ -437,42 +437,42 @@ const UAX50_R_EXCEPTIONS_IN_U: &[CpRange] = &[
 
 /// Sorted inclusive codepoint ranges for UAX #50 `U` (Upright) blocks.
 const UAX50_U_RANGES: &[CpRange] = &[
-    (0x00A7, 0x00A7), // Section sign
-    (0x00A9, 0x00A9), // Copyright sign
-    (0x00AE, 0x00AE), // Registered sign
-    (0x00B1, 0x00B1), // Plus-minus sign
-    (0x00BC, 0x00BE), // Vulgar fractions
-    (0x00D7, 0x00D7), // Multiplication sign
-    (0x00F7, 0x00F7), // Division sign
-    (0x1100, 0x11FF), // Hangul Jamo
-    (0x2016, 0x2016), // Double vertical line
-    (0x2020, 0x2021), // Dagger, Double dagger
-    (0x2030, 0x2031), // Per mille, Per ten thousand
-    (0x203B, 0x203C), // Reference mark, Double exclamation mark
-    (0x2042, 0x2042), // Asterism
-    (0x2047, 0x2049), // Double question / question-exclamation
-    (0x2051, 0x2051), // Two asterisks aligned vertically
-    (0x20DD, 0x20E0), // Combining enclosing marks
-    (0x2100, 0x214F), // Letterlike symbols
-    (0x2150, 0x218B), // Number forms
-    (0x2300, 0x2307), // Technical symbols
-    (0x2312, 0x2312), // Arc
-    (0x2460, 0x24FF), // Enclosed alphanumerics
-    (0x25A0, 0x25FF), // Geometric shapes
-    (0x2600, 0x27BF), // Miscellaneous symbols and Dingbats
-    (0x2E80, 0x2FFF), // CJK Radicals, Kangxi Radicals, Ideographic Description
-    (0x3000, 0x31EF), // CJK Symbols, Hiragana, Katakana, Bopomofo, Jamo, Kanbun, Strokes
-    (0x31F0, 0x31FF), // Katakana Phonetic Extensions
-    (0x3200, 0x4DFF), // Enclosed CJK, CJK Compat, Extension A, Yijing Hexagrams
-    (0x4E00, 0x9FFF), // CJK Unified Ideographs
-    (0xA000, 0xA4CF), // Yi Syllables and Radicals
-    (0xA960, 0xA97F), // Hangul Jamo Extended-A
-    (0xAC00, 0xD7FF), // Hangul Syllables and Jamo Extended-B
-    (0xF900, 0xFAFF), // CJK Compatibility Ideographs
-    (0xFE10, 0xFE1F), // Vertical Forms
-    (0xFE30, 0xFE6F), // CJK Compatibility Forms and Small Form Variants
-    (0xFF00, 0xFF5E), // Fullwidth ASCII variants
-    (0xFFE0, 0xFFE6), // Fullwidth symbol variants
+    (0x00A7, 0x00A7),   // Section sign
+    (0x00A9, 0x00A9),   // Copyright sign
+    (0x00AE, 0x00AE),   // Registered sign
+    (0x00B1, 0x00B1),   // Plus-minus sign
+    (0x00BC, 0x00BE),   // Vulgar fractions
+    (0x00D7, 0x00D7),   // Multiplication sign
+    (0x00F7, 0x00F7),   // Division sign
+    (0x1100, 0x11FF),   // Hangul Jamo
+    (0x2016, 0x2016),   // Double vertical line
+    (0x2020, 0x2021),   // Dagger, Double dagger
+    (0x2030, 0x2031),   // Per mille, Per ten thousand
+    (0x203B, 0x203C),   // Reference mark, Double exclamation mark
+    (0x2042, 0x2042),   // Asterism
+    (0x2047, 0x2049),   // Double question / question-exclamation
+    (0x2051, 0x2051),   // Two asterisks aligned vertically
+    (0x20DD, 0x20E0),   // Combining enclosing marks
+    (0x2100, 0x214F),   // Letterlike symbols
+    (0x2150, 0x218B),   // Number forms
+    (0x2300, 0x2307),   // Technical symbols
+    (0x2312, 0x2312),   // Arc
+    (0x2460, 0x24FF),   // Enclosed alphanumerics
+    (0x25A0, 0x25FF),   // Geometric shapes
+    (0x2600, 0x27BF),   // Miscellaneous symbols and Dingbats
+    (0x2E80, 0x2FFF),   // CJK Radicals, Kangxi Radicals, Ideographic Description
+    (0x3000, 0x31EF),   // CJK Symbols, Hiragana, Katakana, Bopomofo, Jamo, Kanbun, Strokes
+    (0x31F0, 0x31FF),   // Katakana Phonetic Extensions
+    (0x3200, 0x4DFF),   // Enclosed CJK, CJK Compat, Extension A, Yijing Hexagrams
+    (0x4E00, 0x9FFF),   // CJK Unified Ideographs
+    (0xA000, 0xA4CF),   // Yi Syllables and Radicals
+    (0xA960, 0xA97F),   // Hangul Jamo Extended-A
+    (0xAC00, 0xD7FF),   // Hangul Syllables and Jamo Extended-B
+    (0xF900, 0xFAFF),   // CJK Compatibility Ideographs
+    (0xFE10, 0xFE1F),   // Vertical Forms
+    (0xFE30, 0xFE6F),   // CJK Compatibility Forms and Small Form Variants
+    (0xFF00, 0xFF5E),   // Fullwidth ASCII variants
+    (0xFFE0, 0xFFE6),   // Fullwidth symbol variants
     (0x1F000, 0x1FAFF), // Mahjong, Domino, Playing Cards, Pictographs, Emoji
     (0x20000, 0x2FFFF), // CJK Unified Ideographs Extensions B-F
     (0x30000, 0x3FFFF), // CJK Unified Ideographs Extensions G-I

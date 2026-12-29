@@ -2258,7 +2258,10 @@ fn list_indentation_precedence_and_codeblock_shading_joining() {
     let zip = write_zip_deterministic(&[
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes()),
         ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
         ("word/settings.xml".to_owned(), settings.as_bytes()),
@@ -2267,7 +2270,8 @@ fn list_indentation_precedence_and_codeblock_shading_joining() {
     .expect("zip");
     let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
     let measurer = ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
     let paras = page_paragraphs(&layout, 0);
     assert_eq!(paras.len(), 6);
 
@@ -2283,9 +2287,18 @@ fn list_indentation_precedence_and_codeblock_shading_joining() {
     let p1_marker_x = paras[1].lines[0].runs[0].x_pt - margin_x0;
     let p1_line0_text_x = paras[1].lines[0].runs[1].x_pt - margin_x0;
     let p1_line1_text_x = paras[1].lines[1].runs[0].x_pt - margin_x0;
-    assert!((p1_marker_x - 17.45).abs() < 0.2, "p1_marker_x={p1_marker_x}");
-    assert!((p1_line0_text_x - 35.45).abs() < 0.2, "p1_line0_text_x={p1_line0_text_x}");
-    assert!((p1_line1_text_x - 35.45).abs() < 0.2, "p1_line1_text_x={p1_line1_text_x}");
+    assert!(
+        (p1_marker_x - 17.45).abs() < 0.2,
+        "p1_marker_x={p1_marker_x}"
+    );
+    assert!(
+        (p1_line0_text_x - 35.45).abs() < 0.2,
+        "p1_line0_text_x={p1_line0_text_x}"
+    );
+    assert!(
+        (p1_line1_text_x - 35.45).abs() < 0.2,
+        "p1_line1_text_x={p1_line1_text_x}"
+    );
 
     // P2: Direct w:ind left=0, hanging=0 explicitly overrides numbering to 0.
     let p2_marker_x = paras[2].lines[0].runs[0].x_pt - margin_x0;
@@ -2298,9 +2311,24 @@ fn list_indentation_precedence_and_codeblock_shading_joining() {
     assert!((paras[4].shadings[0].rect.y1 - paras[5].shadings[0].rect.y0).abs() < 1e-6);
     assert!(paras[3].shadings[0].rect.y0 < paras[3].content_rect.y0 - 1.5);
     assert!(paras[5].shadings[0].rect.y1 > paras[5].content_rect.y1 + 1.5);
-    assert!(!paras[3].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
-    assert!(!paras[4].borders.iter().any(|b| b.edge == BorderEdgeKind::Top || b.edge == BorderEdgeKind::Bottom));
-    assert!(paras[5].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+    assert!(
+        !paras[3]
+            .borders
+            .iter()
+            .any(|b| b.edge == BorderEdgeKind::Bottom)
+    );
+    assert!(
+        !paras[4]
+            .borders
+            .iter()
+            .any(|b| b.edge == BorderEdgeKind::Top || b.edge == BorderEdgeKind::Bottom)
+    );
+    assert!(
+        paras[5]
+            .borders
+            .iter()
+            .any(|b| b.edge == BorderEdgeKind::Bottom)
+    );
 }
 
 fn layout_codeblock_border_doc(body_paras: &str, page_h_twips: u32) -> rocx_layout::DocumentLayout {
@@ -2358,7 +2386,10 @@ fn layout_codeblock_border_doc(body_paras: &str, page_h_twips: u32) -> rocx_layo
     let zip = write_zip_deterministic(&[
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes()),
         ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
         ("word/settings.xml".to_owned(), settings.as_bytes()),
@@ -2384,7 +2415,11 @@ fn codeblock_group_across_page_break_suppresses_split_borders_and_preserves_foll
     );
     // Page height 3240 twips = 162pt, top/bottom margins = 36pt -> 90pt printable height (~6-7 lines/page).
     let layout = layout_codeblock_border_doc(&body, 3240);
-    assert!(layout.pages.len() >= 2, "expected multi-page split, got {} pages", layout.pages.len());
+    assert!(
+        layout.pages.len() >= 2,
+        "expected multi-page split, got {} pages",
+        layout.pages.len()
+    );
 
     let p0 = page_paragraphs(&layout, 0);
     let p1 = page_paragraphs(&layout, 1);
@@ -2392,16 +2427,31 @@ fn codeblock_group_across_page_break_suppresses_split_borders_and_preserves_foll
 
     // First paragraph on page 0 keeps Top border and has no Bottom border.
     assert!(p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Top));
-    assert!(!p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+    assert!(
+        !p0[0]
+            .borders
+            .iter()
+            .any(|b| b.edge == BorderEdgeKind::Bottom)
+    );
 
     // Last Codeblock on page 0 must suppress Bottom border across automatic page break.
     let p0_last = p0.last().expect("page 0 last");
-    assert!(!p0_last.borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+    assert!(
+        !p0_last
+            .borders
+            .iter()
+            .any(|b| b.edge == BorderEdgeKind::Bottom)
+    );
     assert!((p0_last.shadings[0].rect.y1 - p0_last.content_rect.y1).abs() < 1e-6);
 
     // First Codeblock on page 1 must suppress Top & Between borders.
     assert_eq!(p1[0].style_id.as_deref(), Some("Codeblock"));
-    assert!(!p1[0].borders.iter().any(|b| matches!(b.edge, BorderEdgeKind::Top | BorderEdgeKind::Between)));
+    assert!(
+        !p1[0]
+            .borders
+            .iter()
+            .any(|b| matches!(b.edge, BorderEdgeKind::Top | BorderEdgeKind::Between))
+    );
     assert!((p1[0].shadings[0].rect.y0 - p1[0].content_rect.y0).abs() < 1e-6);
 
     // Find Note paragraph across remaining pages and ensure it starts below final Codeblock bottom border.
@@ -2418,8 +2468,17 @@ fn codeblock_group_across_page_break_suppresses_split_borders_and_preserves_foll
     }
     let last_cb = prev_cb.expect("last Codeblock");
     let note = note_para.expect("Note paragraph");
-    assert!(last_cb.borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
-    let bot_border = last_cb.borders.iter().find(|b| b.edge == BorderEdgeKind::Bottom).unwrap();
+    assert!(
+        last_cb
+            .borders
+            .iter()
+            .any(|b| b.edge == BorderEdgeKind::Bottom)
+    );
+    let bot_border = last_cb
+        .borders
+        .iter()
+        .find(|b| b.edge == BorderEdgeKind::Bottom)
+        .unwrap();
     assert!(
         note.content_rect.y0 >= bot_border.rect.y1 - 1e-6,
         "Note content_rect.y0={} overlaps bottom border y1={}",
@@ -2435,15 +2494,33 @@ fn single_bordered_paragraph_split_across_page_suppresses_inner_top_bottom_borde
         r#"<w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>{words}</w:t></w:r></w:p>"#
     );
     let layout = layout_codeblock_border_doc(&body, 3240);
-    assert!(layout.pages.len() >= 2, "expected single bordered paragraph to split");
+    assert!(
+        layout.pages.len() >= 2,
+        "expected single bordered paragraph to split"
+    );
 
     let p0 = page_paragraphs(&layout, 0);
     let p1 = page_paragraphs(&layout, 1);
     assert!(p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Top));
-    assert!(!p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
-    assert!(!p1[0].borders.iter().any(|b| matches!(b.edge, BorderEdgeKind::Top | BorderEdgeKind::Between)));
+    assert!(
+        !p0[0]
+            .borders
+            .iter()
+            .any(|b| b.edge == BorderEdgeKind::Bottom)
+    );
+    assert!(
+        !p1[0]
+            .borders
+            .iter()
+            .any(|b| matches!(b.edge, BorderEdgeKind::Top | BorderEdgeKind::Between))
+    );
     if layout.pages.len() == 2 {
-        assert!(p1[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+        assert!(
+            p1[0]
+                .borders
+                .iter()
+                .any(|b| b.edge == BorderEdgeKind::Bottom)
+        );
     }
 }
 
@@ -2461,7 +2538,11 @@ fn bordered_paragraph_reserves_top_border_extent_at_page_top_and_after_zero_spac
     let p0 = page_paragraphs(&layout, 0);
     let tight_before = p0[0];
     let cb = p0[1];
-    let cb_top = cb.borders.iter().find(|b| b.edge == BorderEdgeKind::Top).expect("top border");
+    let cb_top = cb
+        .borders
+        .iter()
+        .find(|b| b.edge == BorderEdgeKind::Top)
+        .expect("top border");
     assert!(
         cb_top.rect.y0 >= tight_before.content_rect.y1 - 1e-6,
         "cb_top.rect.y0={} < prev content_rect.y1={}",
@@ -2471,7 +2552,11 @@ fn bordered_paragraph_reserves_top_border_extent_at_page_top_and_after_zero_spac
 
     let p2 = page_paragraphs(&layout, 2);
     let top_cb = p2[0];
-    let page2_top_bdr = top_cb.borders.iter().find(|b| b.edge == BorderEdgeKind::Top).expect("page2 top border");
+    let page2_top_bdr = top_cb
+        .borders
+        .iter()
+        .find(|b| b.edge == BorderEdgeKind::Top)
+        .expect("page2 top border");
     assert!(
         page2_top_bdr.rect.y0 >= 36.0 - 1e-6,
         "top border y0={} intruded into top margin",
@@ -2490,7 +2575,12 @@ fn explicit_page_break_preserves_bottom_and_top_borders_for_same_group() {
 
     let p0 = page_paragraphs(&layout, 0);
     let p1 = page_paragraphs(&layout, 1);
-    assert!(p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+    assert!(
+        p0[0]
+            .borders
+            .iter()
+            .any(|b| b.edge == BorderEdgeKind::Bottom)
+    );
     assert!(p1[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Top));
 }
 
@@ -2581,7 +2671,10 @@ fn numid_zero_resets_left_and_first_line_indents_while_preserving_right_and_loca
     let zip = write_zip_deterministic(&[
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes()),
         ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
         ("word/settings.xml".to_owned(), settings.as_bytes()),
@@ -2590,7 +2683,8 @@ fn numid_zero_resets_left_and_first_line_indents_while_preserving_right_and_loca
     .expect("zip");
     let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
     let measurer = ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
     let paras = page_paragraphs(&layout, 0);
     assert_eq!(paras.len(), 9);
 
@@ -2604,7 +2698,10 @@ fn numid_zero_resets_left_and_first_line_indents_while_preserving_right_and_loca
     // P2: numId=0 preserves right indent 1440 twips = 72pt while clearing left/firstLine
     let p2_last_run = paras[2].lines[0].runs.last().expect("run");
     let p2_right_edge = p2_last_run.x_pt + p2_last_run.width_pt;
-    assert!((margin_r_x - p2_right_edge - 72.0).abs() < 0.5, "right_edge={p2_right_edge}");
+    assert!(
+        (margin_r_x - p2_right_edge - 72.0).abs() < 0.5,
+        "right_edge={p2_right_edge}"
+    );
     // P3: Same pPr w:ind left=360 (18pt) overrides numId=0 reset, while inherited firstLine (18pt) is cleared
     assert!((paras[3].lines[0].runs[0].x_pt - margin_l - 18.0).abs() < 0.2);
     // P4: Direct numId=0 on Code paragraph resets indent to 0pt
@@ -2648,7 +2745,10 @@ fn justified_hanging_indent_tabbed_line_justifies_after_tab() {
     let zip = write_zip_deterministic(&[
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes()),
         ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
         ("word/settings.xml".to_owned(), settings.as_bytes()),
@@ -2661,7 +2761,10 @@ fn justified_hanging_indent_tabbed_line_justifies_after_tab() {
     let paras = page_paragraphs(&layout, 0);
     assert_eq!(paras.len(), 1);
     let line0 = &paras[0].lines[0];
-    assert!(paras[0].lines.len() >= 2, "paragraph must wrap to justify line 0");
+    assert!(
+        paras[0].lines.len() >= 2,
+        "paragraph must wrap to justify line 0"
+    );
 
     let margin_l = 72.0;
     let margin_r_x = 11906.0 / 20.0 - 72.0;
@@ -2748,7 +2851,10 @@ fn suppress_auto_hyphens_prefers_whole_word_break_over_mid_token_punctuation() {
     let zip = write_zip_deterministic(&[
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes()),
         ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
         ("word/settings.xml".to_owned(), settings.as_bytes()),

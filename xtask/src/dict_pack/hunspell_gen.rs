@@ -163,7 +163,8 @@ fn append_na_latin_aff_rules(
     include_saltillo_wordchar: bool,
     include_medial_colon: bool,
 ) {
-    let mut wordchars = String::from("'-’ʼꞌ\u{0301}\u{0303}\u{0304}\u{030C}\u{0313}\u{0323}\u{0328}\u{0331}");
+    let mut wordchars =
+        String::from("'-’ʼꞌ\u{0301}\u{0303}\u{0304}\u{030C}\u{0313}\u{0323}\u{0328}\u{0331}");
     if include_saltillo_wordchar {
         wordchars.push_str("ʔɁɂ");
     }

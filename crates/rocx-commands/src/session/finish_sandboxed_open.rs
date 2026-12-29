@@ -685,7 +685,8 @@ impl EditorSession {
         path: &Path,
         fmt: FormatId,
     ) -> Result<(PathBuf, usize), CommandError> {
-        let (written, bytes, _, _) = self.export_to_path_with_format_diagnostics(path, fmt)?;
+        let (written, bytes, _, _) =
+            self.export_to_path_with_format_diagnostics(path, fmt, true)?;
         Ok((written, bytes))
     }
 
@@ -693,11 +694,12 @@ impl EditorSession {
         &mut self,
         path: &Path,
         fmt: FormatId,
+        replace: bool,
     ) -> Result<(PathBuf, usize, usize, rocx_contracts::FidelityDiagnostics), CommandError> {
         let _ = self.sandbox.resolve_write_path(path)?;
         let (bytes, page_count, diagnostics) = self.export_to_bytes_with_diagnostics(fmt)?;
         let written_path =
-            crate::commands::io_ops::write_document_bytes(&self.sandbox, path, &bytes)?;
+            crate::sandbox::write_atomic_bytes_with_replace(&self.sandbox, path, &bytes, replace)?;
         Ok((written_path, bytes.len(), page_count, diagnostics))
     }
 
@@ -711,6 +713,58 @@ impl EditorSession {
     #[must_use]
     pub fn audit_privacy_metadata(&self) -> PrivacyAuditReport {
         store_audit_privacy_metadata(self.store.package())
+    }
+
+    /// Writes a sanitized DOCX without saving or modifying the active session.
+    pub fn export_clean_copy(
+        &mut self,
+        path: &Path,
+        options: &PrivacyScrubOptions,
+    ) -> Result<PathBuf, CommandError> {
+        let target = self.sandbox.resolve_write_path(path)?;
+        if !target
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
+            || target.try_exists().unwrap_or(true)
+            || self.lifecycle.source_path.as_deref() == Some(target.as_path())
+        {
+            return Err(CommandError::BadRequest(
+                "Choose a new DOCX filename.".into(),
+            ));
+        }
+        let fmt = FormatId::Docx;
+        if self.policy.is_export_format_blocked(fmt.as_str())
+            || !self
+                .can_execute(&rocx_contracts::CommandId::new("privacy.stripMetadata")?)
+                .enabled
+        {
+            self.emit_audit_event(AuditEventKind::PolicyBlockedCommand, fmt.as_str());
+            return Err(CommandError::Engine(EngineError::SecurityViolation(
+                "Clean copy unavailable".into(),
+            )));
+        }
+        let mut package = self.package().clone();
+        rocx_store::apply_scrub_privacy_metadata(&mut package, options)?;
+        let ctx = ExportContext {
+            package: &package,
+            layout: None,
+            fonts: Some(self.fonts()),
+        };
+        let opts = ExportOptions {
+            security_providers: Some(self.security_providers.clone()),
+            strip_digital_signatures: true,
+            ..ExportOptions::default()
+        };
+        let bytes = self
+            .format_registry_arc()
+            .export_bytes(&fmt, &ctx, &opts)?
+            .bytes;
+        let written =
+            crate::sandbox::write_atomic_bytes_with_replace(&self.sandbox, &target, &bytes, false)?;
+        if self.policy.require_audit_logging {
+            self.emit_audit_event(AuditEventKind::DocumentExported, fmt.as_str());
+        }
+        Ok(written)
     }
 
     /// Atomically scrubs selected privacy metadata categories inside an undoable package transaction.

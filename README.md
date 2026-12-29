@@ -29,7 +29,7 @@
   <img src="docs/assets/rocx-demo.gif" alt="Rocx Demo — Opening Office Open XML Part 1, creating a Master Document, and switching views" width="820">
 </div>
 
-*Opening the 182-page ECMA Office Open XML Part 1 specification, accepting Rocx's automatic Master Document wizard to split it into 21 chapter subdocuments, inspecting expanded chapters in the Navigation pane, switching to Multi-Page Spread with Style Spotlight, toggling Dark Document Canvas, and switching live to Classic Menus &amp; Toolbars.*
+*Opening the 180-page ECMA Office Open XML Part 1 specification, accepting Rocx's automatic Master Document wizard to split it into 21 chapter subdocuments, inspecting expanded chapters in the Navigation pane, switching to Multi-Page Spread with Style Spotlight, toggling Dark Document Canvas, and switching live to Classic Menus &amp; Toolbars.*
 
 ---
 

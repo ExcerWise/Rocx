@@ -101,7 +101,18 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
 /// Add manual exceptions here only for dialogs whose content intentionally scales with window size.
 #[must_use]
 pub(crate) const fn dialog_is_resizable(dialog: &ActiveDialog) -> bool {
-    matches!(dialog, ActiveDialog::Print | ActiveDialog::ImportNotices)
+    matches!(
+        dialog,
+        ActiveDialog::Print
+            | ActiveDialog::ImportNotices
+            | ActiveDialog::Settings
+            | ActiveDialog::Paragraph
+            | ActiveDialog::Tabs
+            | ActiveDialog::ManageSources
+            | ActiveDialog::PrivacyInspector
+            | ActiveDialog::Redaction
+            | ActiveDialog::BatchExport
+    )
 }
 
 pub(super) const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32 {

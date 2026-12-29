@@ -3,6 +3,45 @@ use super::*;
 pub(in super::super) fn execute_privacy_strip_dialog(
     ws: &mut AppWorkspaceView,
     cat: &Catalog,
+    window: &mut gpui_kit::Window,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    if needs_confirmation(ws, false, window, cx) {
+        return;
+    }
+    scrub_original(ws, cat, cx);
+}
+pub(in super::super) fn review_confirmation_required(
+    st: &mut PrivacyInspectorDialogState,
+    copy: bool,
+) -> bool {
+    if !st.has_selection() || st.review_confirmation.is_some() {
+        return true;
+    }
+    if st.scrub.strip_comments || st.scrub.accept_and_strip_revisions {
+        st.review_confirmation = Some(copy);
+        return true;
+    }
+    false
+}
+
+fn needs_confirmation(
+    ws: &mut AppWorkspaceView,
+    copy: bool,
+    window: &mut gpui_kit::Window,
+    cx: &mut Context<AppWorkspaceView>,
+) -> bool {
+    let was_pending = ws.dialog_host.privacy.review_confirmation.is_some();
+    let needs = review_confirmation_required(&mut ws.dialog_host.privacy, copy);
+    if needs && !was_pending && ws.dialog_host.privacy.review_confirmation.is_some() {
+        ws.dialog_host.focus_safe_action(window, cx);
+    }
+    needs
+}
+
+pub(in super::super) fn scrub_original(
+    ws: &mut AppWorkspaceView,
+    cat: &Catalog,
     cx: &mut Context<AppWorkspaceView>,
 ) {
     let cmd = match ws.dialog_host.privacy.build_strip_command() {
@@ -303,46 +342,123 @@ pub(in super::super) fn build_privacy_inspector_dialog(
         items.push(err);
     }
 
-    let w_scrub = weak.clone();
-    let w_close = weak;
+    let w_close = weak.clone();
+    let w_copy = weak.clone();
+    let confirming = st.review_confirmation;
+    let mut close_button = Button::new("dlg-priv-close");
+    if confirming.is_some()
+        && let Some(focus) = ws.dialog_host.safe_action_focus.as_ref()
+    {
+        close_button = close_button.track_focus(focus);
+    }
+    let copy_label = cat.translate("dialogs.privacy.cleanCopy");
+    let mut action = cat.translate("dialogs.privacy.scrubAction");
+    if let Some(copy) = confirming {
+        items.clear();
+        if st.scrub.strip_comments {
+            items.push(
+                gpui_kit::div()
+                    .child(fmt_key(
+                        cat,
+                        "dialogs.privacy.comments",
+                        &[("count", &comment_str)],
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if st.scrub.accept_and_strip_revisions {
+            items.push(
+                gpui_kit::div()
+                    .child(fmt_key(
+                        cat,
+                        "dialogs.privacy.acceptRevisions",
+                        &[("count", &rev_str)],
+                    ))
+                    .into_any_element(),
+            );
+        }
+        action = format!(
+            "{} · {}",
+            cat.translate("compliance.correctDialog.confirm"),
+            if copy { &copy_label } else { &action }
+        );
+    }
     let footer = h_flex()
         .flex_row_dir(cx)
+        .flex_wrap()
         .justify_flex_end()
         .gap_3()
         .w_full()
         .child(
-            super::super::mnemonics::button_with_mnemonic(
-                "dlg-priv-close",
-                Some('C'),
-                &cat.translate("common.close"),
-                super::super::mnemonics::current_dialog_show_mnemonics(),
-                cx,
-            )
-            .outline()
-            .on_click(move |_, window, app| {
-                let _ = w_close.update(app, |view, cx| close_active_modal(view, window, cx));
-            }),
+            close_button
+                .outline()
+                .label(cat.translate(if confirming.is_some() {
+                    "common.cancel"
+                } else {
+                    "common.close"
+                }))
+                .on_click(move |_, window, app| {
+                    let _ = w_close.update(app, |view, cx| {
+                        if view
+                            .dialog_host
+                            .privacy
+                            .review_confirmation
+                            .take()
+                            .is_some()
+                        {
+                            cx.notify();
+                        } else {
+                            close_active_modal(view, window, cx);
+                        }
+                    });
+                }),
         )
+        .children(confirming.is_none().then(|| {
+            Button::new("clean-copy")
+                .outline()
+                .disabled(!st.has_selection())
+                .label(copy_label)
+                .on_click(move |_, window, app| {
+                    let _ = w_copy.update(app, |view, cx| {
+                        if !needs_confirmation(view, true, window, cx) {
+                            clean_copy(view, window, cx);
+                        }
+                    });
+                })
+        }))
         .child(
             super::super::mnemonics::button_with_mnemonic(
-                "dlg-priv-scrub",
-                Some('R'),
-                &cat.translate("dialogs.privacy.scrubAction"),
+                if confirming.is_some() {
+                    "confirm-review"
+                } else {
+                    "dlg-priv-scrub"
+                },
+                confirming.is_none().then_some('R'),
+                &action,
                 super::super::mnemonics::current_dialog_show_mnemonics(),
                 cx,
             )
             .primary()
-            .icon(lucide_15_icon(IconName::ShieldCheck))
-            .on_click(move |_, _, app| {
-                let _ = w_scrub.update(app, |view, cx| {
+            .disabled(!st.has_selection())
+            .on_click(move |_, window, app| {
+                let _ = weak.update(app, |view, cx| {
+                    if view.dialog_host.privacy.review_confirmation != confirming {
+                        return;
+                    }
                     let cat = rocx_i18n::catalog(view.state.session.locale());
-                    execute_privacy_strip_dialog(view, cat, cx);
+                    match view.dialog_host.privacy.review_confirmation.take() {
+                        Some(true) => clean_copy(view, window, cx),
+                        Some(false) => scrub_original(view, cat, cx),
+                        None => execute_privacy_strip_dialog(view, cat, window, cx),
+                    }
                 });
             }),
         )
         .into_any_element();
-
-    (items, footer)
+    (
+        vec![super::super::scrollable_dialog_body("privacy-list", items)],
+        footer,
+    )
 }
 
 pub(in super::super) fn execute_redact_command(
@@ -378,7 +494,7 @@ pub(in super::super) fn execute_redact_command(
     cx.notify();
 }
 
-pub(super) fn execute_apply_redactions_command(
+pub(in super::super) fn execute_apply_redactions_command(
     ws: &mut AppWorkspaceView,
     cat: &Catalog,
     cx: &mut Context<AppWorkspaceView>,
@@ -412,23 +528,16 @@ pub(super) fn execute_apply_redactions_command(
                 .get("skippedNodes")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            let skipped = skipped_rects.saturating_add(skipped_nodes);
-            let count_str = count.to_string();
-            let skipped_str = skipped.to_string();
             ws.dialog_host.redaction.validation_error = None;
-            ws.dialog_host.redaction.status_message = Some(if skipped == 0 {
+            ws.dialog_host.redaction.status_message = Some(format!(
+                "{} {}",
                 fmt_key(
                     cat,
                     "dialogs.redaction.appliedToDocument",
-                    &[("count", &count_str)],
-                )
-            } else {
-                fmt_key(
-                    cat,
-                    "dialogs.redaction.appliedToDocumentWithSkipped",
-                    &[("count", &count_str), ("skipped", &skipped_str)],
-                )
-            });
+                    &[("count", &count.to_string())]
+                ),
+                exclusions(cat, skipped_rects, skipped_nodes)
+            ));
             ws.state.sync_chrome_from_session();
         }
         Err(err) => {
@@ -468,4 +577,85 @@ pub(crate) fn apply_picked_redacted_pdf_path(
     if ws.dialog_host.redaction.validation_error.is_none() {
         ws.state.chrome.last_status_banner = Some(done_msg);
     }
+}
+
+pub(in super::super) fn apply_clean_copy_to_path(
+    view: &mut AppWorkspaceView,
+    expected_id: &rocx_recovery::DocumentId,
+    expected_revision: rocx_contracts::RevisionId,
+    options: &rocx_contracts::PrivacyScrubOptions,
+    dest: &Path,
+) -> bool {
+    if view.state.chrome.active_dialog != crate::state::ActiveDialog::PrivacyInspector
+        || view.state.session.document_id() != expected_id
+        || view.state.session.store().revision() != expected_revision
+    {
+        return false;
+    }
+    let st = &mut view.dialog_host.privacy;
+    st.validation_error = None;
+    st.status_message = None;
+    match view.state.session.export_clean_copy(dest, options) {
+        Ok(path) => {
+            st.status_message = Some(format!(
+                "{} · {}",
+                rocx_i18n::catalog(view.state.session.locale())
+                    .translate("dialogs.privacy.scrubComplete"),
+                path.display()
+            ));
+            true
+        }
+        Err(error) => {
+            st.validation_error = Some(error.to_string());
+            false
+        }
+    }
+}
+
+fn clean_copy(
+    ws: &mut AppWorkspaceView,
+    window: &mut gpui_kit::Window,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    let id = ws.state.session.document_id().clone();
+    let revision = ws.state.session.store().revision();
+    let options = ws.dialog_host.privacy.scrub;
+    let picker = rfd::AsyncFileDialog::new()
+        .set_parent(window)
+        .add_filter("DOCX", &["docx"])
+        .set_file_name("clean.docx")
+        .save_file();
+    let weak = cx.entity().downgrade();
+    cx.notify();
+    cx.spawn(async move |_, cx| {
+        let Some(file) = picker.await else {
+            return;
+        };
+        cx.update(|app| {
+            let _ = weak.update(app, |view, cx| {
+                apply_clean_copy_to_path(view, &id, revision, &options, file.path());
+                cx.notify();
+            });
+        });
+    })
+    .detach();
+}
+
+pub(in super::super) fn exclusions(cat: &Catalog, rects: u64, nodes: u64) -> String {
+    let mut result = Vec::new();
+    if rects != 0 {
+        result.push(format!(
+            "{} × {rects} → {}",
+            cat.translate("dialogs.redaction.markPageArea"),
+            cat.translate("dialogs.redaction.applyAndExport")
+        ));
+    }
+    if nodes != 0 {
+        result.push(format!(
+            "{} × {nodes} · {}",
+            cat.translate("navigator.objectsTab"),
+            cat.translate("dialogs.redaction.cannotApply")
+        ));
+    }
+    result.join(" · ")
 }

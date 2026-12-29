@@ -279,6 +279,16 @@ pub(in super::super) fn build_convert_master_prompt_dialog(
             });
         },
     ));
+    if st.dont_ask_again {
+        body.extend(info_banner(
+            Some(&format!(
+                "{} → {}",
+                cat.translate("dialogs.settings.dialogTitle"),
+                cat.translate("dialogs.settings.offerMasterDocConversion")
+            )),
+            cx,
+        ));
+    }
 
     let w_not_now = weak.clone();
     let w_convert = weak;
@@ -778,6 +788,9 @@ pub(super) fn render_split_list_box(
                                             .xsmall()
                                             .outline()
                                             .disabled(!can_prev)
+                                            .accessibility_label(
+                                                cat.translate("dialogs.convertMaster.movePrevPage"),
+                                            )
                                             .tooltip(
                                                 cat.translate("dialogs.convertMaster.movePrevPage"),
                                             )
@@ -800,6 +813,9 @@ pub(super) fn render_split_list_box(
                                             .xsmall()
                                             .outline()
                                             .disabled(!can_next)
+                                            .accessibility_label(
+                                                cat.translate("dialogs.convertMaster.moveNextPage"),
+                                            )
                                             .tooltip(
                                                 cat.translate("dialogs.convertMaster.moveNextPage"),
                                             )
@@ -822,6 +838,9 @@ pub(super) fn render_split_list_box(
                                             .xsmall()
                                             .outline()
                                             .disabled(st.is_converting)
+                                            .accessibility_label(
+                                                cat.translate("dialogs.convertMaster.removeSplit"),
+                                            )
                                             .tooltip(
                                                 cat.translate("dialogs.convertMaster.removeSplit"),
                                             )

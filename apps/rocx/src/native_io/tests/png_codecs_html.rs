@@ -537,6 +537,24 @@ fn issue11_execute_batch_export_writes_selected_formats_and_validates_inputs() {
     assert!(out_dir.join("Untitled.md").is_file());
     assert!(out_dir.join("Untitled.txt").is_file());
     assert!(out_dir.join("Untitled.pdf").is_file());
+    let original = std::fs::read(out_dir.join("Untitled.md")).unwrap();
+    let mixed =
+        super::super::execute_batch_export(&mut state, &out_dir, &["md", "fodt", "odt", "odt"])
+            .unwrap();
+    assert_eq!(mixed.errors.len(), 1);
+    assert_eq!(mixed.errors[0].0, "md");
+    assert_eq!(mixed.written.len(), 2);
+    assert_eq!(
+        std::fs::read(out_dir.join("Untitled.md")).unwrap(),
+        original
+    );
+    let flat = std::fs::read_to_string(out_dir.join("Untitled.fodt")).unwrap();
+    assert!(flat.contains("office:document") && flat.contains("Batch export smoke test"));
+    assert!(
+        std::fs::read(out_dir.join("Untitled.odt"))
+            .unwrap()
+            .starts_with(b"PK")
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -856,4 +874,120 @@ fn open_folder_in_file_manager_rejects_missing_or_file_path() {
     assert_eq!(args, vec![link_target.as_os_str()]);
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn localized_file_filter_labels_and_batch_export_collision_guards() {
+    use rocx_i18n::Locale;
+    let labels = [
+        "Supported Documents",
+        "Word Template",
+        "OpenDocument Text",
+        "Flat OpenDocument Text",
+        "Hancom Hangul",
+        "Rich Text Format",
+        "Plain Text",
+        "Web Page (HTML)",
+        "EPUB E-Book",
+        "Markdown",
+        "Markdown Document",
+        "All Files",
+        "Mail Merge Data Sources (CSV, TSV, JSON, Excel)",
+        "Concordance Files",
+        "Embedded Attachments & Media",
+        "Inert Attachments",
+        "Custom Unknown Filter",
+    ];
+    for label in labels {
+        let spec = super::super::FileFilterSpec {
+            label,
+            extensions: &["xyz"],
+        };
+        assert_eq!(
+            super::super::execute::localized_filter_label(&spec, Locale::En),
+            label
+        );
+        let de = super::super::execute::localized_filter_label(&spec, Locale::De);
+        let ar = super::super::execute::localized_filter_label(&spec, Locale::Ar);
+        assert!(!de.is_empty() && !de.ends_with('…'), "de={de:?}");
+        assert!(!ar.is_empty() && !ar.ends_with('…'), "ar={ar:?}");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("source.docx");
+    let blank = EditorSession::new_blank(SessionConfig::default()).unwrap();
+    let docx_bytes = blank.store().package().to_bytes().unwrap();
+    std::fs::write(&src, &docx_bytes).unwrap();
+    let mut session = EditorSession::new_blank(SessionConfig {
+        sandbox: PathSandbox::confined(
+            vec![root.path().to_path_buf()],
+            vec![root.path().to_path_buf()],
+        ),
+        ..SessionConfig::default()
+    })
+    .unwrap();
+    session.open_file(&src).unwrap();
+    let src_txt = root.path().join("source.txt");
+    std::fs::write(&src_txt, b"hello").unwrap();
+    let profile = ProfilePaths::from_root(root.path().join("profile"));
+    let mut state = DocumentWindowState::from_startup(
+        session,
+        profile,
+        crate::profile::DesktopSettings::default(),
+        rocx_store::TemplateUpdateOutcome::NoAttachedTemplate,
+        false,
+    );
+    let _dlg = super::super::execute::build_async_file_dialog(
+        Locale::De,
+        FileDialogKind::ExportOdt,
+        "Export",
+        Some(root.path()),
+        Some("copy.odt"),
+        None,
+    );
+    // Empty format list and missing directory fail cleanly.
+    assert!(
+        super::super::execute::execute_batch_export_approved(&mut state, root.path(), &[], &[])
+            .is_err()
+    );
+    assert!(
+        super::super::execute::execute_batch_export_approved(
+            &mut state,
+            &root.path().join("missing"),
+            &["txt"],
+            &[]
+        )
+        .is_err()
+    );
+    // Existing unapproved output is preserved; approved output replaces cleanly.
+    let md_path = root.path().join("source.md");
+    std::fs::write(&md_path, b"keep-me").unwrap();
+    let blocked = super::super::execute::execute_batch_export_approved(
+        &mut state,
+        root.path(),
+        &["txt", "md"],
+        &[],
+    )
+    .unwrap();
+    assert!(blocked.written.is_empty());
+    assert_eq!(blocked.errors.len(), 2);
+    assert_eq!(std::fs::read(&src_txt).unwrap(), b"hello");
+    assert_eq!(std::fs::read(&md_path).unwrap(), b"keep-me");
+    let approved_md = md_path.canonicalize().unwrap();
+    let replaced = super::super::execute::execute_batch_export_approved(
+        &mut state,
+        root.path(),
+        &["md"],
+        &[md_path.clone()],
+    )
+    .unwrap();
+    assert_eq!(replaced.written.len(), 1);
+    assert_eq!(replaced.written[0].canonicalize().unwrap(), approved_md);
+    assert!(replaced.errors.is_empty());
+
+    // Verify batch_export_targets derives stem from source_path in registry order.
+    let targets = super::super::execute::batch_export_targets(&state, root.path(), &["txt", "md"]);
+    assert_eq!(targets.len(), 2);
+    assert!(targets.contains(&("txt", root.path().join("source.txt"))));
+    assert!(targets.contains(&("md", root.path().join("source.md"))));
 }

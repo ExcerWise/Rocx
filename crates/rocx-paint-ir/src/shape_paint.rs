@@ -7,13 +7,13 @@
 use kurbo::{BezPath, Point, Rect, Shape as _};
 use rocx_contracts::ShapeStrokeDash;
 use rocx_layout::{
-    DiagramShapeBox, DrawingStyleExtras, RgbColor, ShapeEffectsSpec, ShapeFill,
-    ShapePathFillMode, TextOutlineCap, TextOutlineCompound, TextOutlineJoin,
+    DiagramShapeBox, DrawingStyleExtras, RgbColor, ShapeEffectsSpec, ShapeFill, ShapePathFillMode,
+    TextOutlineCap, TextOutlineCompound, TextOutlineJoin,
 };
 
 use crate::effects::{
-    adapt_effect_rgba, map_outline_dash, paint_3d_path, paint_reflection_path,
-    paint_w14_glow_path, paint_w14_shadow_path, shade_color,
+    adapt_effect_rgba, map_outline_dash, paint_3d_path, paint_reflection_path, paint_w14_glow_path,
+    paint_w14_shadow_path, shade_color,
 };
 use crate::fills::{
     build_linear_gradient_brush, build_ooxml_pattern_brush, build_radial_gradient_brush,
@@ -53,7 +53,14 @@ pub(crate) fn paint_shape_with_extras(args: ShapePaintArgs<'_>, list: &mut PageD
     );
 
     if let Some(fx) = args.extras.effects {
-        paint_shape_pre_effects(&resolved_path, args.rect, base_rgba, fx, args.dark_canvas, list);
+        paint_shape_pre_effects(
+            &resolved_path,
+            args.rect,
+            base_rgba,
+            fx,
+            args.dark_canvas,
+            list,
+        );
     }
 
     let (has_body_blur, clip_blur) = push_shape_body_blur_layer(&resolved_path, args.extras, list);
@@ -75,7 +82,14 @@ pub(crate) fn paint_shape_pre_media(args: ShapePaintArgs<'_>, list: &mut PageDis
         args.dark_canvas,
     );
     if let Some(fx) = args.extras.effects {
-        paint_shape_pre_effects(&resolved_path, args.rect, base_rgba, fx, args.dark_canvas, list);
+        paint_shape_pre_effects(
+            &resolved_path,
+            args.rect,
+            base_rgba,
+            fx,
+            args.dark_canvas,
+            list,
+        );
     }
     paint_shape_fills_only(&resolved_path, &args, list);
 }
@@ -100,7 +114,9 @@ fn push_shape_body_blur_layer(
         .effects
         .map_or(0.0, |fx| fx.soft_edge_pt.max(fx.blur_pt));
     let has_body_blur = blur_r > 0.25;
-    let clip_blur = extras.effects.is_some_and(|fx| fx.blur_pt > 0.25 && !fx.blur_grow);
+    let clip_blur = extras
+        .effects
+        .is_some_and(|fx| fx.blur_pt > 0.25 && !fx.blur_grow);
     if has_body_blur {
         if clip_blur {
             list.push(DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
@@ -219,7 +235,14 @@ pub(crate) fn paint_shape_pre_effects(
         paint_reflection_path(path, refl, base_rgba, list);
     }
     if let Some(glow) = fx.glow {
-        paint_w14_glow_path(path, glow.radius_pt, glow.color, glow.alpha, dark_canvas, list);
+        paint_w14_glow_path(
+            path,
+            glow.radius_pt,
+            glow.color,
+            glow.alpha,
+            dark_canvas,
+            list,
+        );
     }
     if let Some(outer_sh) = fx.outer_shadow {
         paint_w14_shadow_path(path, bounds, outer_sh, dark_canvas, list);
@@ -444,10 +467,8 @@ fn shade_stops(
     stops
         .iter()
         .map(|s| {
-            let shaded = apply_subpath_fill_shade(
-                Rgba8::rgba(s.color.r, s.color.g, s.color.b, 255),
-                mode,
-            );
+            let shaded =
+                apply_subpath_fill_shade(Rgba8::rgba(s.color.r, s.color.g, s.color.b, 255), mode);
             rocx_layout::GradientStop {
                 pos: s.pos,
                 color: RgbColor::new(shaded.r, shaded.g, shaded.b),
@@ -507,17 +528,17 @@ fn resolve_base_effect_rgba(
     stroke_color: Option<RgbColor>,
     dark_canvas: bool,
 ) -> Rgba8 {
-    let rgb = fill_color
-        .or_else(|| match shape_fill? {
-            ShapeFill::LinearGradient { stops, .. } | ShapeFill::RadialGradient { stops, .. } => {
-                stops.first().map(|s| s.color)
-            }
-            ShapeFill::Pattern { fg_color, .. }
-            | ShapeFill::VmlPatternImage { fg_color, .. } => Some(*fg_color),
-            ShapeFill::Blip { .. } => None,
-        })
-        .or(stroke_color)
-        .unwrap_or_else(|| RgbColor::new(0x44, 0x72, 0xC4));
+    let rgb =
+        fill_color
+            .or_else(|| match shape_fill? {
+                ShapeFill::LinearGradient { stops, .. }
+                | ShapeFill::RadialGradient { stops, .. } => stops.first().map(|s| s.color),
+                ShapeFill::Pattern { fg_color, .. }
+                | ShapeFill::VmlPatternImage { fg_color, .. } => Some(*fg_color),
+                ShapeFill::Blip { .. } => None,
+            })
+            .or(stroke_color)
+            .unwrap_or_else(|| RgbColor::new(0x44, 0x72, 0xC4));
     adapt_shading_for_dark_canvas(rgb_to_rgba8(rgb), dark_canvas)
 }
 

@@ -35,9 +35,7 @@ fn import_document_with_registry(
             template_open_mode: params.template_open_mode,
             source_path: params.source_file_name.map(PathBuf::from),
             is_global_normal: params.is_global_normal,
-            password: params
-                .password
-                .map(|pw| SecretCredential::new(pw.as_str())),
+            password: params.password.map(|pw| SecretCredential::new(pw.as_str())),
             ..ImportOptions::default()
         };
         let mut imported = registry.import_bytes(&params.format, &params.raw_bytes, &opts)?;

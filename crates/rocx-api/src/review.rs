@@ -232,8 +232,7 @@ impl DocxClient {
                 Value::Bool(true),
             );
         }
-        let wire: PrivacyScrubReportWire =
-            self.execute_typed("privacy.stripMetadata", params)?;
+        let wire: PrivacyScrubReportWire = self.execute_typed("privacy.stripMetadata", params)?;
         Ok(wire.into_report())
     }
 

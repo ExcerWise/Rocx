@@ -70,8 +70,7 @@ pub const REL_TYPE_COMMENTS_IDS: &str =
 pub const REL_TYPE_COMMENTS_EXTENSIBLE: &str =
     "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible";
 /// Document relationship type for `word/people.xml`.
-pub const REL_TYPE_PEOPLE: &str =
-    "http://schemas.microsoft.com/office/2011/relationships/people";
+pub const REL_TYPE_PEOPLE: &str = "http://schemas.microsoft.com/office/2011/relationships/people";
 /// Relationship type for hyperlinks.
 pub const REL_TYPE_HYPERLINK: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";

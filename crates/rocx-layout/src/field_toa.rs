@@ -225,7 +225,11 @@ pub fn build_toa_entries(entries: &[CollectedTaEntry], spec: &ToaSpec) -> Vec<Co
             continue;
         };
         let canonical = short_trimmed
-            .and_then(|s| short_to_key.get(&(entry.category, s.to_ascii_lowercase())).cloned())
+            .and_then(|s| {
+                short_to_key
+                    .get(&(entry.category, s.to_ascii_lowercase()))
+                    .cloned()
+            })
             .unwrap_or_else(|| key_source.to_ascii_lowercase());
         if let Some(s) = short_trimmed {
             short_to_key

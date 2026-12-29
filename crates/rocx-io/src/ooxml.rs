@@ -45,8 +45,7 @@ pub struct DocmCodec;
 pub struct DotmCodec;
 
 pub(crate) fn sniff_ooxml_zip_format(bytes: &[u8]) -> Option<FormatId> {
-    if !bytes.starts_with(b"PK\x03\x04")
-        || bytes.len() > ResourceLimits::DEFAULT.max_package_bytes
+    if !bytes.starts_with(b"PK\x03\x04") || bytes.len() > ResourceLimits::DEFAULT.max_package_bytes
     {
         return None;
     }
@@ -174,7 +173,9 @@ fn push_macro_inactive_warnings(
             ImportWarning {
                 kind: ImportWarningKind::Loss,
                 part: Some(package.main_part_id().as_str().to_owned()),
-                message: "Macro-enabled package opened with macros inactive; no macro code is executed".to_owned(),
+                message:
+                    "Macro-enabled package opened with macros inactive; no macro code is executed"
+                        .to_owned(),
             },
         );
     }
@@ -676,7 +677,9 @@ impl DocumentImporter for DocmCodec {
                     ImportWarning {
                         kind: ImportWarningKind::Repair,
                         part: Some(package.main_part_id().as_str().to_owned()),
-                        message: "normalized main content type to Word macro-enabled document (.docm)".to_owned(),
+                        message:
+                            "normalized main content type to Word macro-enabled document (.docm)"
+                                .to_owned(),
                     },
                 );
             }
@@ -743,7 +746,9 @@ impl DocumentImporter for DotmCodec {
                     ImportWarning {
                         kind: ImportWarningKind::Repair,
                         part: Some(template.main_part_id().as_str().to_owned()),
-                        message: "normalized main content type to Word macro-enabled template (.dotm)".to_owned(),
+                        message:
+                            "normalized main content type to Word macro-enabled template (.dotm)"
+                                .to_owned(),
                     },
                 );
             } else {
@@ -755,7 +760,12 @@ impl DocumentImporter for DotmCodec {
         }
 
         let opened_as_new = matches!(opts.template_open_mode, TemplateOpenMode::OpenAsNewDocument);
-        push_macro_inactive_warnings(&template, &mut warnings, opts.limits.max_warnings, opened_as_new);
+        push_macro_inactive_warnings(
+            &template,
+            &mut warnings,
+            opts.limits.max_warnings,
+            opened_as_new,
+        );
 
         let package = match opts.template_open_mode {
             TemplateOpenMode::OpenAsNewDocument => new_document_from_template(

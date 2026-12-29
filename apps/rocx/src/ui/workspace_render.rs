@@ -62,6 +62,9 @@ impl Render for AppWorkspaceView {
             .map_or(1, |p| p.geometry.pages.len().max(1));
 
         let title = self.state.window_title();
+        if window.window_title() != title {
+            window.set_window_title(&title);
+        }
         let mut root = v_flex()
             .id("rocx-root")
             .relative()
@@ -384,13 +387,20 @@ impl Render for AppWorkspaceView {
         }
 
         if !is_full_screen {
-            let status_model = StatusBarModel::from_state(
+            let mut status_model = StatusBarModel::from_state(
                 &self.state,
                 &self.word_count,
                 &caret_formatting,
                 current_page,
                 total_pages,
             );
+            if self.word_count_key.is_none() {
+                status_model.word_count_label = format!("{}…", cat.translate("desktop.wordCount"));
+            } else if self.state.session.is_master_expanded() {
+                status_model
+                    .word_count_label
+                    .push_str(&format!(" · + {}", cat.translate("navigator.subdocuments")));
+            }
             let w_open_pages = weak.clone();
             let w_edition_sb = weak;
             root = root.child(render_status_bar(

@@ -9,7 +9,16 @@ impl FindReplaceDialogState {
         }
     }
 
+    pub(crate) fn normalize_review_scope(&mut self, reviewing: bool) {
+        let scope = effective_find_scope_and_options(self.scope, reviewing).0;
+        if !reviewing && (scope != self.scope || !self.comment_author.is_empty()) {
+            self.comment_author.clear();
+            self.scope = scope;
+            self.invalidate_matches();
+        }
+    }
     pub fn invalidate_matches(&mut self) {
+        self.status_message = None;
         self.matches.clear();
         self.current_index = None;
         self.truncated = false;

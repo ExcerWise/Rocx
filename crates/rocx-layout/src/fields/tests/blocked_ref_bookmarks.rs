@@ -763,8 +763,7 @@ fn empty_core_subject_clears_cached_field_placeholder_text() {
             part_path: "docProps/core.xml",
             content_type: "application/vnd.openxmlformats-package.core-properties+xml",
             rel_id: "rId10",
-            rel_type:
-                "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
+            rel_type: "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
             target: "../docProps/core.xml",
             xml: core_xml,
         }],

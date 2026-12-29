@@ -505,7 +505,14 @@ fn range_selection_text_and_styled_image_roundtrip() {
         behind_doc: true,
         allow_overlap: false,
     };
-    let did = insert_drawing(&mut src, p0, 6, Some(anchor.clone()), "RangePic", Some("Alt"));
+    let did = insert_drawing(
+        &mut src,
+        p0,
+        6,
+        Some(anchor.clone()),
+        "RangePic",
+        Some("Alt"),
+    );
     let crop = DrawingCrop {
         left: 5_000,
         top: 10_000,
@@ -580,7 +587,10 @@ fn range_selection_text_and_styled_image_roundtrip() {
     assert_eq!(props.opacity_pct_1000, Some(75_000));
     assert_eq!(props.title.as_deref(), Some("Range Title"));
     assert!(props.decorative);
-    assert_eq!(props.hyperlink.as_deref(), Some("https://example.org/range"));
+    assert_eq!(
+        props.hyperlink.as_deref(),
+        Some("https://example.org/range")
+    );
 }
 
 #[test]
@@ -661,7 +671,10 @@ fn cut_and_paste_styled_image_preserves_properties() {
         ))
         .expect("edit.cut drawing");
     assert!(session.store().body().index().drawings().is_empty());
-    let payload = session.last_clipboard().cloned().expect("cut clipboard payload");
+    let payload = session
+        .last_clipboard()
+        .cloned()
+        .expect("cut clipboard payload");
 
     let part_id = session.package().main_part_id().clone();
     session

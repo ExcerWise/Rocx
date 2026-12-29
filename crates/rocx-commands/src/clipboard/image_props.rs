@@ -355,7 +355,9 @@ fn extract_ooxml_hlink_url(
         .children
         .iter()
         .filter_map(OoxmlNode::as_element)
-        .find(|e| e.namespace == XmlNamespace::DrawingMl && e.local_name.as_ref() == "hlinkClick")?;
+        .find(|e| {
+            e.namespace == XmlNamespace::DrawingMl && e.local_name.as_ref() == "hlinkClick"
+        })?;
     let rid = hlink.attr(&XmlNamespace::Rels, "id")?;
     let rel = pkg.relationships().find_by_id(Some(part_id), rid)?;
     if rel.target_mode != TargetMode::External {
@@ -481,10 +483,18 @@ fn write_wrap_xml(wrap: &DrawingWrap, out: &mut String) {
         DrawingWrap::Inline | DrawingWrap::None => out.push_str("<wp:wrapNone/>"),
         DrawingWrap::TopAndBottom => out.push_str("<wp:wrapTopAndBottom/>"),
         DrawingWrap::Square { wrap_text } => {
-            let _ = write!(out, "<wp:wrapSquare wrapText=\"{}\"/>", wrap_text.as_wml_str());
+            let _ = write!(
+                out,
+                "<wp:wrapSquare wrapText=\"{}\"/>",
+                wrap_text.as_wml_str()
+            );
         }
         DrawingWrap::Tight { wrap_text, polygon } => {
-            let _ = write!(out, "<wp:wrapTight wrapText=\"{}\">", wrap_text.as_wml_str());
+            let _ = write!(
+                out,
+                "<wp:wrapTight wrapText=\"{}\">",
+                wrap_text.as_wml_str()
+            );
             write_wrap_polygon(polygon.as_deref(), out);
             out.push_str("</wp:wrapTight>");
         }
@@ -511,7 +521,11 @@ fn write_blip_effects_xml(effects: &ImageEffectsSpec, out: &mut String) {
         _ => {}
     }
     if effects.saturation != 0 {
-        let _ = write!(out, "<a:hsl sat=\"{}\"/>", i32::from(effects.saturation) * 1_000);
+        let _ = write!(
+            out,
+            "<a:hsl sat=\"{}\"/>",
+            i32::from(effects.saturation) * 1_000
+        );
     }
     if effects.brightness != 0
         || effects.contrast != 0
@@ -660,14 +674,22 @@ pub(super) fn render_wml_drawing_image(
     out: &mut String,
 ) -> Result<(), CommandError> {
     let img_rid = rels.alloc_image(img, out.len())?;
-    let hlink_rid = match img.props.hyperlink.as_deref().and_then(sanitize_hyperlink_url) {
+    let hlink_rid = match img
+        .props
+        .hyperlink
+        .as_deref()
+        .and_then(sanitize_hyperlink_url)
+    {
         Some(safe) => Some(rels.alloc_hyperlink(&safe)?),
         None => None,
     };
     let name_attr = escape_html_attr(&img.name)?;
     let doc_pr_xml = build_doc_pr_xml(img, &name_attr, hlink_rid.as_deref())?;
     let graphic_xml = build_graphic_xml(img, &name_attr, &img_rid);
-    let extent_xml = format!("<wp:extent cx=\"{}\" cy=\"{}\"/>", img.width_emu, img.height_emu);
+    let extent_xml = format!(
+        "<wp:extent cx=\"{}\" cy=\"{}\"/>",
+        img.width_emu, img.height_emu
+    );
 
     let xml = if let Some(anchor) = &img.props.anchor {
         let behind = if anchor.behind_doc { "1" } else { "0" };

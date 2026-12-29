@@ -547,7 +547,20 @@ pub fn collect_document_banners(
 
     if !dismissed.import_warnings && !lifecycle.import_warnings.is_empty() {
         let count = lifecycle.import_warnings.len();
-        let first_msg = lifecycle.import_warnings[0].message.as_str();
+        use rocx_contracts::ImportWarningKind as Kind;
+        let (priority, key) = lifecycle
+            .import_warnings
+            .iter()
+            .map(|warning| match warning.kind {
+                Kind::Repair => (0, "banners.importRepair"),
+                Kind::Loss => (1, "banners.importLoss"),
+                Kind::UnreadablePart => (2, "banners.importUnreadable"),
+                Kind::Truncated => (3, "banners.importTruncated"),
+            })
+            .max_by_key(|(severity, _)| *severity)
+            .expect("nonempty warnings");
+        let summary = cat.translate(key);
+        let first_msg = summary.as_str();
         let count_str = count.to_string();
         let message = if count == 1 {
             format_banner_key(
@@ -564,7 +577,11 @@ pub fn collect_document_banners(
         };
         banners.push(DocumentBanner {
             kind: BannerKind::ImportWarnings,
-            tone: BannerTone::Info,
+            tone: if priority > 0 {
+                BannerTone::Warning
+            } else {
+                BannerTone::Info
+            },
             message,
             primary_action: Some(BannerAction {
                 label: cat.translate("banners.details"),

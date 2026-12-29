@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
+use kurbo::Rect;
 use rocx_contracts::{CombineBrackets, FitTextSpec, NodeId, PartId, RubyAlign};
 use rocx_fonts::{
     GlyphSynthesis, ShapedRun, TextMeasurer, VerticalLayoutMode, VerticalRunOrientation,
 };
-use kurbo::Rect;
 
 use crate::LayoutError;
 use crate::cascade::{ResolvedRunStyle, UnderlineStyle};
@@ -54,9 +54,18 @@ pub(crate) struct EaLayoutEnv<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum GroupKind {
     None,
-    FitText { width_pt: f32, id: Option<i32> },
-    Combine { id: Option<i32>, brackets: CombineBrackets },
-    TateChuYoko { id: Option<i32>, compress: bool },
+    FitText {
+        width_pt: f32,
+        id: Option<i32>,
+    },
+    Combine {
+        id: Option<i32>,
+        brackets: CombineBrackets,
+    },
+    TateChuYoko {
+        id: Option<i32>,
+        compress: bool,
+    },
 }
 
 fn classify_text_atom(atom: &TextAtom, vertical_mode: VerticalLayoutMode) -> GroupKind {
@@ -162,7 +171,9 @@ fn build_ornament_group(
     env: &EaLayoutEnv<'_>,
 ) -> Result<OrnamentGroupAtom, LayoutError> {
     match kind {
-        GroupKind::FitText { width_pt, .. } => build_fit_text_group(group, f64::from(width_pt), env),
+        GroupKind::FitText { width_pt, .. } => {
+            build_fit_text_group(group, f64::from(width_pt), env)
+        }
         GroupKind::Combine { brackets, .. } => build_combined_lines_group(group, brackets, env),
         GroupKind::TateChuYoko { compress, .. } => build_tate_chu_yoko_group(group, compress, env),
         GroupKind::None => unreachable!("GroupKind::None filtered out"),
@@ -189,7 +200,12 @@ fn shape_text_to_positioned_runs(
     let style = spec.style;
     if text.is_empty() {
         let size = effective_run_font_size(style);
-        return Ok((0.0, f64::from(size) * 0.8, f64::from(size) * 0.2, Vec::new()));
+        return Ok((
+            0.0,
+            f64::from(size) * 0.8,
+            f64::from(size) * 0.2,
+            Vec::new(),
+        ));
     }
     let size = effective_run_font_size(style);
     let color = style.color.unwrap_or(RgbColor::new(0, 0, 0));
@@ -259,7 +275,13 @@ fn slice_utf16_range(text: &str, start_u16: u32, end_u16: u32) -> String {
 fn append_shaped_spans(
     shaped: &ShapedRun,
     spec: &RunShapeSpec<'_>,
-    (seg_text, base_u16_start, size, color, orient): (&str, u32, f32, RgbColor, VerticalRunOrientation),
+    (seg_text, base_u16_start, size, color, orient): (
+        &str,
+        u32,
+        f32,
+        RgbColor,
+        VerticalRunOrientation,
+    ),
     cur_x: &mut f64,
     out: &mut Vec<PositionedRun>,
 ) {
@@ -289,8 +311,18 @@ fn append_shaped_spans(
             } else {
                 g.x_advance_pt
             };
-            let gx = *cur_x + span_w + if shaped.is_vertical { 0.0 } else { g.x_offset_pt };
-            let gy = if shaped.is_vertical { 0.0 } else { g.y_offset_pt };
+            let gx = *cur_x
+                + span_w
+                + if shaped.is_vertical {
+                    0.0
+                } else {
+                    g.x_offset_pt
+                };
+            let gy = if shaped.is_vertical {
+                0.0
+            } else {
+                g.y_offset_pt
+            };
             let c_u16 = base_u16_start.saturating_add(g.cluster_utf16);
             let c_len = 1u16;
             min_u16 = min_u16.min(c_u16);
@@ -474,7 +506,9 @@ fn distribute_runs_to_width(
     match mode {
         RubyAlign::Left => {}
         RubyAlign::Right => shift_positioned_runs(runs, extra, 0.0),
-        RubyAlign::Center | RubyAlign::RightVertical => shift_positioned_runs(runs, extra * 0.5, 0.0),
+        RubyAlign::Center | RubyAlign::RightVertical => {
+            shift_positioned_runs(runs, extra * 0.5, 0.0)
+        }
         RubyAlign::DistributeLetter | RubyAlign::DistributeSpace => {
             distribute_clusters_evenly(runs, extra, target_w, mode);
         }
@@ -507,7 +541,10 @@ fn build_fit_text_group(
         )?;
         for r in &mut runs {
             r.paragraph_id = env.paragraph_id;
-            r.hyperlink_target = atom.hyperlink.as_ref().map(|h| Arc::new(h.as_ref().to_owned()));
+            r.hyperlink_target = atom
+                .hyperlink
+                .as_ref()
+                .map(|h| Arc::new(h.as_ref().to_owned()));
             r.revision_decoration = atom.revision_decoration;
         }
         cur_x += w;
@@ -542,7 +579,10 @@ fn build_fit_text_group(
             )?;
             for r in &mut runs {
                 r.paragraph_id = env.paragraph_id;
-                r.hyperlink_target = atom.hyperlink.as_ref().map(|h| Arc::new(h.as_ref().to_owned()));
+                r.hyperlink_target = atom
+                    .hyperlink
+                    .as_ref()
+                    .map(|h| Arc::new(h.as_ref().to_owned()));
                 r.revision_decoration = atom.revision_decoration;
             }
             r_x += w;
@@ -688,7 +728,8 @@ fn build_combined_lines_group(
         r.kind = PositionedRunKind::Text;
     }
 
-    let mut runs = Vec::with_capacity(open_runs.len() + up_runs.len() + lo_runs.len() + close_runs.len());
+    let mut runs =
+        Vec::with_capacity(open_runs.len() + up_runs.len() + lo_runs.len() + close_runs.len());
     runs.extend(open_runs);
     runs.extend(up_runs);
     runs.extend(lo_runs);
@@ -711,7 +752,10 @@ fn build_combined_lines_group(
         utf16_len: u16_end.saturating_sub(u16_start),
         width_pt: open_w + row_w + close_w,
         ascent_pt: full_asc.max(open_asc).max(close_asc).max(shifted_up_asc),
-        descent_pt: full_desc.max(open_desc).max(close_desc).max(shifted_lo_desc),
+        descent_pt: full_desc
+            .max(open_desc)
+            .max(close_desc)
+            .max(shifted_lo_desc),
         runs: Arc::from(runs),
     })
 }
@@ -780,7 +824,10 @@ fn build_tate_chu_yoko_group(
     let half_w = (w * 0.5).max(asc);
     let half_d = (w * 0.5).max(desc);
     for r in &mut runs {
-        r.hyperlink_target = first.hyperlink.as_ref().map(|h| Arc::new(h.as_ref().to_owned()));
+        r.hyperlink_target = first
+            .hyperlink
+            .as_ref()
+            .map(|h| Arc::new(h.as_ref().to_owned()));
         r.revision_decoration = first.revision_decoration;
     }
 

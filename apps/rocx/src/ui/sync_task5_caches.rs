@@ -727,7 +727,6 @@ impl AppWorkspaceView {
             }
         }
         let style_needs_sync = self.style_catalog_key.as_ref() != Some(&rev_key);
-        let ordered = self.state.session.ordered_selection();
         let locale = self.state.session.locale();
         let pending_props = self
             .state
@@ -804,24 +803,7 @@ impl AppWorkspaceView {
             }
         }
 
-        let sel_key = (doc_id.clone(), rev, wc_method, ordered.start, ordered.end);
-        if self.word_count_key.as_ref() != Some(&sel_key) {
-            self.word_count = match self.word_count_doc_cache.as_ref() {
-                Some((cached_doc, cached_rev, cached_method, base))
-                    if *cached_doc == doc_id
-                        && *cached_rev == rev
-                        && *cached_method == wc_method =>
-                {
-                    compute_selection_word_count(&self.state.session, base)
-                }
-                _ => {
-                    let full = compute_word_count(&self.state.session);
-                    self.word_count_doc_cache = Some((doc_id.clone(), rev, wc_method, full));
-                    full
-                }
-            };
-            self.word_count_key = Some(sel_key);
-        }
+        self.sync_word_count_cache();
 
         let _ = self.review_ui_cache.sync(&self.state.session);
         self.prune_stale_inline_comment_ids();
@@ -861,5 +843,40 @@ impl AppWorkspaceView {
 
         self.sync_find_and_thumbnail_caches(doc_id, rev, window, cx);
         self.thumb_cache.drain_gpu_drops(window);
+    }
+
+    pub(in crate::ui) fn sync_word_count_cache(&mut self) {
+        let doc_id = self.state.session.document_id().clone();
+        let rev = self.state.session.store().revision();
+        let wc_method = self.state.session.word_count_method();
+        let ordered = self.state.session.ordered_selection();
+        let expanded = self.state.session.is_master_expanded();
+        let sel_key = (
+            doc_id.clone(),
+            rev,
+            wc_method,
+            expanded,
+            ordered.start,
+            ordered.end,
+        );
+        if self.word_count_key.as_ref() != Some(&sel_key) {
+            self.word_count = match self.word_count_doc_cache.as_ref() {
+                Some((cached_doc, cached_rev, cached_method, cached_expanded, base))
+                    if *cached_doc == doc_id
+                        && *cached_rev == rev
+                        && *cached_method == wc_method
+                        && *cached_expanded == expanded =>
+                {
+                    compute_selection_word_count(&self.state.session, base)
+                }
+                _ => {
+                    let full = compute_word_count(&self.state.session);
+                    self.word_count_doc_cache =
+                        Some((doc_id.clone(), rev, wc_method, expanded, full));
+                    full
+                }
+            };
+            self.word_count_key = Some(sel_key);
+        }
     }
 }

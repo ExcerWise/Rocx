@@ -6,11 +6,10 @@ use super::{
     REL_IMAGE_SUFFIX, RawXmlElement, RawXmlNode, Reader, TableCellVerticalAlignment, XmlNamespace,
     XmlVersion, decode_bounded_base64, decode_raster_image, detect_raster_mime,
     extract_html_block_ppr, extract_raw_drawing_props, finish_html_table, finish_html_table_cell,
-    finish_html_table_row,
-    handle_html_text, is_valid_xml_text, normalize_hex_color, parse_css_color, parse_html_img,
-    parse_inline_css_into_rpr, resolve_html_entity, sanitize_css_font_family,
-    sanitize_hyperlink_url, start_html_table_cell, start_html_table_row, tag_default_rpr,
-    upsert_prop,
+    finish_html_table_row, handle_html_text, is_valid_xml_text, normalize_hex_color,
+    parse_css_color, parse_html_img, parse_inline_css_into_rpr, resolve_html_entity,
+    sanitize_css_font_family, sanitize_hyperlink_url, start_html_table_cell, start_html_table_row,
+    tag_default_rpr, upsert_prop,
 };
 
 pub(super) fn parse_xml_package_parts(

@@ -312,7 +312,8 @@ fn rewrite_rel_ids(
         })
         .collect();
     if attrs_changed && children_changed {
-        elem.with_attributes(next_attrs).with_children(next_children)
+        elem.with_attributes(next_attrs)
+            .with_children(next_children)
     } else if attrs_changed {
         elem.with_attributes(next_attrs)
     } else if children_changed {
@@ -498,8 +499,8 @@ pub fn insert_glossary_doc_part(
     let (parent_id, insert_idx) = if let Some(aid) = anchor_block_id {
         let loc = index.location(aid).ok_or(StoreRejection::NodeNotFound)?;
         let pid = loc.parent.ok_or(StoreRejection::NodeNotFound)?;
-        let parent = find_element_indexed(&main_part, &index, pid)
-            .ok_or(StoreRejection::NodeNotFound)?;
+        let parent =
+            find_element_indexed(&main_part, &index, pid).ok_or(StoreRejection::NodeNotFound)?;
         if !is_valid_block_container(parent) {
             return Err(StoreRejection::InvalidOperation(
                 "glossary insertion anchor must reside in a valid block container".to_owned(),
@@ -530,8 +531,12 @@ pub fn insert_glossary_doc_part(
 
     let mut next_children = parent.children.to_vec();
     next_children.splice(insert_idx..insert_idx, new_nodes);
-    let updated_main =
-        replace_element_in_part(&main_part, &index, parent_id, parent.with_children(next_children))?;
+    let updated_main = replace_element_in_part(
+        &main_part,
+        &index,
+        parent_id,
+        parent.with_children(next_children),
+    )?;
     commit_part_to_package(pkg, &mut index, updated_main);
     validate_package_invariants(pkg).map_err(map_store_err)?;
     Ok(inserted_ids)
@@ -715,7 +720,11 @@ pub fn upsert_glossary_doc_part(
                 prefix: "r".to_owned(),
                 namespace: XmlNamespace::Rels,
             });
-            let custom_prefix = part.root.meta.as_deref().and_then(|m| m.custom_prefix.clone());
+            let custom_prefix = part
+                .root
+                .meta
+                .as_deref()
+                .and_then(|m| m.custom_prefix.clone());
             Arc::new(OoxmlElement {
                 id: part.root.id,
                 kind: part.root.kind,

@@ -12,8 +12,8 @@ use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
 use rocx_layout::{BlockBox, DocumentLayout, LayoutOptions, layout_document_full};
 use rocx_store::{
     CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS,
-    OPC_RELS_NS, OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
-    write_zip_deterministic,
+    OPC_RELS_NS, OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES,
+    WML_NS, write_zip_deterministic,
 };
 
 fn build_pkg(doc_xml: &str) -> OoxmlPackage {
@@ -64,7 +64,10 @@ fn build_pkg(doc_xml: &str) -> OoxmlPackage {
         ("word/styles.xml".to_owned(), styles_xml.into_bytes()),
         ("word/settings.xml".to_owned(), settings_xml.into_bytes()),
     ];
-    let refs: Vec<(String, &[u8])> = entries.iter().map(|(k, v)| (k.clone(), v.as_slice())).collect();
+    let refs: Vec<(String, &[u8])> = entries
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_slice()))
+        .collect();
     let bytes = write_zip_deterministic(&refs).expect("zip");
     OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT)
         .expect("open")
@@ -106,7 +109,10 @@ fn floating_table_splits_across_pages_preserving_float_x_and_header_repeat() {
 </w:document>"#
     );
     let layout = layout_doc(&doc);
-    assert!(layout.pages.len() >= 2, "floating table must split across pages");
+    assert!(
+        layout.pages.len() >= 2,
+        "floating table must split across pages"
+    );
     let BlockBox::Table(t0) = &layout.pages[0].columns[0].blocks[0] else {
         panic!("expected table on page 0");
     };
@@ -120,7 +126,10 @@ fn floating_table_splits_across_pages_preserving_float_x_and_header_repeat() {
         t0.rect.x0,
         t1.rect.x0
     );
-    assert!(t1.rows.first().is_some_and(|r| r.is_repeated_header), "page 1 must repeat tblHeader");
+    assert!(
+        t1.rows.first().is_some_and(|r| r.is_repeated_header),
+        "page 1 must repeat tblHeader"
+    );
 }
 
 #[test]
@@ -143,8 +152,7 @@ fn compute_float_y_honors_page_and_margin_anchors_without_cursor_clamp() {
     );
     let layout = layout_doc(&doc);
     let page = &layout.pages[0];
-    let tbl = page
-        .columns[0]
+    let tbl = page.columns[0]
         .blocks
         .iter()
         .find_map(|b| match b {
@@ -190,9 +198,15 @@ fn narrow_floating_table_wraps_adjacent_text_and_respects_overlap_never() {
     );
     let layout = layout_doc(&doc);
     let blocks = &layout.pages[0].columns[0].blocks;
-    let BlockBox::Table(t1) = &blocks[0] else { panic!("expected t1"); };
-    let BlockBox::Table(t2) = &blocks[1] else { panic!("expected t2"); };
-    let BlockBox::Paragraph(p) = &blocks[2] else { panic!("expected wrapped para"); };
+    let BlockBox::Table(t1) = &blocks[0] else {
+        panic!("expected t1");
+    };
+    let BlockBox::Table(t2) = &blocks[1] else {
+        panic!("expected t2");
+    };
+    let BlockBox::Paragraph(p) = &blocks[2] else {
+        panic!("expected wrapped para");
+    };
     assert!(
         t2.rect.y0 >= t1.rect.y1 + 11.5,
         "tblOverlap=never must push t2 below t1 + bottomFromText(12pt): t2.y0={}, t1.y1={}",

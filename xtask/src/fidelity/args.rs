@@ -109,7 +109,10 @@ pub struct FidelityOptions {
 impl Default for FidelityOptions {
     fn default() -> Self {
         Self {
-            inputs: vec![PathBuf::from("fixtures/fidelity"), PathBuf::from("testdata")],
+            inputs: vec![
+                PathBuf::from("fixtures/fidelity"),
+                PathBuf::from("testdata"),
+            ],
             inputs_explicit: false,
             suite: None,
             output_dir: PathBuf::from("target/fidelity-report"),
@@ -446,7 +449,13 @@ pub fn discover_fixtures_for_options(
 ) -> Result<Vec<DiscoveredFixture>, String> {
     if opts.inputs_explicit {
         let mut found = discover_fixtures(&opts.inputs, opts.filter.as_deref(), None)?;
-        apply_selection(&mut found, opts.extensions.as_deref(), None, opts.offset, opts.limit);
+        apply_selection(
+            &mut found,
+            opts.extensions.as_deref(),
+            None,
+            opts.offset,
+            opts.limit,
+        );
         return Ok(found);
     }
 
@@ -468,7 +477,13 @@ pub fn discover_fixtures_for_options(
                 opts.filter.as_deref(),
                 None,
             )?;
-            apply_selection(&mut found, opts.extensions.as_deref(), None, opts.offset, opts.limit);
+            apply_selection(
+                &mut found,
+                opts.extensions.as_deref(),
+                None,
+                opts.offset,
+                opts.limit,
+            );
             return Ok(found);
         }
         Some(FixtureSuite::All) | None => {}
@@ -487,11 +502,19 @@ pub fn discover_fixtures_for_options(
             .map(|p| p.display().to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        return Err(format!("none of the default fixture inputs exist: {joined}"));
+        return Err(format!(
+            "none of the default fixture inputs exist: {joined}"
+        ));
     }
 
     let mut found = discover_fixtures(&existing, opts.filter.as_deref(), None)?;
-    apply_selection(&mut found, opts.extensions.as_deref(), None, opts.offset, opts.limit);
+    apply_selection(
+        &mut found,
+        opts.extensions.as_deref(),
+        None,
+        opts.offset,
+        opts.limit,
+    );
     Ok(found)
 }
 
@@ -578,11 +601,7 @@ pub fn discover_core_fixtures(
 ) -> Result<Vec<DiscoveredFixture>, String> {
     let mut found = discover_fixtures(std::slice::from_ref(&dir.to_path_buf()), None, None)?;
     found.retain(|f| {
-        !f.id.contains('/')
-            && matches!(
-                f.id.as_bytes(),
-                [b'0', b'1'..=b'8', b'-', ..]
-            )
+        !f.id.contains('/') && matches!(f.id.as_bytes(), [b'0', b'1'..=b'8', b'-', ..])
     });
     apply_filter_and_limit(&mut found, filter, limit);
     Ok(found)

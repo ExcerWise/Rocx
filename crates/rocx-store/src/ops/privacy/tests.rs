@@ -1031,19 +1031,27 @@ fn preserve_accessibility_properties_keeps_title_and_language_and_clears_privacy
     assert_eq!(report.cleared_core_fields, 8);
     assert!(!core_part_has_privacy_metadata(store.package()));
     assert_eq!(
-        crate::read_core_properties(store.package()).title.as_deref(),
+        crate::read_core_properties(store.package())
+            .title
+            .as_deref(),
         Some("Annual Report")
     );
     assert_eq!(
         crate::read_core_language(store.package()).as_deref(),
         Some("en-US")
     );
-    assert!(crate::read_core_properties(store.package()).creator.is_none());
+    assert!(
+        crate::read_core_properties(store.package())
+            .creator
+            .is_none()
+    );
 
     store.undo().expect("undo scrub");
     assert!(core_part_has_privacy_metadata(store.package()));
     assert_eq!(
-        crate::read_core_properties(store.package()).creator.as_deref(),
+        crate::read_core_properties(store.package())
+            .creator
+            .as_deref(),
         Some("Alice Secret")
     );
 }

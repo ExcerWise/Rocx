@@ -260,7 +260,11 @@ fn detect_format_sniffs_rtf_and_validates_txt_html_hints() {
         None
     );
     assert_eq!(
-        registry.detect_format(b"<?xml version=\"1.0\"?><w:wordDocument/>", Some("doc"), None),
+        registry.detect_format(
+            b"<?xml version=\"1.0\"?><w:wordDocument/>",
+            Some("doc"),
+            None
+        ),
         None
     );
 }

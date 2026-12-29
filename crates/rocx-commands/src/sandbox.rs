@@ -538,6 +538,14 @@ pub fn write_atomic_bytes(
     raw_path: &Path,
     bytes: &[u8],
 ) -> Result<PathBuf, CommandError> {
+    write_atomic_bytes_with_replace(sandbox, raw_path, bytes, true)
+}
+pub(crate) fn write_atomic_bytes_with_replace(
+    sandbox: &PathSandbox,
+    raw_path: &Path,
+    bytes: &[u8],
+    replace: bool,
+) -> Result<PathBuf, CommandError> {
     let pre_verified = sandbox.resolve_write_path(raw_path)?;
     if let Some(parent) = pre_verified.parent()
         && !parent.as_os_str().is_empty()
@@ -553,7 +561,7 @@ pub fn write_atomic_bytes(
     let final_target = sandbox.resolve_write_path(raw_path)?;
     let canon_parent = verify_canonical_write_parent(sandbox, &final_target)?;
     ensure_safe_write_leaf(sandbox, &final_target)?;
-    write_atomic_via_sibling_temp(&canon_parent, &final_target, bytes)?;
+    write_atomic_via_sibling_temp(&canon_parent, &final_target, bytes, replace)?;
     Ok(final_target)
 }
 
@@ -620,6 +628,7 @@ fn write_atomic_via_sibling_temp(
     canon_parent: &Path,
     final_target: &Path,
     bytes: &[u8],
+    replace: bool,
 ) -> Result<(), CommandError> {
     for _ in 0..16 {
         let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -630,7 +639,9 @@ fn write_atomic_via_sibling_temp(
             .create_new(true)
             .open(&tmp_path)
         {
-            Ok(file) => return write_temp_and_rename(file, &tmp_path, final_target, bytes),
+            Ok(file) => {
+                return write_temp_and_rename(file, &tmp_path, final_target, bytes, replace);
+            }
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
             Err(err) => {
                 return Err(CommandError::Io(IoError::InvalidInput(format!(
@@ -651,6 +662,7 @@ fn write_temp_and_rename(
     tmp_path: &Path,
     final_target: &Path,
     bytes: &[u8],
+    replace: bool,
 ) -> Result<(), CommandError> {
     let mut guard = TempFileGuard {
         path: Some(tmp_path.to_path_buf()),
@@ -665,6 +677,17 @@ fn write_temp_and_rename(
             )))
         })?;
     drop(file);
+    if !replace {
+        // Publishing a complete sibling via a hard link is atomic and never replaces
+        // a file created after preview. Unsupported filesystems fail closed.
+        std::fs::hard_link(tmp_path, final_target).map_err(|err| {
+            CommandError::Io(IoError::InvalidInput(format!(
+                "unable to create `{}`: {err}",
+                final_target.display()
+            )))
+        })?;
+        return Ok(());
+    }
     std::fs::rename(tmp_path, final_target).map_err(|err| {
         CommandError::Io(IoError::InvalidInput(format!(
             "unable to replace `{}`: {err}",

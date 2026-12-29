@@ -218,26 +218,45 @@ impl EditorSession {
     fn audit_review_change(&self, id: &str, data: &serde_json::Value) -> Result<(), CommandError> {
         let (kind, fields): (_, &[&str]) = match id {
             "redact.applyToDocument" => (AuditEventKind::RedactionApplied, &["appliedCount"]),
-            "privacy.stripMetadata" => (AuditEventKind::PrivacyScrubApplied, &[
-                "clearedCoreFields", "clearedAppFields", "removedCustomProperties",
-                "removedComments", "resolvedRevisions", "strippedRsids", "removedPrinterSettings",
-                "scrubbedImages", "removedPeople",
-            ]),
+            "privacy.stripMetadata" => (
+                AuditEventKind::PrivacyScrubApplied,
+                &[
+                    "clearedCoreFields",
+                    "clearedAppFields",
+                    "removedCustomProperties",
+                    "removedComments",
+                    "resolvedRevisions",
+                    "strippedRsids",
+                    "removedPrinterSettings",
+                    "scrubbedImages",
+                    "removedPeople",
+                ],
+            ),
             _ => return Ok(()),
         };
-        let detail = fields.iter().map(|key| {
-            format!("{key}={}", data[*key].as_u64().unwrap_or_default())
-        }).collect::<Vec<_>>().join(",");
+        let detail = fields
+            .iter()
+            .map(|key| format!("{key}={}", data[*key].as_u64().unwrap_or_default()))
+            .collect::<Vec<_>>()
+            .join(",");
         if !self.policy.require_audit_logging {
             self.emit_audit_event(kind, detail);
             return Ok(());
         }
-        let failed = || CommandError::Engine(EngineError::SecurityViolation(
-            "required review audit could not be recorded".to_owned(),
-        ));
-        self.audit_sink.as_ref().ok_or_else(failed)?.record_required(&AuditEvent {
-            kind, document_id: self.document_id.as_str().to_owned(), detail,
-        }).map_err(|_| failed())
+        let failed = || {
+            CommandError::Engine(EngineError::SecurityViolation(
+                "required review audit could not be recorded".to_owned(),
+            ))
+        };
+        self.audit_sink
+            .as_ref()
+            .ok_or_else(failed)?
+            .record_required(&AuditEvent {
+                kind,
+                document_id: self.document_id.as_str().to_owned(),
+                detail,
+            })
+            .map_err(|_| failed())
     }
 
     /// Queries [`CanExecuteState`] for `id` using the built-in [`crate::commands::CommandRegistry`].

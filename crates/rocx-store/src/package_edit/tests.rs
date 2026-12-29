@@ -620,7 +620,10 @@ fn remove_part_scrubs_dangling_ole_and_av_relationship_elements() {
     let bytes = write_zip_deterministic(&[
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc.as_bytes()),
         ("word/media/preview.png".to_owned(), b"pngdata"),
         ("word/embeddings/oleObject1.bin".to_owned(), b"oledata"),
@@ -636,11 +639,25 @@ fn remove_part_scrubs_dangling_ole_and_av_relationship_elements() {
     assert!(remove_part(&mut pkg, &audio_id).unwrap());
     validate_package_invariants(&pkg).expect("invariants valid after scrubbing OLE/AV");
 
-    let doc_xml =
-        String::from_utf8(crate::serialize_ooxml_part(pkg.main_part()).unwrap()).unwrap();
-    assert!(!doc_xml.contains("OLEObject"), "dangling o:OLEObject must be removed: {doc_xml}");
-    assert!(!doc_xml.contains("rId2"), "dangling OLE r:id must be removed: {doc_xml}");
-    assert!(!doc_xml.contains("audioFile"), "dangling a:audioFile must be removed: {doc_xml}");
-    assert!(!doc_xml.contains("rId3"), "dangling audio r:link must be removed: {doc_xml}");
-    assert!(doc_xml.contains("imagedata") && doc_xml.contains("rId1"), "preview image must remain: {doc_xml}");
+    let doc_xml = String::from_utf8(crate::serialize_ooxml_part(pkg.main_part()).unwrap()).unwrap();
+    assert!(
+        !doc_xml.contains("OLEObject"),
+        "dangling o:OLEObject must be removed: {doc_xml}"
+    );
+    assert!(
+        !doc_xml.contains("rId2"),
+        "dangling OLE r:id must be removed: {doc_xml}"
+    );
+    assert!(
+        !doc_xml.contains("audioFile"),
+        "dangling a:audioFile must be removed: {doc_xml}"
+    );
+    assert!(
+        !doc_xml.contains("rId3"),
+        "dangling audio r:link must be removed: {doc_xml}"
+    );
+    assert!(
+        doc_xml.contains("imagedata") && doc_xml.contains("rId1"),
+        "preview image must remain: {doc_xml}"
+    );
 }

@@ -152,9 +152,7 @@ fn load_odbc_dataset(
     let mut cursor = conn
         .execute(query, (), None)
         .map_err(|err| CommandError::BadRequest(format!("ODBC query failed: {err}")))?
-        .ok_or_else(|| {
-            CommandError::BadRequest("ODBC query returned no result set".to_owned())
-        })?;
+        .ok_or_else(|| CommandError::BadRequest("ODBC query returned no result set".to_owned()))?;
     let col_names = cursor
         .column_names()
         .map_err(|err| CommandError::BadRequest(format!("ODBC column metadata error: {err}")))?;
@@ -413,8 +411,9 @@ fn exec_set_settings(
     let next_settings = if clear || map.get("settings").is_some_and(Value::is_null) {
         None
     } else if let Some(val) = map.get("settings") {
-        let parsed: MailMergeSettings = serde_json::from_value(val.clone())
-            .map_err(|err| CommandError::BadRequest(format!("invalid mailMerge settings: {err}")))?;
+        let parsed: MailMergeSettings = serde_json::from_value(val.clone()).map_err(|err| {
+            CommandError::BadRequest(format!("invalid mailMerge settings: {err}"))
+        })?;
         Some(Box::new(parsed))
     } else {
         let mut cur = read_mail_merge_settings(session.package()).unwrap_or_default();
@@ -701,7 +700,10 @@ fn build_mail_merge_instruction(
             }
             Ok((instr, format!("\u{00AB}{field_name}\u{00BB}")))
         }
-        "ADDRESSBLOCK" => Ok(("ADDRESSBLOCK".to_owned(), "\u{00AB}AddressBlock\u{00BB}".to_owned())),
+        "ADDRESSBLOCK" => Ok((
+            "ADDRESSBLOCK".to_owned(),
+            "\u{00AB}AddressBlock\u{00BB}".to_owned(),
+        )),
         "GREETINGLINE" => {
             let mut instr = "GREETINGLINE".to_owned();
             if let Some(fb) = opt_str(map, "fallback")?
@@ -868,7 +870,10 @@ fn ensure_parent_dir(path: &Path) -> Result<(), CommandError> {
     Ok(())
 }
 
-fn resolve_separate_output_dir_and_stem(out_path: &Path, prefix: Option<&str>) -> (PathBuf, String) {
+fn resolve_separate_output_dir_and_stem(
+    out_path: &Path,
+    prefix: Option<&str>,
+) -> (PathBuf, String) {
     let ext = out_path
         .extension()
         .and_then(|s| s.to_str())
@@ -891,9 +896,7 @@ fn resolve_separate_output_dir_and_stem(out_path: &Path, prefix: Option<&str>) -
             .unwrap_or_else(|| "merged".to_owned());
         (dir, sanitize_file_stem(&stem))
     } else {
-        let stem = prefix
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or("merged");
+        let stem = prefix.filter(|p| !p.trim().is_empty()).unwrap_or("merged");
         (out_path.to_path_buf(), sanitize_file_stem(stem))
     }
 }

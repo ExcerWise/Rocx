@@ -136,9 +136,7 @@ impl InstallerWizardView {
                     .map_err(|e| e.to_string()),
             };
             let status = if outcome.is_ok() {
-                engine
-                    .query_status(scope, custom_dir.as_deref(), None)
-                    .ok()
+                engine.query_status(scope, custom_dir.as_deref(), None).ok()
             } else {
                 None
             };

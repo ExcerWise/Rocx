@@ -643,9 +643,13 @@ fn empty_synthesized_toc_preserves_cached_entries_when_no_headings_match() {
             </w:body></w:document>"#
     );
     let pkg_multi = build_test_pkg(&doc_multi, &styles, &settings, None, None);
-    let lay_multi =
-        crate::layout_document_full(&pkg_multi, &measurer, None, &crate::LayoutOptions::default())
-            .expect("cached multi-para TOC layout");
+    let lay_multi = crate::layout_document_full(
+        &pkg_multi,
+        &measurer,
+        None,
+        &crate::LayoutOptions::default(),
+    )
+    .expect("cached multi-para TOC layout");
     let has_visible_run = collect_paragraphs(&lay_multi, 0)
         .iter()
         .any(|p| p.lines.iter().any(|l| !l.runs.is_empty()));
@@ -693,9 +697,13 @@ fn empty_synthesized_toc_preserves_cached_entries_when_no_headings_match() {
             </w:body></w:document>"#
     );
     let pkg_empty = build_test_pkg(&doc_empty, &styles, &settings, None, None);
-    let lay_empty =
-        crate::layout_document_full(&pkg_empty, &measurer, None, &crate::LayoutOptions::default())
-            .expect("empty uncached TOC layout");
+    let lay_empty = crate::layout_document_full(
+        &pkg_empty,
+        &measurer,
+        None,
+        &crate::LayoutOptions::default(),
+    )
+    .expect("empty uncached TOC layout");
     assert_eq!(
         collect_paragraphs(&lay_empty, 0).len(),
         1,

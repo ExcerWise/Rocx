@@ -40,7 +40,10 @@ fn build_pkg(doc_xml: &str) -> OoxmlPackage {
     let entries = vec![
         ("[Content_Types].xml".to_owned(), ct.as_bytes()),
         ("_rels/.rels".to_owned(), root_rels.as_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes()),
         ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
         ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
@@ -57,16 +60,15 @@ fn paint_doc(doc_xml: &str) -> Vec<DisplayCommand> {
     let measurer = ShapedTextMeasurer::new(Arc::clone(&registry));
     let layout =
         layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
-    let painted = paint_document_layout(&layout, &pkg, &registry, &PaintOptions::default())
-        .expect("paint");
+    let painted =
+        paint_document_layout(&layout, &pkg, &registry, &PaintOptions::default()).expect("paint");
     painted[0].commands.clone()
 }
 
 fn is_stroke_with_color(cmd: &DisplayCommand, target: Rgba8) -> bool {
     match cmd {
-        DisplayCommand::StrokePath { color, .. } | DisplayCommand::StrokePathStyled { color, .. } => {
-            *color == target
-        }
+        DisplayCommand::StrokePath { color, .. }
+        | DisplayCommand::StrokePathStyled { color, .. } => *color == target,
         _ => false,
     }
 }
@@ -150,7 +152,11 @@ fn paragraph_shadow_border_draws_shadow_only_on_bottom_and_right() {
         .filter(|c| match c {
             DisplayCommand::StrokePath { color, .. }
             | DisplayCommand::StrokePathStyled { color, .. } => {
-                *color != border_rgb && color.a > 0 && color.r <= 32 && color.g <= 32 && color.b <= 32
+                *color != border_rgb
+                    && color.a > 0
+                    && color.r <= 32
+                    && color.g <= 32
+                    && color.b <= 32
             }
             _ => false,
         })
@@ -187,7 +193,10 @@ fn compound_border_styles_emit_multi_stroke_and_wave_geometry() {
         .iter()
         .filter(|c| is_stroke_with_color(c, Rgba8::rgb(0xAA, 0x00, 0x00)))
         .count();
-    assert_eq!(triple_count, 3, "triple border must emit 3 parallel strokes");
+    assert_eq!(
+        triple_count, 3,
+        "triple border must emit 3 parallel strokes"
+    );
 
     let thin_thick_widths: Vec<f64> = cmds
         .iter()
@@ -295,8 +304,8 @@ fn decorative_art_page_borders_render_bounded_vector_motifs_and_unknown_warns() 
         </w:document>"#
     );
     let pkg_more = build_pkg(&more_doc);
-    let layout_more =
-        layout_document_full(&pkg_more, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let layout_more = layout_document_full(&pkg_more, &measurer, None, &LayoutOptions::default())
+        .expect("layout");
     let (p2, _s2, diag_more) = paint_document_layout_with_diagnostics(
         &layout_more,
         &pkg_more,
@@ -305,7 +314,10 @@ fn decorative_art_page_borders_render_bounded_vector_motifs_and_unknown_warns() 
     )
     .expect("paint more");
     assert!(
-        p2[0].commands.iter().any(|c| matches!(c, DisplayCommand::StrokePath { .. })),
+        p2[0]
+            .commands
+            .iter()
+            .any(|c| matches!(c, DisplayCommand::StrokePath { .. })),
         "expected StrokePath primitives for snowflake/confetti motifs"
     );
     assert!(

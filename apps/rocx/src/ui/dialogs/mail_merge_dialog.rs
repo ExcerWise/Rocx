@@ -1097,7 +1097,15 @@ fn build_execute_section(
             cx,
         ))
         .child(form_row(
-            cat.translate("dialogs.mailMerge.outputPath"),
+            if st.output_mode_str().starts_with("single") {
+                format!("{} · 1", cat.translate("toolbar.file"))
+            } else {
+                format!(
+                    "{} · ≤ {}",
+                    cat.translate("dialogs.batchExport.targetFolder"),
+                    st.row_count
+                )
+            },
             output_path_row,
             cx,
         ))

@@ -242,11 +242,11 @@ pub fn compare_ooxml_structure(orig_bytes: &[u8], rt_bytes: &[u8]) -> OoxmlStruc
         .map(|d| format!("{}: {} -> {}", d.path, d.before, d.after));
 
     let main_id = orig_pkg.main_part_id();
-    let main_part_canonical_equal = match (orig_pkg.part(main_id), rt_pkg.part(rt_pkg.main_part_id()))
-    {
-        (Some(a), Some(b)) => Some(canonical_ooxml_hash(a) == canonical_ooxml_hash(b)),
-        _ => None,
-    };
+    let main_part_canonical_equal =
+        match (orig_pkg.part(main_id), rt_pkg.part(rt_pkg.main_part_id())) {
+            (Some(a), Some(b)) => Some(canonical_ooxml_hash(a) == canonical_ooxml_hash(b)),
+            _ => None,
+        };
 
     OoxmlStructuralReport {
         invariants_ok,

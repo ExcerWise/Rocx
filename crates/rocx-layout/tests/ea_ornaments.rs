@@ -37,13 +37,18 @@ fn build_pkg(doc_xml: &str) -> OoxmlPackage {
     let entries: Vec<(String, Vec<u8>)> = vec![
         ("[Content_Types].xml".to_owned(), ct.into_bytes()),
         ("_rels/.rels".to_owned(), root_rels.into_bytes()),
-        ("word/_rels/document.xml.rels".to_owned(), doc_rels.into_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.into_bytes(),
+        ),
         ("word/document.xml".to_owned(), doc_xml.as_bytes().to_vec()),
         ("word/styles.xml".to_owned(), styles.into_bytes()),
         ("word/settings.xml".to_owned(), settings.into_bytes()),
     ];
-    let borrowed: Vec<(String, &[u8])> =
-        entries.iter().map(|(k, v)| (k.clone(), v.as_slice())).collect();
+    let borrowed: Vec<(String, &[u8])> = entries
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_slice()))
+        .collect();
     let zip = write_zip_deterministic(&borrowed).expect("zip");
     OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
         .expect("open pkg")
@@ -80,10 +85,7 @@ fn first_ruby_box(para: &ParagraphBox) -> &RubyLayoutBox {
 }
 
 fn all_runs(para: &ParagraphBox) -> Vec<&PositionedRun> {
-    para.lines
-        .iter()
-        .flat_map(|l| l.runs.iter())
-        .collect()
+    para.lines.iter().flat_map(|l| l.runs.iter()).collect()
 }
 
 #[test]
@@ -134,7 +136,10 @@ fn ruby_horizontal_all_alignments_overhang_and_multiline_composer() {
     let pkg = build_pkg(&doc);
     let measurer = bundled_measurer();
 
-    for composer in [ParagraphComposerMode::Greedy, ParagraphComposerMode::MultiLine] {
+    for composer in [
+        ParagraphComposerMode::Greedy,
+        ParagraphComposerMode::MultiLine,
+    ] {
         let opts = LayoutOptions {
             paragraph_composer: Some(composer),
             ..LayoutOptions::default()
@@ -213,7 +218,8 @@ fn ruby_vertical_tbrl_and_btlr_placement() {
     );
     let pkg = build_pkg(&doc);
     let measurer = bundled_measurer();
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
     let paras = collect_paragraphs(&layout);
     assert_eq!(paras.len(), 2);
 
@@ -227,7 +233,10 @@ fn ruby_vertical_tbrl_and_btlr_placement() {
     );
 
     let bt_rb = first_ruby_box(paras[1]);
-    assert_eq!(bt_rb.vertical_mode, VerticalLayoutMode::VerticalRotatedCcwLr);
+    assert_eq!(
+        bt_rb.vertical_mode,
+        VerticalLayoutMode::VerticalRotatedCcwLr
+    );
     assert!(
         bt_rb.rt_runs[0].x_pt < bt_rb.base_runs[0].x_pt,
         "btLr ruby rt x={} must sit left of base x={}",
@@ -251,7 +260,8 @@ fn emphasis_marks_parse_and_expand_line_height() {
     );
     let pkg = build_pkg(&doc);
     let measurer = bundled_measurer();
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
     let paras = collect_paragraphs(&layout);
     assert_eq!(paras.len(), 6);
 
@@ -296,22 +306,33 @@ fn east_asian_layout_combine_brackets_and_tate_chu_yoko() {
     );
     let pkg = build_pkg(&doc);
     let measurer = bundled_measurer();
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
     let paras = collect_paragraphs(&layout);
     assert_eq!(paras.len(), 6);
 
     // Combine with round brackets produces (, AB, CD, ) with half-size upper/lower baseline shifts.
     let round_runs = all_runs(paras[0]);
     assert!(round_runs.len() >= 4);
-    assert!(round_runs.iter().any(|r| r.baseline_shift_pt > 2.0 && r.font_size_pt < 8.0));
-    assert!(round_runs.iter().any(|r| r.baseline_shift_pt < -1.0 && r.font_size_pt < 8.0));
+    assert!(
+        round_runs
+            .iter()
+            .any(|r| r.baseline_shift_pt > 2.0 && r.font_size_pt < 8.0)
+    );
+    assert!(
+        round_runs
+            .iter()
+            .any(|r| r.baseline_shift_pt < -1.0 && r.font_size_pt < 8.0)
+    );
     assert!(all_runs(paras[4]).len() >= 2);
 
     // Tate-chu-yoko in tbRl keeps Horizontal orientation on "2026" while remaining inside column bounds!
     let tcy_runs = all_runs(paras[5]);
     let tcy = tcy_runs
         .iter()
-        .find(|r| r.vertical_orientation == VerticalRunOrientation::Horizontal && !r.glyphs.is_empty())
+        .find(|r| {
+            r.vertical_orientation == VerticalRunOrientation::Horizontal && !r.glyphs.is_empty()
+        })
         .expect("expected Horizontal Tate-chu-yoko run in tbRl");
     assert!(
         tcy.width_pt <= 14.0,
@@ -336,7 +357,8 @@ fn fit_text_expansion_compression_and_shared_id() {
     );
     let pkg = build_pkg(&doc);
     let measurer = bundled_measurer();
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
     let paras = collect_paragraphs(&layout);
     assert_eq!(paras.len(), 2);
 
@@ -388,14 +410,12 @@ fn web_hidden_suppresses_only_in_web_layout_with_incremental_parity() {
 
     let print_p = collect_paragraphs(&print_layout)[0];
     let web_p = collect_paragraphs(&web_layout)[0];
-    let print_visible_runs = print_p
-        .lines[0]
+    let print_visible_runs = print_p.lines[0]
         .runs
         .iter()
         .filter(|r| r.kind == PositionedRunKind::Text)
         .count();
-    let web_hidden_runs = web_p
-        .lines[0]
+    let web_hidden_runs = web_p.lines[0]
         .runs
         .iter()
         .filter(|r| r.kind == PositionedRunKind::Hidden)
@@ -411,8 +431,7 @@ fn web_hidden_suppresses_only_in_web_layout_with_incremental_parity() {
     let inc_web = layout_document_incremental(&pkg, &measurer, None, &web_opts, &mut cache, None)
         .expect("inc web");
     assert_eq!(
-        collect_paragraphs(&inc_web)[0]
-            .lines[0]
+        collect_paragraphs(&inc_web)[0].lines[0]
             .runs
             .iter()
             .filter(|r| r.kind == PositionedRunKind::Hidden)
@@ -436,7 +455,8 @@ fn spec_vanish_empty_collapse_and_run_in_paragraph_mark() {
     );
     let pkg = build_pkg(&doc);
     let measurer = bundled_measurer();
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
     let paras = collect_paragraphs(&layout);
     assert_eq!(paras.len(), 5);
 
@@ -537,9 +557,19 @@ fn combined_lines_none_brackets_large_font_vertical_bounds_and_metadata() {
         .iter()
         .filter(|r| r.font_size_pt < 20.0 && r.baseline_shift_pt.abs() > 1.0)
         .collect();
-    assert_eq!(combined_runs.len(), 2, "expected upper + lower combined runs");
+    assert_eq!(
+        combined_runs.len(),
+        2,
+        "expected upper + lower combined runs"
+    );
     for r in combined_runs {
-        assert!(r.hyperlink_target.is_some(), "combined run lost hyperlink_target");
-        assert!(r.revision_decoration.is_some(), "combined run lost revision_decoration");
+        assert!(
+            r.hyperlink_target.is_some(),
+            "combined run lost hyperlink_target"
+        );
+        assert!(
+            r.revision_decoration.is_some(),
+            "combined run lost revision_decoration"
+        );
     }
 }

@@ -62,8 +62,7 @@ pub const CONTENT_TYPE_FONT_TABLE: &str =
 pub const CONTENT_TYPE_GLOSSARY_DOCUMENT: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml";
 /// Content type for obfuscated embedded fonts (`word/fonts/*.odttf`).
-pub const CONTENT_TYPE_ODTTF: &str =
-    "application/vnd.openxmlformats-officedocument.obfuscatedFont";
+pub const CONTENT_TYPE_ODTTF: &str = "application/vnd.openxmlformats-officedocument.obfuscatedFont";
 /// Content type for plain TrueType embedded fonts (`word/fonts/*.ttf`).
 pub const CONTENT_TYPE_TTF: &str = "application/x-font-ttf";
 /// Content type for `word/customizations.xml` (`[MS-OE376]`).

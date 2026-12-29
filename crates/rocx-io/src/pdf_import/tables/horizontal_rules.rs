@@ -308,10 +308,7 @@ fn build_signature_table(
         };
         let mut paragraphs = reconstruct_cell_paragraphs(seg.x0, seg.x1, &seg_spans[idx]);
         if labels_below
-            && let Some(first_span_y0) = seg_spans[idx]
-                .iter()
-                .map(|s| s.y0)
-                .reduce(f64::min)
+            && let Some(first_span_y0) = seg_spans[idx].iter().map(|s| s.y0).reduce(f64::min)
             && let Some(first_para) = paragraphs.first_mut()
         {
             first_para.space_before_pt = (first_span_y0 - rule_y).clamp(0.0, 24.0);
@@ -412,7 +409,10 @@ fn collect_signature_spans(
         .collect()
 }
 
-fn match_span_to_unique_segment(span: &ExtractedGlyphSpan, segs: &[MergedSigRule]) -> Option<usize> {
+fn match_span_to_unique_segment(
+    span: &ExtractedGlyphSpan,
+    segs: &[MergedSigRule],
+) -> Option<usize> {
     let mut matched = None;
     for (idx, seg) in segs.iter().enumerate() {
         let lo = seg.x0 - SIG_LABEL_X_TOL_PT;

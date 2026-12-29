@@ -141,9 +141,11 @@ fn csv_rfc4180_and_json_parsing_respects_bounds() {
         MailMergeDataset::parse_csv(csv.as_bytes(), None, &tight),
         Err(MailMergeError::LimitExceeded(_))
     ));
-    let single_obj =
-        MailMergeDataset::parse_json(br#"{"First Name":"Ada","active":true,"score":42}"#, &ResourceLimits::DEFAULT)
-            .unwrap();
+    let single_obj = MailMergeDataset::parse_json(
+        br#"{"First Name":"Ada","active":true,"score":42}"#,
+        &ResourceLimits::DEFAULT,
+    )
+    .unwrap();
     assert_eq!(single_obj.source_kind, MailMergeDataSourceKind::Json);
     assert_eq!(single_obj.rows.len(), 1);
     assert_eq!(single_obj.headers, vec!["First Name", "active", "score"]);
@@ -276,9 +278,8 @@ fn xlsx_parsing_covers_types_sparse_refs_multi_sheet_and_limits() {
     );
     assert_eq!(ds1.rows[1], vec!["Grace", "false", "", "42", ""]);
 
-    let ds2 =
-        MailMergeDataset::parse_xlsx(&xlsx_bytes, Some("Orders"), &ResourceLimits::DEFAULT)
-            .unwrap();
+    let ds2 = MailMergeDataset::parse_xlsx(&xlsx_bytes, Some("Orders"), &ResourceLimits::DEFAULT)
+        .unwrap();
     assert_eq!(ds2.headers, vec!["Order ID", "", "Paid"]);
     assert_eq!(ds2.rows, vec![vec!["ORD-100", "", "true"]]);
 

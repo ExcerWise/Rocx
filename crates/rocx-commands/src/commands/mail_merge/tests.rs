@@ -537,7 +537,10 @@ fn odbc_commands_enforce_policy_validation_and_opt_in_feature_gate() {
             json!({ "connectionString": "   " }),
         ))
         .unwrap_err();
-    assert!(matches!(err_empty, crate::error::CommandError::BadRequest(_)));
+    assert!(matches!(
+        err_empty,
+        crate::error::CommandError::BadRequest(_)
+    ));
 
     // Unsafe query rejected
     let err_sql = session

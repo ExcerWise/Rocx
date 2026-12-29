@@ -606,11 +606,24 @@ fn import_warnings_banner_exposes_details_button_beside_dismiss() {
             part: Some("word/document.xml".to_owned()),
             message: "Unsupported SmartArt converted".to_owned(),
         });
+    for kind in [ImportWarningKind::Truncated, ImportWarningKind::Repair] {
+        ws.session
+            .lifecycle_mut()
+            .import_warnings
+            .push(ImportWarning {
+                kind,
+                part: None,
+                message: "word/diagnostic.xml".into(),
+            });
+    }
     let banners = collect_document_banners(&ws, &[]);
     let warn_banner = banners
         .iter()
         .find(|b| b.kind == BannerKind::ImportWarnings)
         .expect("import warnings banner");
+    assert!(warn_banner.message.contains("incomplete"));
+    assert!(!warn_banner.message.contains("SmartArt") && !warn_banner.message.contains("word/"));
+    assert_eq!(ws.session.lifecycle().import_warnings.len(), 3);
     assert!(warn_banner.dismissible);
     assert_eq!(
         warn_banner.primary_action.as_ref().map(|a| a.slot_id),

@@ -354,9 +354,16 @@ fn zip_reader_accepts_exact_length_entry_with_stale_or_zero_crc32() {
     }
 
     // Mismatched declared uncompressed size + bad CRC-32 must still fail.
-    let mut bad_size =
-        build_single_entry_zip("word/media/image1.png", payload, CompressionMethod::Deflated);
-    patch_uncompressed_size_in_zip(&mut bad_size, payload.len() as u32, (payload.len() + 10) as u32);
+    let mut bad_size = build_single_entry_zip(
+        "word/media/image1.png",
+        payload,
+        CompressionMethod::Deflated,
+    );
+    patch_uncompressed_size_in_zip(
+        &mut bad_size,
+        payload.len() as u32,
+        (payload.len() + 10) as u32,
+    );
     patch_crc32_in_zip(&mut bad_size, 0xDEAD_BEEF);
     assert!(matches!(
         read_zip_bounded(&bad_size, &ResourceLimits::DEFAULT),

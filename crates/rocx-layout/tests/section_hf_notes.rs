@@ -2406,15 +2406,29 @@ fn pg_num_type_start_zero_preserves_zero_for_title_pg_and_non_title_pg() {
             </w:sectPr>
         </w:body></w:document>"#
     );
-    let pkg = build_pkg_with_extras(&doc_title_pg, &default_styles(), &default_settings(""), &extras);
+    let pkg = build_pkg_with_extras(
+        &doc_title_pg,
+        &default_styles(),
+        &default_settings(""),
+        &extras,
+    );
     let layout = layout_pkg(&pkg);
     assert_eq!(layout.pages.len(), 3);
     assert_eq!(layout.pages[0].display_page_number, 0);
     assert_eq!(layout.pages[1].display_page_number, 1);
     assert_eq!(layout.pages[2].display_page_number, 2);
-    assert!(blocks_contain_text(&layout.pages[0].footers[0].blocks, "Cover"));
-    assert!(blocks_contain_text(&layout.pages[1].footers[0].blocks, "Page 1"));
-    assert!(blocks_contain_text(&layout.pages[2].footers[0].blocks, "Page 2"));
+    assert!(blocks_contain_text(
+        &layout.pages[0].footers[0].blocks,
+        "Cover"
+    ));
+    assert!(blocks_contain_text(
+        &layout.pages[1].footers[0].blocks,
+        "Page 1"
+    ));
+    assert!(blocks_contain_text(
+        &layout.pages[2].footers[0].blocks,
+        "Page 2"
+    ));
 
     // Without titlePg: page 1 evaluates PAGE as "0", page 2 as "1".
     let doc_no_title = format!(
@@ -2447,6 +2461,12 @@ fn pg_num_type_start_zero_preserves_zero_for_title_pg_and_non_title_pg() {
     assert_eq!(layout2.pages.len(), 2);
     assert_eq!(layout2.pages[0].display_page_number, 0);
     assert_eq!(layout2.pages[1].display_page_number, 1);
-    assert!(blocks_contain_text(&layout2.pages[0].footers[0].blocks, "Page 0"));
-    assert!(blocks_contain_text(&layout2.pages[1].footers[0].blocks, "Page 1"));
+    assert!(blocks_contain_text(
+        &layout2.pages[0].footers[0].blocks,
+        "Page 0"
+    ));
+    assert!(blocks_contain_text(
+        &layout2.pages[1].footers[0].blocks,
+        "Page 1"
+    ));
 }

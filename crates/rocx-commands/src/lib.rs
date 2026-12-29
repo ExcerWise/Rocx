@@ -19,6 +19,7 @@ pub mod session;
 pub mod slots;
 pub mod word_count;
 
+pub use crate::error::CommandError;
 pub use clipboard::{
     ClipboardPayload, PasteMode, export_selection_to_clipboard, import_clipboard_payload,
 };
@@ -46,9 +47,7 @@ pub use control::{
     ControlClient, ControlResponse, ControlServer, ControlServerConfig, RemoteCanExecuteState,
     is_non_idempotent_command,
 };
-pub use crate::error::CommandError;
 pub use host::{DocumentHost, HeadlessDocumentHost, HostClient, HostInbox, QueuedDocumentHost};
-pub use policy::{AuditEvent, AuditEventKind, AuditSink, SessionPolicy};
 pub use keymap::{
     CustomKeymap, DEFAULT_SHORTCUTS, EffectiveShortcutEntry, KeyCode, KeyModifiers, KeyPlatform,
     MAX_CUSTOM_SHORTCUTS, ShortcutBinding, ShortcutConflict, ShortcutKeyChord, ShortcutOverride,
@@ -65,6 +64,7 @@ pub use limits::{
     MAX_QUERY_TEXT_CHARS, MAX_REDACTION_MARKS, MAX_REQUEST_ID_BYTES, MAX_SEEN_REQUEST_IDS,
     MAX_SELECTED_TEXT_CHARS, MAX_ZOOM, MIN_ZOOM,
 };
+pub use policy::{AuditEvent, AuditEventKind, AuditSink, SessionPolicy};
 pub use rocx_contracts::{
     DocumentCoreProperties, DocumentViewMode, EditorMode, FindMatchMode, FindScope, GridConfig,
     PageSpreadMode, PaneDockSide, PrintPreviewGrid, RulerTabAlignment, UiScale, UiThemePreference,

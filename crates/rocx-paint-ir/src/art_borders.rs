@@ -48,16 +48,15 @@ fn classify_art_border(style_lc: &str) -> Option<ArtBorderMotif> {
             Some(ArtBorderMotif::Stars)
         }
         "hearts" | "heartsgray" | "heartballoon" => Some(ArtBorderMotif::Hearts),
-        "trees" | "christmas" | "christmastrees" | "palmsblack" | "palms"
-        | "christmaswreath" | "holly" => Some(ArtBorderMotif::Trees),
-        "flowers" | "flowersmodern1" | "flowersmodern2" | "flowersteacup"
-        | "flowersblockprint" | "poinsettias" | "pansy" | "roses" | "butterflies" => {
-            Some(ArtBorderMotif::Flowers)
-        }
+        "trees" | "christmas" | "christmastrees" | "palmsblack" | "palms" | "christmaswreath"
+        | "holly" => Some(ArtBorderMotif::Trees),
+        "flowers" | "flowersmodern1" | "flowersmodern2" | "flowersteacup" | "flowersblockprint"
+        | "poinsettias" | "pansy" | "roses" | "butterflies" => Some(ArtBorderMotif::Flowers),
         "mapleleaf" | "mapleleaves" | "maplemuffins" => Some(ArtBorderMotif::MapleLeaf),
-        "confetti" | "confettistreamers" | "confettiwhite" | "confettioutline"
-        | "firecrackers" | "partyfavor" | "balloons3colors" | "balloonshotair"
-        | "icecreamcones" => Some(ArtBorderMotif::Confetti),
+        "confetti" | "confettistreamers" | "confettiwhite" | "confettioutline" | "firecrackers"
+        | "partyfavor" | "balloons3colors" | "balloonshotair" | "icecreamcones" => {
+            Some(ArtBorderMotif::Confetti)
+        }
         "cake" | "cakeslice" => Some(ArtBorderMotif::CakeSlice),
         "lightning" => Some(ArtBorderMotif::Lightning),
         "earth" => Some(ArtBorderMotif::Earth),
@@ -133,7 +132,15 @@ pub(crate) fn paint_art_border_edge(
         } else {
             r.y0 + (idx as f64 + 0.5) * step
         };
-        paint_motif_tile(motif, idx, Point::new(cx, cy), half_t, is_horiz, color, list);
+        paint_motif_tile(
+            motif,
+            idx,
+            Point::new(cx, cy),
+            half_t,
+            is_horiz,
+            color,
+            list,
+        );
     }
     true
 }
@@ -200,8 +207,14 @@ fn paint_apple_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayLis
     });
     let mut leaf = BezPath::new();
     leaf.move_to((c.x, c.y - half * 0.45));
-    leaf.quad_to((c.x + half * 0.35, c.y - half * 0.95), (c.x + half * 0.55, c.y - half * 0.65));
-    leaf.quad_to((c.x + half * 0.25, c.y - half * 0.45), (c.x, c.y - half * 0.45));
+    leaf.quad_to(
+        (c.x + half * 0.35, c.y - half * 0.95),
+        (c.x + half * 0.55, c.y - half * 0.65),
+    );
+    leaf.quad_to(
+        (c.x + half * 0.25, c.y - half * 0.45),
+        (c.x, c.y - half * 0.45),
+    );
     leaf.close_path();
     list.push(DisplayCommand::FillPath {
         path: leaf,
@@ -274,8 +287,12 @@ fn paint_flower_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayLi
     let dist = half * 0.48;
     for k in 0..6 {
         let ang = k as f64 * std::f64::consts::FRAC_PI_3;
-        let petal = Ellipse::new((c.x + dist * ang.cos(), c.y + dist * ang.sin()), (pr, pr), 0.0)
-            .to_path(0.2);
+        let petal = Ellipse::new(
+            (c.x + dist * ang.cos(), c.y + dist * ang.sin()),
+            (pr, pr),
+            0.0,
+        )
+        .to_path(0.2);
         list.push(DisplayCommand::FillPath { path: petal, color });
     }
     let center = Ellipse::new(c, (half * 0.25, half * 0.25), 0.0).to_path(0.2);
@@ -486,7 +503,13 @@ fn paint_moon_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList
     list.push(DisplayCommand::FillPath { path: p, color });
 }
 
-fn paint_tribal_tile(c: Point, half: f64, is_horiz: bool, color: Rgba8, list: &mut PageDisplayList) {
+fn paint_tribal_tile(
+    c: Point,
+    half: f64,
+    is_horiz: bool,
+    color: Rgba8,
+    list: &mut PageDisplayList,
+) {
     let mut p = BezPath::new();
     p.move_to((c.x - half * 0.8, c.y - half * 0.7));
     p.line_to((c.x, c.y));
@@ -524,7 +547,12 @@ fn paint_polka_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayLis
 }
 
 fn paint_clip_tile(c: Point, half: f64, is_horiz: bool, color: Rgba8, list: &mut PageDisplayList) {
-    let r = Rect::new(c.x - half * 0.7, c.y - half * 0.4, c.x + half * 0.7, c.y + half * 0.4);
+    let r = Rect::new(
+        c.x - half * 0.7,
+        c.y - half * 0.4,
+        c.x + half * 0.7,
+        c.y + half * 0.4,
+    );
     list.push(DisplayCommand::StrokePath {
         path: orient_tile_path(r.to_path(0.1), c, is_horiz),
         color,
@@ -546,7 +574,10 @@ fn paint_lightning_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDispla
     p.line_to((c.x + half * 0.55, c.y - half * 0.1));
     p.line_to((c.x + half * 0.05, c.y - half * 0.1));
     p.close_path();
-    list.push(DisplayCommand::FillPath { path: p, color: bolt_rgba });
+    list.push(DisplayCommand::FillPath {
+        path: p,
+        color: bolt_rgba,
+    });
 }
 
 fn paint_earth_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList) {
@@ -556,7 +587,10 @@ fn paint_earth_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayLis
         color
     };
     let globe = Ellipse::new(c, (half * 0.85, half * 0.85), 0.0).to_path(0.2);
-    list.push(DisplayCommand::FillPath { path: globe, color: ocean });
+    list.push(DisplayCommand::FillPath {
+        path: globe,
+        color: ocean,
+    });
     let mut grid = BezPath::new();
     grid.move_to((c.x - half * 0.8, c.y));
     grid.line_to((c.x + half * 0.8, c.y));
@@ -606,17 +640,29 @@ fn paint_cake_slice_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDispl
     p.line_to((c.x + half * 0.8, c.y - half * 0.35));
     p.close_path();
     list.push(DisplayCommand::FillPath { path: p, color });
-    let berry = Ellipse::new((c.x + half * 0.35, c.y - half * 0.55), (half * 0.22, half * 0.22), 0.0)
-        .to_path(0.2);
+    let berry = Ellipse::new(
+        (c.x + half * 0.35, c.y - half * 0.55),
+        (half * 0.22, half * 0.22),
+        0.0,
+    )
+    .to_path(0.2);
     list.push(DisplayCommand::FillPath {
         path: berry,
         color: Rgba8::rgb(0xDC, 0x26, 0x26),
     });
 }
 
-fn paint_gradient_tile(c: Point, half: f64, is_horiz: bool, color: Rgba8, list: &mut PageDisplayList) {
+fn paint_gradient_tile(
+    c: Point,
+    half: f64,
+    is_horiz: bool,
+    color: Rgba8,
+    list: &mut PageDisplayList,
+) {
     for band in 0..3 {
-        let a = (((3 - band) as f32 / 3.0) * f32::from(color.a)).round().clamp(30.0, 255.0) as u8;
+        let a = (((3 - band) as f32 / 3.0) * f32::from(color.a))
+            .round()
+            .clamp(30.0, 255.0) as u8;
         let band_rgba = Rgba8::rgba(color.r, color.g, color.b, a);
         let y0 = c.y - half * 0.75 + band as f64 * (half * 0.5);
         let r = Rect::new(c.x - half * 0.85, y0, c.x + half * 0.85, y0 + half * 0.42);

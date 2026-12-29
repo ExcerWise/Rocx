@@ -32,7 +32,9 @@ fn build_pkg_with_numbering(
     numbering_xml: Option<&str>,
 ) -> OoxmlPackage {
     let num_ct = if numbering_xml.is_some() {
-        format!(r#"<Override PartName="/word/numbering.xml" ContentType="{CONTENT_TYPE_NUMBERING}"/>"#)
+        format!(
+            r#"<Override PartName="/word/numbering.xml" ContentType="{CONTENT_TYPE_NUMBERING}"/>"#
+        )
     } else {
         String::new()
     };
@@ -259,7 +261,10 @@ fn japanese_tbrl_section_wraps_columns_right_to_left_with_mixed_upright_cjk_and_
         }
     }
     assert!(saw_upright, "expected upright CJK run in tbRl paragraph");
-    assert!(saw_rotated_cw, "expected RotatedCw90 Latin run in tbRl paragraph");
+    assert!(
+        saw_rotated_cw,
+        "expected RotatedCw90 Latin run in tbRl paragraph"
+    );
 
     // Verify vertical hit-testing, caret geometry, and selection rectangles on vertical column.
     let top_hit = hit_test(
@@ -287,7 +292,10 @@ fn japanese_tbrl_section_wraps_columns_right_to_left_with_mixed_upright_cjk_and_
         "vertical caret must be a horizontal bar across the column: {caret:?}"
     );
     let sel = selection_rects(&layout, &top_hit.position, &bot_hit.position);
-    assert!(!sel.is_empty(), "expected non-empty vertical selection rects");
+    assert!(
+        !sel.is_empty(),
+        "expected non-empty vertical selection rects"
+    );
     assert!(sel[0].rect.height() > sel[0].rect.width());
 }
 
@@ -478,12 +486,18 @@ fn drawingml_bodypr_vert_renders_vertical_textbox_and_anchor_centering() {
     let l_wordart = extract_txbx_line(paras[3]);
 
     assert_eq!(l_eavert.vertical_mode, VerticalLayoutMode::VerticalUax50Rl);
-    assert_eq!(l_vert.vertical_mode, VerticalLayoutMode::VerticalRotatedCwRl);
+    assert_eq!(
+        l_vert.vertical_mode,
+        VerticalLayoutMode::VerticalRotatedCwRl
+    );
     assert_eq!(
         l_vert270.vertical_mode,
         VerticalLayoutMode::VerticalRotatedCcwLr
     );
-    assert_eq!(l_wordart.vertical_mode, VerticalLayoutMode::StackedUprightLr);
+    assert_eq!(
+        l_wordart.vertical_mode,
+        VerticalLayoutMode::StackedUprightLr
+    );
     assert_eq!(
         l_vert.runs[0].vertical_orientation,
         VerticalRunOrientation::RotatedCw90
@@ -604,7 +618,10 @@ fn vertical_caret_empty_btlr_and_spacer_hit_test() {
     let paras = collect_page_paragraphs(&layout.pages[0]);
     let empty_btlr = paras[0];
     assert!(empty_btlr.lines.is_empty());
-    assert_eq!(empty_btlr.vertical_mode, VerticalLayoutMode::VerticalRotatedCcwLr);
+    assert_eq!(
+        empty_btlr.vertical_mode,
+        VerticalLayoutMode::VerticalRotatedCcwLr
+    );
 
     let caret = caret_at(
         &layout,
@@ -864,7 +881,6 @@ fn vertical_list_markers_and_formatting_marks_transform_cleanly() {
     }
 }
 
-
 #[test]
 fn mixed_flow_btlr_after_horizontal_and_tbrl_stays_within_col_bottom() {
     let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
@@ -881,8 +897,8 @@ fn mixed_flow_btlr_after_horizontal_and_tbrl_stays_within_col_bottom() {
     );
     let pkg = build_pkg_with_numbering(&doc, &styles, None);
     let measurer = bundled_measurer();
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
-        .expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
 
     assert!(!layout.pages.is_empty());
     for page in layout.pages.iter() {
@@ -974,8 +990,8 @@ fn horizontal_table_cell_vertical_para_override_and_split_vmerge_vertical_slicin
     );
     let pkg = build_pkg_with_numbering(&doc, &styles, None);
     let measurer = bundled_measurer();
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
-        .expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
 
     let BlockBox::Table(t1) = &layout.pages[0].columns[0].blocks[0] else {
         panic!("expected Table 1 on page 0");
@@ -1035,13 +1051,13 @@ fn horizontal_table_cell_vertical_para_override_and_split_vmerge_vertical_slicin
             _ => None,
         })
         .expect("Table 2 continuation fragment on page 1");
-    let total_vmerge_blocks: usize = vmerge_p0_cell.blocks.len() + p1_tbl2.rows[0].cells[0].blocks.len();
+    let total_vmerge_blocks: usize =
+        vmerge_p0_cell.blocks.len() + p1_tbl2.rows[0].cells[0].blocks.len();
     assert_eq!(
         total_vmerge_blocks, 3,
         "expected all 3 paragraphs (1 vertical band + 2 horizontal) across split vMerge cell fragments"
     );
 }
-
 
 #[test]
 fn mixed_flow_aligned_and_indented_btlr_and_tbrl_subbands_stay_bounded() {
@@ -1065,8 +1081,8 @@ fn mixed_flow_aligned_and_indented_btlr_and_tbrl_subbands_stay_bounded() {
     );
     let pkg = build_pkg_with_numbering(&doc, &styles, None);
     let measurer = bundled_measurer();
-    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
-        .expect("layout");
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
 
     assert!(
         layout.pages.len() >= 2,
@@ -1096,7 +1112,11 @@ fn mixed_flow_aligned_and_indented_btlr_and_tbrl_subbands_stay_bounded() {
     let p0_paras = collect_page_paragraphs(&layout.pages[0]);
     let horz_bottom = p0_paras[17].content_rect.y1;
     let col_bottom = layout.pages[0].content_rect.y1;
-    assert!(p0_paras.len() >= 22, "expected horz + aligned btLr + tbRl paras on page 0, got {}", p0_paras.len());
+    assert!(
+        p0_paras.len() >= 22,
+        "expected horz + aligned btLr + tbRl paras on page 0, got {}",
+        p0_paras.len()
+    );
 
     let bt_right = p0_paras[18];
     let bt_center = p0_paras[19];

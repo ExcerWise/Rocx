@@ -1465,7 +1465,11 @@ fn table_cell_ins_del_merge_render_across_markup_modes_and_filters() {
             </w:tbl>
         </w:body></w:document>"#
     );
-    let pkg = build_pkg(&doc, &default_styles(), &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#));
+    let pkg = build_pkg(
+        &doc,
+        &default_styles(),
+        &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#),
+    );
     let measurer = bundled_measurer();
 
     let run = |mode: MarkupViewMode, filter: MarkupFilter| {
@@ -1487,7 +1491,12 @@ fn table_cell_ins_del_merge_render_across_markup_modes_and_filters() {
     let no_tbl = page_tables(&no_markup, 0)[0];
     assert_eq!(no_tbl.rows[0].cells.len(), 2);
     assert_eq!(no_tbl.rows[0].cells[0].row_span, 2);
-    assert!(no_tbl.rows[0].cells.iter().all(|c| c.revision_decoration.is_none()));
+    assert!(
+        no_tbl.rows[0]
+            .cells
+            .iter()
+            .all(|c| c.revision_decoration.is_none())
+    );
 
     // Original excludes cellIns, restores cellDel, and restores vMergeOrig (unmerged row 0)
     let orig = run(MarkupViewMode::Original, MarkupFilter::default());
@@ -1535,7 +1544,9 @@ fn table_cell_ins_del_merge_render_across_markup_modes_and_filters() {
 
 #[test]
 fn tracked_2x2_table_merge_projects_clean_grid_and_content_across_all_modes_and_round_trip() {
-    use rocx_store::{StoryScope, TransactionOptions, TreeDocOp, TreePackageStore, validate_package_invariants};
+    use rocx_store::{
+        StoryScope, TransactionOptions, TreeDocOp, TreePackageStore, validate_package_invariants,
+    };
 
     let doc = format!(
         r#"<w:document xmlns:w="{WML_NS}"><w:body>
@@ -1552,7 +1563,11 @@ fn tracked_2x2_table_merge_projects_clean_grid_and_content_across_all_modes_and_
             </w:tbl>
         </w:body></w:document>"#
     );
-    let pkg = build_pkg(&doc, &default_styles(), &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:trackRevisions/></w:settings>"#));
+    let pkg = build_pkg(
+        &doc,
+        &default_styles(),
+        &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:trackRevisions/></w:settings>"#),
+    );
     let mut store = TreePackageStore::new(pkg);
     let tbl_id = store.body().index().tables()[0];
     let tbl_el = store.package().main_part().root.children[0]

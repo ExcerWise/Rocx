@@ -112,6 +112,10 @@ impl HelpTarget {
             Self::Qat => Some("/ui/qat/".to_owned()),
             Self::StatusBar => Some("/ui/status-bar/".to_owned()),
             Self::Panel(panel) => panel_slug(panel).map(|slug| format!("/ui/pane/{slug}/")),
+            Self::Dialog(ActiveDialog::LibraryBatchRename | ActiveDialog::RenameWorkspace) => {
+                Self::Workspace(WorkspaceHelpRegion::DocumentLibrary).route()
+            }
+            Self::Dialog(ActiveDialog::EditionAction) => Self::HowTo.route(),
             Self::Dialog(dialog) => dialog_slug(dialog).map(|slug| format!("/ui/dialog/{slug}/")),
             Self::Workspace(region) => Some(format!("/ui/workspace/{}/", region.slug())),
         }

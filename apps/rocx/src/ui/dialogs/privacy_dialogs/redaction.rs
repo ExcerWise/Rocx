@@ -3,17 +3,19 @@ use super::*;
 pub(super) fn format_redaction_mark_label(mark: &RedactionMark, cat: &Catalog) -> String {
     let target_desc = match &mark.target {
         RedactionTarget::ParagraphRange {
+            paragraph_id,
             utf16_start,
             utf16_end,
             ..
         } => {
             let start_str = utf16_start.to_string();
             let end_str = utf16_end.to_string();
-            fmt_key(
+            let span = fmt_key(
                 cat,
                 "dialogs.redaction.markTextSpan",
                 &[("start", &start_str), ("end", &end_str)],
-            )
+            );
+            format!("¶{} · {span}", paragraph_id.0)
         }
         RedactionTarget::BlockNode { node_id, .. } => {
             let id_str = node_id.0.to_string();
@@ -21,11 +23,13 @@ pub(super) fn format_redaction_mark_label(mark: &RedactionMark, cat: &Catalog) -
         }
         RedactionTarget::PageRect {
             page_index,
+            x_pt,
+            y_pt,
             width_pt,
             height_pt,
             ..
         } => format!(
-            "{} {} ({width_pt:.0}×{height_pt:.0} pt)",
+            "{} {} ({x_pt:.0}, {y_pt:.0} · {width_pt:.0}×{height_pt:.0} pt)",
             cat.translate("dialogs.redaction.areaPage"),
             page_index + 1
         ),
@@ -262,7 +266,7 @@ pub(super) fn build_redaction_marks_list(
             .into_any_element();
     }
 
-    for mark in st.marks.iter().take(12) {
+    for mark in &st.marks {
         let mark_id = mark.id;
         let w_rm = weak.clone();
         let rm_btn_id: SharedString = format!("dlg-redact-rm-{mark_id}").into();
@@ -287,6 +291,11 @@ pub(super) fn build_redaction_marks_list(
                         .ghost()
                         .xsmall()
                         .icon(lucide_15_icon(IconName::Trash))
+                        .accessibility_label(format!(
+                            "{} #{}",
+                            cat.translate("dialogs.redaction.removeMark"),
+                            mark_id
+                        ))
                         .tooltip(cat.translate("dialogs.redaction.removeMark"))
                         .on_click(move |_, _, app| {
                             let _ = w_rm.update(app, |view, cx| {
@@ -300,23 +309,7 @@ pub(super) fn build_redaction_marks_list(
                 ),
         );
     }
-    if let Some(overflow) = redaction_marks_overflow_label(st.marks.len(), cat) {
-        col = col.child(
-            gpui_kit::div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .px_2p5()
-                .child(overflow),
-        );
-    }
     col.into_any_element()
-}
-
-pub(super) fn redaction_marks_overflow_label(total_marks: usize, cat: &Catalog) -> Option<String> {
-    (total_marks > 12).then(|| {
-        let count_str = (total_marks - 12).to_string();
-        fmt_key(cat, "dialogs.redaction.moreMarks", &[("count", &count_str)])
-    })
 }
 
 pub(super) fn redaction_compact_field(
@@ -469,6 +462,25 @@ pub(in super::super) fn build_redaction_dialog(
         items.push(err);
     }
 
+    let can_apply = match ws.state.session.redaction_eligibility() {
+        Ok((enabled, areas, nodes)) => {
+            if (areas > 0 || nodes > 0)
+                && let Some(message) = info_banner(
+                    Some(&super::privacy::exclusions(cat, areas as u64, nodes as u64)),
+                    cx,
+                )
+            {
+                items.insert(0, message);
+            }
+            enabled
+        }
+        Err(err) => {
+            if let Some(message) = error_banner(Some(&err.to_string()), cx) {
+                items.insert(0, message);
+            }
+            false
+        }
+    };
     let w_apply = weak.clone();
     let w_export = weak.clone();
     let w_close = weak;
@@ -493,7 +505,7 @@ pub(in super::super) fn build_redaction_dialog(
         .child(
             Button::new("dlg-redact-apply-doc")
                 .outline()
-                .disabled(st.marks.is_empty())
+                .disabled(!can_apply)
                 .icon(lucide_15_icon(IconName::ShieldAlert))
                 .label(cat.translate("dialogs.redaction.applyToDocument"))
                 .on_click(move |_, _, app| {
@@ -521,5 +533,11 @@ pub(in super::super) fn build_redaction_dialog(
         )
         .into_any_element();
 
-    (items, footer)
+    (
+        vec![super::super::scrollable_dialog_body(
+            "redaction-list",
+            items,
+        )],
+        footer,
+    )
 }

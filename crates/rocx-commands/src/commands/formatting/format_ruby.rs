@@ -564,9 +564,9 @@ pub(super) fn parse_font_size_str_pt(raw: &str) -> Result<f64, CommandError> {
         .map_or(trimmed.len(), |idx| idx + 1);
     let num_part = trimmed[..unit_start].trim().replace(',', ".");
     let unit_part = trimmed[unit_start..].trim().to_ascii_lowercase();
-    let val = num_part.parse::<f64>().map_err(|_| {
-        CommandError::BadRequest(format!("invalid font size `{trimmed}`"))
-    })?;
+    let val = num_part
+        .parse::<f64>()
+        .map_err(|_| CommandError::BadRequest(format!("invalid font size `{trimmed}`")))?;
     if !val.is_finite() {
         return Err(CommandError::BadRequest(
             "font size must be finite".to_owned(),
@@ -602,9 +602,9 @@ fn opt_font_size_value_pt(
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Number(n)) => {
-            let v = n.as_f64().ok_or_else(|| {
-                CommandError::BadRequest(format!("invalid numeric `{key}`"))
-            })?;
+            let v = n
+                .as_f64()
+                .ok_or_else(|| CommandError::BadRequest(format!("invalid numeric `{key}`")))?;
             Ok(Some(v))
         }
         Some(Value::String(s)) => parse_font_size_str_pt(s).map(Some),

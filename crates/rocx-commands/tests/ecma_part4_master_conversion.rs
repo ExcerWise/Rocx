@@ -68,8 +68,8 @@ fn ecma_part4_master_conversion() {
     let fixture_bytes = std::fs::read(&fixture_path).expect("read ECMA Part 4");
     let (pkg, _) = OoxmlPackage::from_bytes(&fixture_bytes, &ResourceLimits::ELEVATED)
         .expect("parse ECMA Part 4");
-    let mut session =
-        EditorSession::from_package(pkg, Some(fixture_path.clone()), cfg).expect("open ECMA Part 4");
+    let mut session = EditorSession::from_package(pkg, Some(fixture_path.clone()), cfg)
+        .expect("open ECMA Part 4");
     eprintln!("opened ECMA Part 4 in {:?}", t_open.elapsed());
 
     let t_assess = Instant::now();
@@ -147,7 +147,10 @@ fn ecma_part4_master_conversion() {
         ))
         .expect("execute master.convertToMaster");
     eprintln!("converted ECMA Part 4 in {:?}", t_convert.elapsed());
-    assert!(!outcome.changed, "conversion must not mutate active session");
+    assert!(
+        !outcome.changed,
+        "conversion must not mutate active session"
+    );
 
     let meta_after = std::fs::metadata(&fixture_path).expect("stat fixture after");
     assert_eq!(meta_after.len(), orig_len, "fixture byte length changed");
@@ -198,7 +201,10 @@ fn ecma_part4_master_conversion() {
             link.target_path
         );
         let sub_bytes = std::fs::read(sub_path).expect("read generated subdocument");
-        eprintln!("  chapter[{idx:02}]: {file_name} -> {} bytes", sub_bytes.len());
+        eprintln!(
+            "  chapter[{idx:02}]: {file_name} -> {} bytes",
+            sub_bytes.len()
+        );
         assert!(
             (sub_bytes.len() as u64) < orig_len,
             "subdocument {idx} ({} bytes) must be strictly smaller than source ({orig_len} bytes)",
@@ -257,9 +263,7 @@ fn ecma_part4_master_conversion() {
     let t_sub_layout = Instant::now();
     let mut sub_sess = EditorSession::from_package(smallest_pkg, None, SessionConfig::default())
         .expect("session for smallest subdoc");
-    let sub_layout = sub_sess
-        .ensure_layout()
-        .expect("layout smallest subdoc");
+    let sub_layout = sub_sess.ensure_layout().expect("layout smallest subdoc");
     eprintln!(
         "laid out smallest chapter `{smallest_name}` ({smallest_len} bytes, {} pages) in {:?}",
         sub_layout.pages.len(),

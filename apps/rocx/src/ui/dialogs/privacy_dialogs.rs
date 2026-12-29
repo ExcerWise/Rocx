@@ -29,6 +29,7 @@ use crate::ui::slot_widgets::lucide_15_icon;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PrivacyInspectorDialogState {
     pub report: PrivacyAuditReport,
+    pub review_confirmation: Option<bool>,
     pub scrub: PrivacyScrubOptions,
     pub last_scrub_report: Option<PrivacyScrubReport>,
     pub status_message: Option<String>,
@@ -36,8 +37,19 @@ pub struct PrivacyInspectorDialogState {
 }
 
 impl PrivacyInspectorDialogState {
-    /// Builds inspector state directly from a `PrivacyAuditReport`, pre-checking categories that
-    /// have detected metadata or history findings.
+    #[must_use]
+    pub fn has_selection(&self) -> bool {
+        let o = &self.scrub;
+        o.strip_core_properties
+            || o.strip_app_properties
+            || o.strip_custom_properties
+            || o.strip_comments
+            || o.accept_and_strip_revisions
+            || o.strip_rsids
+            || o.strip_printer_and_author_settings
+            || o.strip_image_metadata
+    }
+
     #[must_use]
     pub fn from_report(report: PrivacyAuditReport) -> Self {
         let scrub = PrivacyScrubOptions {
@@ -46,8 +58,8 @@ impl PrivacyInspectorDialogState {
                 || report.last_saved_by.is_some(),
             strip_app_properties: report.company.is_some(),
             strip_custom_properties: report.custom_property_count > 0,
-            strip_comments: report.comment_count > 0,
-            accept_and_strip_revisions: report.revision_count > 0,
+            strip_comments: false,
+            accept_and_strip_revisions: false,
             strip_rsids: report.rsid_count > 0,
             strip_printer_and_author_settings: report.has_printer_settings
                 || report.people_count > 0,
@@ -58,6 +70,7 @@ impl PrivacyInspectorDialogState {
         Self {
             report,
             scrub,
+            review_confirmation: None,
             last_scrub_report: None,
             status_message: None,
             validation_error: None,
@@ -265,6 +278,9 @@ impl RedactionDialogState {
     }
 }
 
+#[cfg(test)]
+pub(super) mod privacy;
+#[cfg(not(test))]
 mod privacy;
 pub(crate) use self::privacy::apply_picked_redacted_pdf_path;
 use self::privacy::execute_apply_redactions_command;
@@ -276,8 +292,6 @@ pub(super) use self::privacy::{
 
 mod redaction;
 pub(super) use self::redaction::build_redaction_dialog;
-#[cfg(test)]
-use self::redaction::redaction_marks_overflow_label;
 
 struct PrivacyFindingRowSpec {
     id: &'static str,

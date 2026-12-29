@@ -24,6 +24,34 @@ pub(crate) fn prepare_find_replace_state_on_open(
     host.find_replace.prepare_for_dialog_open(replace, session);
 }
 
+pub(super) fn sync_find_replace_from_navigation(ws: &mut AppWorkspaceView, replace: bool) {
+    let from_navigation = ws.state.chrome.active_panel == crate::state::ActivePanel::Navigation
+        && ws.nav_tab == crate::ui::NavigationTabKind::Find
+        && !ws.find_query.is_empty()
+        && ws.dialog_host.pending_preserve_dialog.is_none();
+    prepare_find_replace_state_on_open(&mut ws.dialog_host, replace, &ws.state.session);
+    let fr = &mut ws.dialog_host.find_replace;
+    if from_navigation {
+        fr.find_text.clone_from(&ws.find_query);
+        fr.match_case = ws.find_match_case;
+        fr.match_mode = ws.find_match_mode;
+        fr.whole_word = ws.find_whole_word;
+        fr.comment_author.clear();
+        fr.set_scope(if ws.find_search_comments {
+            rocx_commands::FindScope::DocumentAndComments
+        } else {
+            rocx_commands::FindScope::ActiveStory
+        });
+        fr.clear_format_filters();
+    }
+    fr.normalize_review_scope(
+        ws.state
+            .chrome
+            .feature_visibility
+            .is_enabled(crate::feature_groups::FeatureGroup::Reviewing),
+    );
+}
+
 pub(super) fn prepare_find_replace_dialog(
     ws: &mut AppWorkspaceView,
     replace: bool,
@@ -31,7 +59,7 @@ pub(super) fn prepare_find_replace_dialog(
     cx: &mut Context<AppWorkspaceView>,
 ) -> Option<&'static str> {
     let cat = catalog(ws.state.session.locale());
-    prepare_find_replace_state_on_open(&mut ws.dialog_host, replace, &ws.state.session);
+    sync_find_replace_from_navigation(ws, replace);
     let fr = &ws.dialog_host.find_replace;
     let fq = fr.find_text.clone();
     let rq = fr.replace_text.clone();
@@ -572,6 +600,9 @@ pub(super) fn cancel_pending_prompt_state_for_dialog(
     closed_dialog: ActiveDialog,
     cx: &mut Context<AppWorkspaceView>,
 ) {
+    if closed_dialog == ActiveDialog::RecoveryPrompt {
+        ws.dialog_host.discard_candidate = None;
+    }
     if proofing_templates::should_cancel_unsaved_on_close(closed_dialog)
         && ws.state.chrome.active_dialog == ActiveDialog::UnsavedChangesPrompt
     {
@@ -605,6 +636,7 @@ pub(super) fn cancel_pending_prompt_state_for_dialog(
         && ws.state.chrome.active_dialog == ActiveDialog::ExportLossPrompt
     {
         ws.state.cancel_pending_export_loss();
+        ws.state.pending_lifecycle_action = None;
     }
     if closed_dialog == ActiveDialog::EditionAction {
         ws.pending_edition_panel_callback = None;
@@ -690,6 +722,10 @@ pub(in super::super) fn close_active_modal(
     cx: &mut Context<AppWorkspaceView>,
 ) {
     let closing_dialog = ws.dialog_host.mounted_dialog;
+    if closing_dialog == ActiveDialog::RecoveryPrompt {
+        ws.dialog_host.discard_candidate = None;
+        ws.dialog_host.recovery_error = None;
+    }
     ws.state.chrome.active_dialog = ActiveDialog::None;
     ws.dialog_host.release_print_preview();
     ws.dialog_host.release_smartart_preview();

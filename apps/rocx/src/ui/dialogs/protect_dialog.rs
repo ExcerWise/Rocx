@@ -156,6 +156,12 @@ pub(super) fn build_protect_document_dialog(
         cat.translate("protectDocument.modeHeading"),
         cx,
     ));
+    body.push(
+        div()
+            .text_sm()
+            .child(cat.translate("protectDocument.readable"))
+            .into_any_element(),
+    );
 
     let options = protect_mode_options(cat);
     let radios = options.into_iter().map(|opt| {

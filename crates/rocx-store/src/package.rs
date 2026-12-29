@@ -14,8 +14,8 @@ use crate::opc::{
     ExternalTargetRecord, PackageKind, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
     REL_TYPE_STYLES, RawZipEntry, RelationshipSet, TargetMode, is_modeled_xml_part,
     is_payload_relationship_type, normalize_strict_relationship_types_detecting,
-    parse_content_types, parse_package_relationships,
-    parse_package_relationships_with_conformance, read_zip_bounded, write_zip_deterministic,
+    parse_content_types, parse_package_relationships, parse_package_relationships_with_conformance,
+    read_zip_bounded, write_zip_deterministic,
 };
 use crate::opc_names::{part_name_key, rels_owner_of};
 use crate::package_edit::{
@@ -541,13 +541,12 @@ fn partition_zip_entries(
                         && (!referenced.contains(&entry.key)
                             || entry.key.starts_with("customxml/")) =>
                 {
-                    let label = if entry.key.starts_with("customxml/")
-                        && referenced.contains(&entry.key)
-                    {
-                        "optional customXml part"
-                    } else {
-                        "unreferenced part"
-                    };
+                    let label =
+                        if entry.key.starts_with("customxml/") && referenced.contains(&entry.key) {
+                            "optional customXml part"
+                        } else {
+                            "unreferenced part"
+                        };
                     warnings.push(ImportWarning {
                         kind: ImportWarningKind::UnreadablePart,
                         part: Some(entry.part_id.as_str().to_owned()),
@@ -638,7 +637,9 @@ pub(crate) fn scrub_dropped_rel_refs(
         let filtered_attrs = updated
             .attributes
             .iter()
-            .filter(|a| !(a.namespace == XmlNamespace::Rels && dropped_ids.contains(a.value.as_ref())))
+            .filter(|a| {
+                !(a.namespace == XmlNamespace::Rels && dropped_ids.contains(a.value.as_ref()))
+            })
             .cloned()
             .collect();
         updated = updated.with_attributes(filtered_attrs);

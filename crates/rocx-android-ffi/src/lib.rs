@@ -39,7 +39,8 @@ pub use sandbox_bridge::AndroidSandboxTransport;
 /// Processes one framed `RXSB` v1 sandbox worker request and returns a framed `RXSB` v1 response.
 #[uniffi::export]
 pub fn process_worker_frame(request_frame: Vec<u8>) -> Result<Vec<u8>, AndroidFfiError> {
-    sandbox_bridge::execute_worker_frame_bytes(&request_frame).map_err(AndroidFfiError::invalid_input)
+    sandbox_bridge::execute_worker_frame_bytes(&request_frame)
+        .map_err(AndroidFfiError::invalid_input)
 }
 
 #[cfg(test)]

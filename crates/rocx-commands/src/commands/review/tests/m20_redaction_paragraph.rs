@@ -320,6 +320,8 @@ fn m20_redact_apply_to_document_removes_selected_drawing_and_supports_undo_redo(
     rocx_store::validate_package_invariants(session.package())
         .expect("package invariants remain valid after drawing redaction");
 
+    assert_eq!(session.redaction_eligibility().unwrap(), (false, 0, 1));
+
     // Applying again with the stale drawing mark reports it instead of silently succeeding.
     let second = exec(&mut session, "redact.applyToDocument", json!({}))
         .expect("re-apply with stale drawing mark");

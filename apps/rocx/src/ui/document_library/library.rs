@@ -54,9 +54,7 @@ pub fn render_document_library(props: &DocumentLibraryProps<'_>, cx: &App) -> An
                 .state
                 .edition_hooks
                 .library_bar_labels(&props.state.session),
-            |col, bar_labels| {
-                col.child(render_library_edition_action_bar(props, bar_labels, cx))
-            },
+            |col, bar_labels| col.child(render_library_edition_action_bar(props, bar_labels, cx)),
         )
         .child(search_bar)
         .child(body)
@@ -68,7 +66,12 @@ fn render_library_edition_action_bar(
     labels: rocx_app_core::edition::EditionLibraryBarLabels,
     cx: &App,
 ) -> AnyElement {
-    let has_selection = !props.state.chrome.document_library.selected_paths.is_empty();
+    let has_selection = !props
+        .state
+        .chrome
+        .document_library
+        .selected_paths
+        .is_empty();
     let task_running = props
         .state
         .chrome
@@ -152,12 +155,7 @@ fn render_library_edition_action_bar(
         .border_b_1()
         .border_color(props.tokens.ribbon_border)
         .child(tools_trigger)
-        .child(
-            div()
-                .w(px(1.0))
-                .h(px(16.0))
-                .bg(props.tokens.ribbon_border),
-        );
+        .child(div().w(px(1.0)).h(px(16.0)).bg(props.tokens.ribbon_border));
     if let Some(meta_id) = metadata_id {
         bar = bar.child(
             Button::new("doc-lib-edition-edit-metadata")
@@ -470,9 +468,8 @@ pub(super) fn render_library_search_bar(
                 move |index, win, app| {
                     if let Some(&(value, _)) = opts.statuses.get(index) {
                         let _ = weak.update(app, |view, cx| {
-                            entity.update(cx, |input, cx| {
-                                input.set_value(value.to_owned(), win, cx)
-                            });
+                            entity
+                                .update(cx, |input, cx| input.set_value(value.to_owned(), win, cx));
                             view.schedule_library_search(value.to_owned(), cx);
                         });
                     }
@@ -524,24 +521,20 @@ pub(super) fn render_library_search_bar(
                             )
                         }),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .child(render_dropdown_menu_with_label(
-                            "library-scope",
-                            scope_labels[scope_index].clone(),
-                            &scope_labels,
-                            Some(scope_index),
-                            false,
-                            LIBRARY_SCOPE_DROPDOWN_MIN_WIDTH_PX,
-                            move |index, window, cx| {
-                                if let Some((scope, _)) = scopes.get(index) {
-                                    on_scope(*scope, window, cx);
-                                }
-                            },
-                            cx,
-                        )),
-                )
+                .child(div().flex_shrink_0().child(render_dropdown_menu_with_label(
+                    "library-scope",
+                    scope_labels[scope_index].clone(),
+                    &scope_labels,
+                    Some(scope_index),
+                    false,
+                    LIBRARY_SCOPE_DROPDOWN_MIN_WIDTH_PX,
+                    move |index, window, cx| {
+                        if let Some((scope, _)) = scopes.get(index) {
+                            on_scope(*scope, window, cx);
+                        }
+                    },
+                    cx,
+                )))
                 .child({
                     let btn = Button::new("doc-lib-regex-toggle")
                         .label(".*")
@@ -1058,7 +1051,10 @@ pub(super) fn render_duplicates_panel(
         for (gi, group) in report.exact.iter().enumerate() {
             let count_str = group.paths.len().to_string();
             let heading = cat
-                .format("documentLibrary.duplicatesExactGroup", &[("count", &count_str)])
+                .format(
+                    "documentLibrary.duplicatesExactGroup",
+                    &[("count", &count_str)],
+                )
                 .unwrap_or_else(|_| format!("Exact duplicates ({count_str} files)"));
             let mut section = v_flex().gap_1p5().child(
                 div()

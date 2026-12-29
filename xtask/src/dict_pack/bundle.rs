@@ -133,7 +133,8 @@ pub fn write_pack_to_repo(
     )
     .map_err(|e| e.to_string())?;
 
-    let pack_attribution_md = render_pack_attribution_md(&meta.display_name, compiled, excluded, sources);
+    let pack_attribution_md =
+        render_pack_attribution_md(&meta.display_name, compiled, excluded, sources);
     let merged_sources = merge_sources_json(out_dir, sources)?;
     let manifests = load_all_manifests(&packs_root)?;
     fs::write(
@@ -162,7 +163,8 @@ fn merge_sources_json(
 ) -> Result<BTreeMap<String, SourceRecord>, String> {
     let path = out_dir.join("sources.json");
     let mut map: BTreeMap<String, SourceRecord> = if path.is_file() {
-        let raw = fs::read_to_string(&path).map_err(|e| format!("read `{}`: {e}", path.display()))?;
+        let raw =
+            fs::read_to_string(&path).map_err(|e| format!("read `{}`: {e}", path.display()))?;
         serde_json::from_str(&raw).map_err(|e| format!("parse `{}`: {e}", path.display()))?
     } else {
         BTreeMap::new()
@@ -231,8 +233,14 @@ pub fn build_deterministic_bundle_zip(
     attribution_md: &str,
 ) -> Result<Vec<u8>, String> {
     let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(compiled.len() * 2 + 2);
-    entries.push(("ATTRIBUTION.md".to_owned(), attribution_md.as_bytes().to_vec()));
-    entries.push(("manifest.json".to_owned(), format!("{manifest_json}\n").into_bytes()));
+    entries.push((
+        "ATTRIBUTION.md".to_owned(),
+        attribution_md.as_bytes().to_vec(),
+    ));
+    entries.push((
+        "manifest.json".to_owned(),
+        format!("{manifest_json}\n").into_bytes(),
+    ));
     for dict in compiled {
         entries.push((format!("{}.aff", dict.bcp47), dict.aff.as_bytes().to_vec()));
         entries.push((format!("{}.dic", dict.bcp47), dict.dic.as_bytes().to_vec()));
@@ -339,7 +347,10 @@ fn render_repo_readme_md(manifests: &[(String, BundleManifest)]) -> String {
     let mut md = String::from("# Rocx Dictionaries\n\n");
     md.push_str("Downloadable open-licensed Hunspell dictionary packs for Rocx.\n\n");
     for (slug, manifest) in manifests {
-        md.push_str(&format!("## {} (`{}`)\n\n", manifest.display_name, manifest.id));
+        md.push_str(&format!(
+            "## {} (`{}`)\n\n",
+            manifest.display_name, manifest.id
+        ));
         md.push_str(&format!(
             "- Languages: {}\n- Total validated wordforms: {}\n- Bundle archive: `packs/{slug}.zip`\n- Manifest: `packs/{slug}.manifest.json`\n\n",
             manifest.language_count, manifest.total_words

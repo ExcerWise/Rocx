@@ -32,7 +32,7 @@ fun DialogHost(
             withContext(Dispatchers.IO) {
                 runCatching {
                     val outcome = doc.executeCommand(commandId, paramsJson)
-                    onDocumentMutated()
+                    if (commandId != "section.readPageSetup" && commandId != "privacy.auditMetadata" && commandId != "redact.listMarks") onDocumentMutated()
                     outcome
                 }
             }

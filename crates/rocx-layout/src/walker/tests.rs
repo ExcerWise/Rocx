@@ -115,8 +115,18 @@ fn walk_paragraph_inlines_for_mode_aligns_with_store_projection_and_filters() {
                 },
                 &mut open_comments,
             );
-            assert!(walked.tokens.iter().any(|t| matches!(t, InlineToken::Break { utf16_start: 2, .. })));
-            assert!(walked.tokens.iter().any(|t| matches!(t, InlineToken::Tab { utf16_start: 6, .. })));
+            assert!(
+                walked
+                    .tokens
+                    .iter()
+                    .any(|t| matches!(t, InlineToken::Break { utf16_start: 2, .. }))
+            );
+            assert!(
+                walked
+                    .tokens
+                    .iter()
+                    .any(|t| matches!(t, InlineToken::Tab { utf16_start: 6, .. }))
+            );
             let projected = project_paragraph_for_markup_mode(para, mode, filter);
             assert_eq!(
                 walked.total_utf16_len as usize,
@@ -882,13 +892,8 @@ fn demoted_generic_paragraph_with_bare_text_still_walks_all_runs() {
         &crate::CompatibilityProfile::default(),
     );
     let para_style = cascade.resolve_paragraph(None, sp.p_pr.as_deref(), None);
-    let walked = super::walk_paragraph_inlines(
-        &pkg,
-        pkg.main_part_id(),
-        &cascade,
-        &para_style,
-        &sp.element,
-    );
+    let walked =
+        super::walk_paragraph_inlines(&pkg, pkg.main_part_id(), &cascade, &para_style, &sp.element);
     let text: String = walked
         .tokens
         .iter()
