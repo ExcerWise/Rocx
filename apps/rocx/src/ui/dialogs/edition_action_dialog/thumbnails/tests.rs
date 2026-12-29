@@ -100,6 +100,6 @@ fn grid_viewport_height_peeks_second_row_only_when_multiple_rows_exist() {
         State::grid_viewport_height_px(6),
         THUMB_MULTI_ROW_VIEWPORT_HEIGHT_PX
     );
-    assert!(THUMB_MULTI_ROW_VIEWPORT_HEIGHT_PX > THUMB_ROW_HEIGHT_PX + 80.0);
-    assert!(THUMB_MULTI_ROW_VIEWPORT_HEIGHT_PX < THUMB_ROW_HEIGHT_PX * 2.0);
+    const { assert!(THUMB_MULTI_ROW_VIEWPORT_HEIGHT_PX > THUMB_ROW_HEIGHT_PX + 80.0) };
+    const { assert!(THUMB_MULTI_ROW_VIEWPORT_HEIGHT_PX < THUMB_ROW_HEIGHT_PX * 2.0) };
 }
