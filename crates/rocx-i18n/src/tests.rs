@@ -462,3 +462,88 @@ fn parse_cli_tag_validates_and_normalizes_locale_flags() {
     assert_eq!(Locale::parse_cli_tag("en US"), None);
     assert_eq!(Locale::parse_cli_tag("en\0"), None);
 }
+
+#[test]
+fn top_level_menus_and_ribbon_tabs_are_unique_and_capitalized() {
+    const CORE_RIBBON_TABS: &[&str] = &[
+        "ribbon.file",
+        "ribbon.home",
+        "ribbon.insert",
+        "ribbon.design",
+        "ribbon.layout",
+        "ribbon.references",
+        "ribbon.tabs.review",
+        "classicMenu.tools",
+        "ribbon.view",
+    ];
+    const CONTEXTUAL_RIBBON_TABS: &[&str] = &[
+        "ribbon.tableTools",
+        "ribbon.pictureTools",
+        "desktop.headerAndFooter",
+        "ribbon.equationTools",
+        "ribbon.shapeFormat",
+    ];
+    const CLASSIC_MENUS: &[&str] = &[
+        "classicMenu.file",
+        "classicMenu.edit",
+        "classicMenu.view",
+        "classicMenu.insert",
+        "classicMenu.format",
+        "classicMenu.table",
+        "classicMenu.tools",
+        "classicMenu.review",
+        "classicMenu.window",
+        "classicMenu.help",
+    ];
+
+    let assert_capitalized = |locale: Locale, key: &str, value: &str| {
+        if let Some(first) = value.chars().find(|ch| *ch != '&' && !ch.is_whitespace()) {
+            assert!(
+                !first.is_lowercase(),
+                "lowercase initial letter for `{key}` in {locale:?}: {value:?}"
+            );
+        }
+    };
+
+    for locale in Locale::ALL {
+        let cat = catalog(locale);
+
+        let mut seen_ribbon = BTreeSet::new();
+        for key in CORE_RIBBON_TABS {
+            let value = cat.get(key).expect("ribbon tab key exists");
+            assert_capitalized(locale, key, value);
+            let normalized = value.replace('&', "").trim().to_lowercase();
+            assert!(
+                seen_ribbon.insert(normalized),
+                "duplicate core Ribbon tab label `{value}` ({key}) in {locale:?}"
+            );
+        }
+
+        for key in CONTEXTUAL_RIBBON_TABS {
+            let value = cat.get(key).expect("contextual tab key exists");
+            assert_capitalized(locale, key, value);
+        }
+
+        let mut seen_classic = BTreeSet::new();
+        for key in CLASSIC_MENUS {
+            let value = cat.get(key).expect("classic menu key exists");
+            assert_capitalized(locale, key, value);
+            let normalized = value.replace('&', "").trim().to_lowercase();
+            assert!(
+                seen_classic.insert(normalized),
+                "duplicate Classic menu label `{value}` ({key}) in {locale:?}"
+            );
+        }
+
+        assert_ne!(
+            cat.get("desktop.showGroup").map(str::to_lowercase),
+            cat.get("desktop.appearanceGroup").map(str::to_lowercase),
+            "View tab Show and Appearance group labels must differ in {locale:?}"
+        );
+        assert_ne!(
+            cat.get("desktop.footnotes").map(str::to_lowercase),
+            cat.get("ribbon.groups.captions").map(str::to_lowercase),
+            "References tab Footnotes and Captions group labels must differ in {locale:?}"
+        );
+    }
+}

@@ -281,7 +281,7 @@ pub(super) fn render_bar_3d_stacked(
                     outer_anchor: None,
                     category: cat_name,
                     val: raw,
-                    pct: is_pct.then_some(raw / pct_total),
+                    pct: is_pct.then(|| raw / pct_total),
                     default_pos: if g.is_horz { "r" } else { "outEnd" },
                     bounds: g.plot_rect,
                 },

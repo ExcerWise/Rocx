@@ -481,3 +481,24 @@ fn execute_master_conversion_snapshot_writes_copy_without_modifying_source() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn selected_boundary_pages_and_thumbnails_do_not_underflow_on_page_zero() {
+    let pkg = Arc::new(build_heading_pkg(2, 1));
+    let layout = Arc::new(build_layout_for_pkg(&pkg, None));
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+
+    let mut st = ConvertToMasterDialogState::from_parts(
+        pkg,
+        Some(layout),
+        fonts,
+        Some(PathBuf::from("docs").join("Single.docx")),
+        false,
+        false,
+    );
+    st.splits[0].page_index = 0;
+    st.selected_split_index = Some(0);
+
+    assert_eq!(st.selected_boundary_pages(), Some((None, 0)));
+    assert!(st.wanted_thumbnail_pages().contains(&0));
+}

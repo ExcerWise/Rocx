@@ -77,7 +77,7 @@ pub(super) fn parse_para_ext_from_p_pr(p_pr: &[OoxmlProperty]) -> StyleParagraph
         .and_then(|p| p.attributes.get("val"))
         .and_then(|v| v.parse::<u8>().ok())
     {
-        para.outline_level = (ol < 9).then_some(ol + 1);
+        para.outline_level = (ol < 9).then(|| ol + 1);
     }
     para.bidi = prop_toggle_on(p_pr, "bidi");
     if let Some(sp) = find_prop(p_pr, "spacing") {

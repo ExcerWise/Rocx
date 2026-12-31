@@ -562,7 +562,7 @@ pub(super) fn sanitize_anchor_fragment(raw: &str) -> Option<String> {
 pub(super) fn strip_ascii_prefix_ignore_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
     let head = input.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
-        .then_some(&input[prefix.len()..])
+        .then(|| &input[prefix.len()..])
 }
 
 pub(super) fn decode_symbol_char(ce: &OoxmlElement) -> char {

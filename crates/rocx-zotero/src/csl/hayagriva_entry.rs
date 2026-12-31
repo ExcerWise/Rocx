@@ -99,8 +99,8 @@ fn parse_csl_date(obj: &Map<String, Value>) -> Option<Date> {
         };
 
         if let Some(year) = num(0) {
-            let month = num(1).and_then(|m| (1..=12).contains(&m).then_some((m - 1) as u8));
-            let day = num(2).and_then(|d| (1..=31).contains(&d).then_some((d - 1) as u8));
+            let month = num(1).and_then(|m| (1..=12).contains(&m).then(|| (m - 1) as u8));
+            let day = num(2).and_then(|d| (1..=31).contains(&d).then(|| (d - 1) as u8));
 
             return Some(Date {
                 year,

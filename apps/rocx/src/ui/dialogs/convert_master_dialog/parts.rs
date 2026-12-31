@@ -343,7 +343,7 @@ impl ConvertToMasterDialogState {
     pub fn selected_boundary_pages(&self) -> Option<(Option<usize>, usize)> {
         let idx = self.selected_split_index?;
         let split = self.splits.get(idx)?;
-        let prev = (split.page_index > 0).then_some(split.page_index - 1);
+        let prev = split.page_index.checked_sub(1);
         Some((prev, split.page_index))
     }
 

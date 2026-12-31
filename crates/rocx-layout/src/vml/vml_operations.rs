@@ -187,7 +187,7 @@ pub(super) fn parse_len_in_unit_space(raw: &str, unit_to_pt: f64) -> Option<f64>
     let t = raw.trim();
     if token_has_css_unit(t) {
         let pt = parse_css_length_pt(t)?;
-        (unit_to_pt.abs() > 1e-9).then_some(pt / unit_to_pt)
+        (unit_to_pt.abs() > 1e-9).then(|| pt / unit_to_pt)
     } else {
         <f64 as lexical_parse_float::FromLexical>::from_lexical(t.as_bytes())
             .ok()

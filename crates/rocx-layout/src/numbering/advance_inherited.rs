@@ -249,7 +249,7 @@ impl NumberingResolver {
             ordinal: (level.num_fmt != NumberFormat::Bullet
                 && level.num_fmt != NumberFormat::None
                 && pic_bullet.is_none())
-            .then_some(counters_snapshot[idx]),
+            .then(|| counters_snapshot[idx]),
             pic_bullet,
             marker_align: level.lvl_jc,
             suffix: level.suff,

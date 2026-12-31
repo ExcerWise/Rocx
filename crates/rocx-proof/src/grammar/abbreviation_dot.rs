@@ -631,7 +631,7 @@ pub(super) fn find_math_interval_end(text: &str, open_idx: usize, open_ch: char)
     let mut has_comma = false;
     for (rel_idx, ch) in rest.char_indices() {
         if ch == target_close {
-            return has_comma.then_some(open_idx + 1 + rel_idx + 1);
+            return has_comma.then(|| open_idx + 1 + rel_idx + 1);
         }
         if ch == ',' {
             has_comma = true;

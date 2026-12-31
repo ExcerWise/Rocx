@@ -161,7 +161,7 @@ pub(super) fn render_bars(
                     outer_anchor: None,
                     category: cat_name,
                     val: raw,
-                    pct: (plot.grouping == BarGrouping::PercentStacked).then_some(raw / pct_total),
+                    pct: (plot.grouping == BarGrouping::PercentStacked).then(|| raw / pct_total),
                     default_pos: if is_horz { "r" } else { "outEnd" },
                     bounds: plot_rect,
                 },

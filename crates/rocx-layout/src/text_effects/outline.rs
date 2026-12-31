@@ -611,7 +611,7 @@ pub(super) fn parse_ooxml_pct_frac(raw: &str) -> Option<f64> {
     if let Some(pct_str) = trimmed.strip_suffix('%') {
         let v: f64 =
             lexical_parse_float::FromLexical::from_lexical(pct_str.trim().as_bytes()).ok()?;
-        return v.is_finite().then_some(v / 100.0);
+        return v.is_finite().then(|| v / 100.0);
     }
     let v = trimmed.parse::<i64>().ok()?;
     let clamped = v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;

@@ -77,23 +77,28 @@ class HistoryTests(unittest.TestCase):
 
 
 class VerifyTests(unittest.TestCase):
+    @patch.object(verify, "check_eager_then_some")
     @patch.object(verify, "formatted")
     @patch.object(verify, "run")
     @patch.object(verify, "fidelity", return_value=0)
-    def test_modes(self, fidelity, run, formatted):
+    def test_modes(self, fidelity, run, formatted, check_then_some):
         for mode, command in [([], "clippy"), (["--quick"], "layers"),
                               (["--full"], "deny"), (["--coverage"], "llvm-cov"),
                               (["--release"], "build")]:
             run.reset_mock()
+            check_then_some.reset_mock()
             self.assertEqual(verify.main(mode), 0)
             self.assertTrue(any(command in c.args for c in run.call_args_list))
+            if mode in ([], ["--quick"]):
+                check_then_some.assert_called_once()
         fidelity.assert_called_once()
         with patch("sys.stderr"), self.assertRaises(SystemExit):
             verify.main(["--approve"])
 
+    @patch.object(verify, "check_eager_then_some")
     @patch.object(verify, "formatted")
     @patch.object(verify, "run")
-    def test_worker_built_before_workspace_and_coverage_tests(self, run, formatted):
+    def test_worker_built_before_workspace_and_coverage_tests(self, run, formatted, check_then_some):
         self.assertEqual(verify.main([]), 0)
         commands = [c.args for c in run.call_args_list]
         self.assertLess(commands.index(("cargo", "build", "--locked", "-p", "rocx-sandbox-worker")),
@@ -146,6 +151,61 @@ class VerifyTests(unittest.TestCase):
                 source.write_text("fn old(){}\nfn new(){}\n")
                 with self.assertRaises(ValueError):
                     verify.formatted("HEAD")
+
+    def test_eager_then_some_guard(self):
+        flagged = [
+            "let _ = (page > 0).then_some(page - 1);",
+            "let _ = (1..=12).contains(&m).then_some((m - 1) as u8);",
+            "let _ = (lvl < 9).then_some(lvl + 1);",
+            "let _ = ok.then_some(a * 2);",
+            "let _ = ok.then_some(raw / total);",
+            "let _ = ok.then_some(x % n);",
+            "let _ = ok.then_some(xs[i]);",
+            "let _ = ok.then_some(&input[prefix.len()..]);",
+            "let _ = ok.then_some(get()[0]);",
+            "let _ = ok.then_some(\n    a\n    - 1\n);",
+        ]
+        for snippet in flagged:
+            self.assertEqual(verify.find_eager_then_some_hazards(snippet), [1], snippet)
+
+        allowed = [
+            "let _ = ok.then_some(0);",
+            "let _ = ok.then_some(flag);",
+            "let _ = ok.then_some(*tab_id);",
+            "let _ = ok.then_some(&mut *ptr);",
+            "let _ = ok.then_some(p as *const u8);",
+            "let _ = ok.then_some(-1);",
+            "let _ = ok.then_some([l.clamp(-1.0, 0.99), r.clamp(-1.0, 0.99)]);",
+            "let _ = ok.then_some(vec![1, 2]);",
+            "let _ = ok.then_some(1e-9);",
+            "let _ = ok.then_some((-desc).max(0.0));",
+            "let _ = ok.then_some(|x: u32| -> u32 { x });",
+            "let _ = ok.then(|| page - 1);",
+            "let _ = ok.then(|| xs[i]);",
+            "// let _ = ok.then_some(a - 1);",
+            "/* let _ = ok.then_some(a - 1); */",
+            'let _ = ".then_some(a - 1)";',
+            'let _ = r#".then_some(a - 1)"#;',
+            'let _ = cr#".then_some(a - 1)"#;',
+            "let _ = (ch == '\\'').then_some(0);",
+        ]
+        for snippet in allowed:
+            self.assertEqual(verify.find_eager_then_some_hazards(snippet), [], snippet)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clean_file = root / "apps" / "ok.rs"
+            clean_file.parent.mkdir(parents=True)
+            clean_file.write_text("fn f(ok: bool, x: usize) -> Option<usize> { ok.then(|| x - 1) }\n",
+                                  encoding="utf-8")
+            verify.check_eager_then_some(root)
+
+            bad_file = root / "crates" / "bad.rs"
+            bad_file.parent.mkdir(parents=True)
+            bad_file.write_text("fn f(ok: bool, x: usize) -> Option<usize> {\n    ok.then_some(x - 1)\n}\n",
+                                encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"crates/bad\.rs:2"):
+                verify.check_eager_then_some(root)
 
     def test_filtered_run_rejected(self):
         with patch.dict(os.environ, ROCX_CORPUS_LIMIT="1", ROCX_CORPUS_DIR="."):

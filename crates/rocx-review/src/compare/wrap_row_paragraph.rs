@@ -119,7 +119,7 @@ pub(super) fn hunk_pair_score(a: &ComparableBlock, b: &ComparableBlock) -> Optio
         return Some(1);
     }
     let shared = a.text_tokens.intersection(&b.text_tokens).count();
-    (shared > 0).then_some(shared * 100 + 1)
+    (shared > 0).then(|| shared * 100 + 1)
 }
 
 pub(super) fn backtrack_hunk_dp(

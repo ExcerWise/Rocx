@@ -62,6 +62,53 @@ pub(in crate::ui) fn verify_dialog_builders_in_app(cx: &mut App) {
         verify_batch_retry(ws, root.path(), cx);
         assert!(ws.state.session.lifecycle().source_path.is_none());
     });
+
+    verify_populated_minimal_heading_dialogs_in_app(root.path(), cx);
+}
+
+fn verify_populated_minimal_heading_dialogs_in_app(root: &std::path::Path, cx: &mut App) {
+    let mut heading_session = EditorSession::from_package(
+        super::minimal_document_smoke::build_single_heading_package(),
+        None,
+        SessionConfig {
+            discovery_mode: rocx_fonts::DiscoveryMode::BundledOnly,
+            sandbox: PathSandbox::confined(vec![root.to_path_buf()], vec![root.to_path_buf()]),
+            ..SessionConfig::default()
+        },
+    )
+    .expect("single heading session");
+    assert_eq!(
+        heading_session.ensure_layout().expect("layout").pages.len(),
+        1
+    );
+    let state = DocumentWindowState::from_startup(
+        heading_session,
+        ProfilePaths::from_root(root.join("profile-min-heading")),
+        DesktopSettings::default(),
+        rocx_store::TemplateUpdateOutcome::NoAttachedTemplate,
+        false,
+    );
+    let cat = catalog(Locale::En);
+    let revision = state.session.store().revision();
+    let entity = cx.new(|cx| AppWorkspaceView::new(state, None, cx));
+    let weak = entity.downgrade();
+    entity.update(cx, |ws, cx| {
+        for kind in all_dialogs() {
+            super::minimal_document_smoke::populate_dialog_host_for_dialog(
+                &mut ws.state,
+                &mut ws.dialog_host,
+                kind,
+            );
+            ws.state.chrome.active_dialog = kind;
+            let (body, _footer) = build_dialog_content_and_footer(ws, kind, weak.clone(), cat, cx);
+            let _ = body.len();
+            assert_eq!(
+                ws.state.session.store().revision(),
+                revision,
+                "populated minimal-heading builder mutated document for {kind:?}"
+            );
+        }
+    });
 }
 
 fn verify_recovery_discard_and_cancel(

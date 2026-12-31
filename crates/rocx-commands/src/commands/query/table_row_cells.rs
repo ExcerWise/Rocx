@@ -85,7 +85,7 @@ pub(super) fn resolve_paragraph_heading_level(
     style_fallbacks: &BTreeMap<String, u8>,
 ) -> Option<u8> {
     if let Some(lvl) = resolved.outline_level {
-        return (lvl <= 8).then_some(lvl + 1);
+        return (lvl <= 8).then(|| lvl + 1);
     }
     if direct_ppr_disables_outline(para) {
         return None;

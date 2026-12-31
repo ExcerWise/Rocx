@@ -57,6 +57,13 @@ Follow existing Rust conventions and repository organization.
 - Use descriptive names and explicit error handling.
 - Avoid unnecessary cloning, allocations and intermediate collections.
 - Avoid panic-producing operations on external or user-controlled input.
+- Never place arithmetic, indexing, or fallible expressions inside eager
+  combinators (`bool::then_some`, `Option::unwrap_or`, `Result::unwrap_or`);
+  use `checked_sub`/`saturating_sub`, `bool::then(|| ...)`, `unwrap_or_else`,
+  or `.get(...)` instead.
+- Before finishing changes involving unsigned arithmetic or slice indexing,
+  audit modified files for `.then_some(`, raw `- 1`, and direct `[idx]`
+  accesses.
 - Document public APIs and non-obvious implementation decisions.
 - Keep comments focused on reasoning, constraints and invariants.
 - Preserve public imports through re-exports when extracting modules.
@@ -84,7 +91,15 @@ Every change must include appropriate verification.
 - Add unit tests for new behavior.
 - Add regression tests for bug fixes.
 - Reproduce reported defects before fixing them whenever practical.
-- Cover normal behavior, edge cases, invalid input and failure paths.
+- Cover normal behavior, lower/upper boundaries (`0`, empty, `1`-item or
+  `1`-page inputs, and max caps), invalid input, and failure paths—do not
+  rely solely on multi-item happy-path fixtures.
+- Exercise new or modified dialogs against a **debug** build (where
+  `overflow-checks` and `debug_assertions` remain active) so integer
+  underflows are caught instead of masked by release wrapping.
+- When fixing a systemic defect class (such as arithmetic underflow,
+  duplicate/lowercase menu labels, or broken help routes), add an automated
+  regression invariant test so it cannot recur.
 - Target at least 75% line coverage for new and substantially modified
   implementation code.
 - Report measured coverage when coverage tooling is available.
@@ -274,6 +289,9 @@ infrastructure.
 - Maintain all supported locale catalogs.
 - Preserve placeholders, plural forms and keyboard shortcuts.
 - Preserve locale identifiers and serialized variant names.
+- Keep sibling top-level menus, Ribbon tabs, and intra-tab Ribbon groups
+  uniquely named per locale, and start them with an uppercase letter in
+  bicameral scripts (enforced by `rocx-i18n` unit tests).
 - Consider translated text expansion and right-to-left layouts.
 - Keep interface language separate from document proofing language.
 

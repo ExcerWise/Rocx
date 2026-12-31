@@ -133,7 +133,7 @@ pub fn resolve_paragraph_outline_level(
     });
     let resolved = cascade.resolve_paragraph(p_style_id, ppr, None);
     if let Some(lvl) = resolved.outline_level {
-        return (lvl <= 8).then_some(lvl + 1);
+        return (lvl <= 8).then(|| lvl + 1);
     }
     if direct_ppr_disables_outline(para) {
         return None;

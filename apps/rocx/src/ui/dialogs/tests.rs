@@ -16,3 +16,4 @@ mod dialog_f1_help;
 mod dialog_titles_validation;
 #[cfg(not(target_os = "macos"))]
 pub(in crate::ui) mod headless;
+mod minimal_document_smoke;

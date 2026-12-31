@@ -269,7 +269,7 @@ pub(super) fn matches_declared_image_magic(ext: &str, bytes: &[u8]) -> bool {
 pub(super) fn strip_ascii_prefix_ignore_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
     let head = input.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
-        .then_some(&input[prefix.len()..])
+        .then(|| &input[prefix.len()..])
 }
 
 pub(super) fn compute_drawing_emu(width_px: u32, height_px: u32) -> (i64, i64) {

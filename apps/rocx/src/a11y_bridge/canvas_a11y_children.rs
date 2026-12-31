@@ -269,7 +269,7 @@ pub(super) fn extract_direct_outline_level(para: &OoxmlElement) -> Option<u8> {
         .filter_map(OoxmlNode::as_element)
         .find(|e| e.is_wml("outlineLvl"))?;
     let lvl = ol.wml_attr("val")?.trim().parse::<u8>().ok()?;
-    (lvl < 9).then_some((lvl + 1).clamp(1, 6))
+    (lvl < 9).then(|| (lvl + 1).clamp(1, 6))
 }
 
 pub(super) fn resolve_style_heading_level(
