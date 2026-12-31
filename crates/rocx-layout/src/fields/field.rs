@@ -632,8 +632,8 @@ pub(super) fn eval_compare_condition(expr1: &str, op: &str, expr2: &str) -> Opti
         return None;
     }
     if let (Ok(a), Ok(b)) = (
-        fast_float2::parse::<f64, _>(expr1.trim()),
-        fast_float2::parse::<f64, _>(expr2.trim()),
+        <f64 as lexical_parse_float::FromLexical>::from_lexical(expr1.trim().as_bytes()),
+        <f64 as lexical_parse_float::FromLexical>::from_lexical(expr2.trim().as_bytes()),
     ) && a.is_finite()
         && b.is_finite()
     {

@@ -793,12 +793,12 @@ fn task_4_3_phant_border_box_eq_arr_w_rpr_and_delim_props() {
 
 #[test]
 fn task_4_3_opentype_math_table_metrics_and_assembly_wire_into_layout() {
+    use rocx_fonts::Script;
     use rocx_fonts::{
         FontFallbackSpec, FontKey, FontRegistry, MathFontMetrics, MathGlyphAssembly,
         MathGlyphPartPlacement, MathStretchAxis, MathStretchedGlyph, ShapedRun, ShapingOptions,
         TextMeasurer,
     };
-    use unicode_script::Script;
 
     struct MockMathMeasurer {
         inner: ShapedTextMeasurer,

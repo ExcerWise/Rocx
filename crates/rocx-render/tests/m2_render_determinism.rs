@@ -84,7 +84,7 @@ fn count_non_white_pixels(tile: &RgbaTile) -> usize {
 }
 
 const EXPECTED_TILE_HASHES_WITH_SQUIGGLES: [u64; 5] = [
-    0xc2eb_dff7_4c20_6a68,
+    0xa9a4_5ea7_cc4b_cebe,
     0xcf9c_7440_f0f6_ab3c,
     0xde45_f887_178a_e75d,
     0x8cf9_64aa_8eb3_68dc,
@@ -92,7 +92,7 @@ const EXPECTED_TILE_HASHES_WITH_SQUIGGLES: [u64; 5] = [
 ];
 
 const EXPECTED_TILE_HASHES_NO_SQUIGGLES: [u64; 5] = [
-    0x9f6e_a343_3664_2ba6,
+    0x95b8_c993_5b50_7e62,
     0x389b_8d60_2413_449c,
     0xdf92_c404_b5e9_669c,
     0xc1e3_48f3_cea6_a302,

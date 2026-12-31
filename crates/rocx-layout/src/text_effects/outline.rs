@@ -128,7 +128,9 @@ pub fn parse_prst_tx_warp(body_pr: &OoxmlElement) -> Option<TextWarpSpec> {
             let Some(raw) = fmla.trim().strip_prefix("val ") else {
                 continue;
             };
-            let Ok(val) = fast_float2::parse::<f64, _>(raw.trim()) else {
+            let Ok(val): Result<f64, _> =
+                lexical_parse_float::FromLexical::from_lexical(raw.trim().as_bytes())
+            else {
                 continue;
             };
             if !val.is_finite() {
@@ -607,7 +609,8 @@ pub(super) fn attr_w14_pct_frac(el: &OoxmlElement, local: &str) -> Option<f64> {
 pub(super) fn parse_ooxml_pct_frac(raw: &str) -> Option<f64> {
     let trimmed = raw.trim();
     if let Some(pct_str) = trimmed.strip_suffix('%') {
-        let v = fast_float2::parse::<f64, _>(pct_str.trim()).ok()?;
+        let v: f64 =
+            lexical_parse_float::FromLexical::from_lexical(pct_str.trim().as_bytes()).ok()?;
         return v.is_finite().then_some(v / 100.0);
     }
     let v = trimmed.parse::<i64>().ok()?;

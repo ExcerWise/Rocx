@@ -481,14 +481,16 @@ pub(crate) fn parse_svg_tree(svg_bytes: &[u8]) -> Result<Arc<usvg::Tree>, PaintE
 
     let usvg_opts = usvg::Options {
         resources_dir: None,
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(resolve_inline_raster_data),
-            // Strictly offline: refuse all relative/file/HTTP/external URI references.
-            resolve_string: Box::new(|_href, _opts| None),
-        },
         ..usvg::Options::default()
     };
-    let tree = usvg::Tree::from_xmltree(&doc, &usvg_opts)
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(resolve_inline_raster_data),
+            // Strictly offline: refuse all relative/file/HTTP/external URI references.
+            resolve_string: Box::new(|_href, _opts, _resolvers| None),
+        },
+    };
+    let tree = usvg::Tree::from_xmltree(&doc, &usvg_opts, &resolvers)
         .map_err(|err| PaintError::InvalidSvg(format!("SVG tree conversion failed: {err}")))?;
     Ok(Arc::new(tree))
 }
@@ -635,6 +637,7 @@ pub(super) fn resolve_inline_raster_data(
     mime: &str,
     data: Arc<Vec<u8>>,
     _opts: &usvg::Options,
+    _resolvers: &usvg::Resolvers<'_>,
 ) -> Option<usvg::ImageKind> {
     if data.len() > MAX_IMAGE_BYTES {
         return None;

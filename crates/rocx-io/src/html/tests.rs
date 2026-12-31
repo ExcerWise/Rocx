@@ -1,5 +1,4 @@
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use data_encoding::BASE64 as BASE64_STANDARD;
 use rocx_contracts::{PartId, ResourceLimits};
 use rocx_store::{
     OoxmlPackage, WML_NS, ensure_raw_part, project_final_paragraph_text, write_zip_deterministic,

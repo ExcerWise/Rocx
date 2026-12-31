@@ -1,14 +1,14 @@
 use super::{
-    BreakOpportunity, CjkLocale, CompatibilityRule, ConsumedLineStep, LayoutError, LineAtom,
-    LineBuildCtx, ResolvedParagraphStyle, ResolvedRunStyle, Script, SplitTextOutcome, TextAtom,
-    TrimmedWidthAcc, UnicodeScript, VerticalLayoutMode, cjk_boundary_gap, effective_run_font_size,
+    CjkLocale, CompatibilityRule, ConsumedLineStep, LayoutError, LineAtom, LineBuildCtx,
+    ResolvedParagraphStyle, ResolvedRunStyle, Script, SplitTextOutcome, TextAtom, TrimmedWidthAcc,
+    VerticalLayoutMode, char_script, cjk_boundary_gap, effective_run_font_size,
     initial_line0_cursor_offset, is_ea_opening_punct, is_ea_overflow_punct, is_east_asian_script,
-    is_mid_hangul_word_break, linebreaks, measure_text_advance, note_ref_run_style,
+    is_mid_hangul_word_break, line_break_offsets, measure_text_advance, note_ref_run_style,
     note_separator_rule_width, resolve_note_ref_label,
 };
 
 pub(super) fn is_cjk_kinsoku_candidate_char(ch: char) -> bool {
-    is_east_asian_script(ch.script())
+    is_east_asian_script(char_script(ch))
         || is_ea_overflow_punct(ch)
         || is_ea_opening_punct(ch)
         || matches!(
@@ -76,7 +76,7 @@ pub(crate) fn resolve_run_cjk_locale<'a>(
     {
         return (loc, Some(tag));
     }
-    let fallback = match ch_hint.map(|ch| ch.script()) {
+    let fallback = match ch_hint.map(char_script) {
         Some(Script::Hiragana | Script::Katakana) => CjkLocale::JaJp,
         Some(Script::Hangul) => CjkLocale::KoKr,
         _ => CjkLocale::Generic,
@@ -259,11 +259,11 @@ pub(crate) fn collect_text_break_candidates<'a>(
     let word_wrap = ctx.para_style.word_wrap() && !word97;
     let asian_rules = is_asian_break_rules_active(ctx);
     let mut out = Vec::new();
-    for (byte_idx, kind) in linebreaks(text) {
+    for byte_idx in line_break_offsets(text) {
         if byte_idx == 0 || byte_idx >= text.len() {
             continue;
         }
-        if kind == BreakOpportunity::Mandatory && text[..byte_idx].ends_with('\n') {
+        if text[..byte_idx].ends_with('\n') {
             continue;
         }
         if word_wrap && is_mid_hangul_word_break(text, byte_idx) {
@@ -488,7 +488,7 @@ fn is_cross_atom_break_forbidden(
     let mut joined = String::with_capacity(boundary + right.len());
     joined.push_str(left);
     joined.push_str(right);
-    if !linebreaks(&joined).any(|(b, _)| b == boundary) {
+    if !line_break_offsets(&joined).any(|b| b == boundary) {
         return true;
     }
     let word97 = ctx

@@ -1,5 +1,4 @@
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use data_encoding::BASE64 as BASE64_STANDARD;
 use rocx_contracts::{ImageColorMode, ImageEffectsSpec, NodeId};
 use rocx_layout::CaretPosition;
 use rocx_store::ops::find_element_in_part;

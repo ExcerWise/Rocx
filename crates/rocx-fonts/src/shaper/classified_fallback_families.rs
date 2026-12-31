@@ -731,7 +731,7 @@ pub(super) fn select_candidate_for_char(
 }
 
 pub(super) fn is_combining_or_ignorable(ch: char) -> bool {
-    Script::from(ch) == Script::Inherited
+    crate::script::char_script(ch) == Script::Inherited
         || matches!(
             ch,
             '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'

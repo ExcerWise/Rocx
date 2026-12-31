@@ -31,14 +31,14 @@ rocx-store = { workspace = true }
 rocx-versioning = { workspace = true }
 rocx-zotero = { workspace = true }
 gpui-kit = { workspace = true }
-hex = { workspace = true }
+const-hex = { workspace = true }
 image = { workspace = true, features = ["png"] }
 kurbo = { workspace = true }
-unicode-script = { workspace = true }
+icu_properties = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-tempfile = "3.27"
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 rfd = { workspace = true }
 arboard = { workspace = true }

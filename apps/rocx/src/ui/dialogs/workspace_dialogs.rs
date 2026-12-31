@@ -46,7 +46,7 @@ impl AppWorkspaceView {
         let mount_gen = self.dialog_host.begin_dialog_mount(dialog);
         let weak = cx.entity().downgrade();
         // Open the native dialog window outside any active `AppWorkspaceView` entity lease;
-        // `gpui_kit::open_window` runs its builder synchronously and updates `AppWorkspaceView`.
+        // `gpui_kit::open_window` returns an async `Task` whose builder updates `AppWorkspaceView`.
         cx.defer(move |app| {
             open_deferred_dialog_window(weak, dialog, mount_gen, options, app);
         });

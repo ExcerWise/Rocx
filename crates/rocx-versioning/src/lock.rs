@@ -46,7 +46,7 @@ impl VersionDocKey {
         let mut hasher = Sha256::new();
         hasher.update(PATH_KEY_DOMAIN);
         hasher.update(bytes);
-        let digest = hex::encode(hasher.finalize());
+        let digest = const_hex::encode(hasher.finalize());
         Ok(Self(Arc::from(digest)))
     }
 
@@ -61,7 +61,7 @@ impl VersionDocKey {
         let mut hasher = Sha256::new();
         hasher.update(ID_KEY_DOMAIN);
         hasher.update(stable_id.as_bytes());
-        let digest = hex::encode(hasher.finalize());
+        let digest = const_hex::encode(hasher.finalize());
         Ok(Self(Arc::from(digest)))
     }
 

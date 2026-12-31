@@ -18,6 +18,7 @@ use rocx_fonts::{
     VerticalLayoutMode, VerticalOrientation, VerticalRunOrientation, authored_average_width_styled,
     resolve_char_run_orientation, uax50_vertical_orientation,
 };
+use rocx_fonts::{Script, char_script};
 use rocx_proof::{
     HyphenationWordOptions, HyphenatorRegistry, LanguageTag, ProofEngine, ProofRunInput, ProofSpan,
 };
@@ -27,8 +28,13 @@ use rocx_store::{
     read_hyphenation_settings,
 };
 use unicode_bidi::{BidiInfo, Level};
-use unicode_linebreak::{BreakOpportunity, linebreaks};
-use unicode_script::{Script, UnicodeScript};
+
+/// Yields UAX #14 line-break byte offsets within `text` (excluding leading `0`).
+pub(super) fn line_break_offsets(text: &str) -> impl Iterator<Item = usize> + '_ {
+    icu_segmenter::LineSegmenter::new_auto(Default::default())
+        .segment_str(text)
+        .skip_while(|&b| b == 0)
+}
 
 use crate::LayoutError;
 use crate::cascade::{

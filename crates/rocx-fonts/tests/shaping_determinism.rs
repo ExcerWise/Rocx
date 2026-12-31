@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use kurbo::{Affine, PathEl, Point, Shape};
+use rocx_fonts::Script;
 use rocx_fonts::{
     DiscoveryMode, FontError, FontFallbackSpec, FontRegistry, FontResolveQuery, FontWeight,
     GlyphSynthesis, MAX_PARAGRAPH_SHAPE_BYTES, ShapedFontSpan, ShapedGlyph, ShapedRun,
     ShapedTextMeasurer, ShapingOptions, TextMeasurer, WordFontSlot, segment_paragraph_runs,
     shape_run,
 };
-use unicode_script::Script;
 
 fn assert_glyphs_bit_identical(a: &[ShapedGlyph], b: &[ShapedGlyph]) {
     assert_eq!(a.len(), b.len());

@@ -65,7 +65,7 @@ impl PackHttpFetcher for MockFetcher {
 }
 
 fn sha256_leak(bytes: &[u8]) -> &'static str {
-    Box::leak(hex::encode(Sha256::digest(bytes)).into_boxed_str())
+    Box::leak(const_hex::encode(Sha256::digest(bytes)).into_boxed_str())
 }
 
 #[test]

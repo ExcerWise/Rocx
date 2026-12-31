@@ -2,8 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use data_encoding::BASE64 as BASE64_STANDARD;
 use rocx_contracts::{EngineError, ImportWarningKind, ResourceLimits};
 use rocx_io::hwpx::package::{HWPX_MIME, HWPX_ODF_MANIFEST_NS, HwpxWriteEntry, write_hwpx_zip};
 use rocx_io::limits::{
@@ -595,7 +594,7 @@ fn cancellation_token_aborts_every_builtin_codec_import_and_export() {
     );
 
     // Confirm data URL base64 import helper also does not leak or hang when cancelled
-    let png_b64 = BASE64_STANDARD.encode([0x89, 0x50, 0x4E, 0x47]);
+    let png_b64 = BASE64_STANDARD.encode(&[0x89, 0x50, 0x4E, 0x47]);
     let md_img = format!("![x](data:image/png;base64,{png_b64})");
     assert_eq!(
         import_markdown_to_package(md_img.as_bytes(), &import_opts).unwrap_err(),

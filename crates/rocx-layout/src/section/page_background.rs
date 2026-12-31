@@ -475,7 +475,10 @@ pub(crate) fn parse_page_background(pkg: &OoxmlPackage) -> Option<PageBackground
             "tile" => rel_id.map(|rel_id| VmlBackgroundFill::TileImage { part_id, rel_id }),
             "gradient" => {
                 let angle_deg = attr_local(vf, "angle")
-                    .and_then(|s| fast_float2::parse::<f64, _>(s.trim()).ok())
+                    .and_then(|s| {
+                        <f64 as lexical_parse_float::FromLexical>::from_lexical(s.trim().as_bytes())
+                            .ok()
+                    })
                     .filter(|v| v.is_finite())
                     .unwrap_or(0.0);
                 let focus = parse_vml_pct(attr_local(vf, "focus").unwrap_or("0")).unwrap_or(0.0);
@@ -522,12 +525,12 @@ pub(super) fn attr_local<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a st
 pub(super) fn parse_vml_pct(raw: &str) -> Option<f64> {
     let t = raw.trim();
     if let Some(pct) = t.strip_suffix('%') {
-        fast_float2::parse::<f64, _>(pct.trim())
+        <f64 as lexical_parse_float::FromLexical>::from_lexical(pct.trim().as_bytes())
             .ok()
             .filter(|v| v.is_finite())
             .map(|v| (v / 100.0).clamp(-1.0, 1.0))
     } else {
-        fast_float2::parse::<f64, _>(t)
+        <f64 as lexical_parse_float::FromLexical>::from_lexical(t.as_bytes())
             .ok()
             .filter(|v| v.is_finite())
             .map(|v| v.clamp(-1.0, 1.0))
@@ -540,9 +543,10 @@ pub(super) fn parse_vml_focus_position(raw: Option<&str>) -> Option<(f64, f64)> 
     let parse_coord = |s: &str| -> Option<f64> {
         let t = s.trim();
         let val = if let Some(p) = t.strip_suffix('%') {
-            fast_float2::parse::<f64, _>(p.trim()).ok()? / 100.0
+            <f64 as lexical_parse_float::FromLexical>::from_lexical(p.trim().as_bytes()).ok()?
+                / 100.0
         } else {
-            fast_float2::parse::<f64, _>(t).ok()?
+            <f64 as lexical_parse_float::FromLexical>::from_lexical(t.as_bytes()).ok()?
         };
         val.is_finite().then_some(val.clamp(0.0, 1.0))
     };
@@ -567,11 +571,11 @@ pub(super) fn parse_vml_gradient_stops(
                 continue;
             };
             let pos = if let Some(fixed) = pos_raw.trim().strip_suffix('f') {
-                fast_float2::parse::<f64, _>(fixed)
+                <f64 as lexical_parse_float::FromLexical>::from_lexical(fixed.as_bytes())
                     .ok()
                     .map(|v| (v / 65536.0).clamp(0.0, 1.0))
             } else {
-                fast_float2::parse::<f64, _>(pos_raw.trim())
+                <f64 as lexical_parse_float::FromLexical>::from_lexical(pos_raw.trim().as_bytes())
                     .ok()
                     .map(|v| v.clamp(0.0, 1.0))
             };

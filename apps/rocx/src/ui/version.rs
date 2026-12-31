@@ -100,7 +100,7 @@ impl AppWorkspaceView {
         // Defer secondary OS window creation so parent focus-out handlers cannot double-lease
         // `AppWorkspaceView` while `self` is still borrowed.
         cx.defer(move |app| {
-            match gpui_kit::open_window(options, app, move |new_win, cx| {
+            let open_task = gpui_kit::open_window(options, app, move |new_win, cx| {
                 let view = cx.new(|cx| {
                     AppWorkspaceView::new_with_runtime(new_state, new_runtime, smoke_ms, cx)
                 });
@@ -118,20 +118,24 @@ impl AppWorkspaceView {
                     win.focus(&canvas_focus, app);
                 });
                 view
-            }) {
+            });
+            app.spawn(async move |cx| match open_task.await {
                 Ok(_) => {
-                    app.activate(true);
+                    cx.update(|app| app.activate(true));
                 }
                 Err(err) => {
-                    let _ = weak.update(app, |ws, ws_cx| {
-                        ws.state.chrome.set_status_banner(
-                            crate::state::StatusBannerKind::Error,
-                            err.to_string(),
-                        );
-                        ws_cx.notify();
+                    cx.update(|app| {
+                        let _ = weak.update(app, |ws, ws_cx| {
+                            ws.state.chrome.set_status_banner(
+                                crate::state::StatusBannerKind::Error,
+                                err.to_string(),
+                            );
+                            ws_cx.notify();
+                        });
                     });
                 }
-            }
+            })
+            .detach();
         });
     }
 

@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use base64::Engine as _;
 use rocx_commands::{
     ClipboardPayload, CommandError, CommandMeta, CommandRegistry, CommandRequest,
     DocumentSelection, EditorSession, MAX_CLIPBOARD_BYTES, MAX_CLIPBOARD_HTML_DEPTH,
@@ -827,7 +826,7 @@ fn hostile_clipboard_payloads_never_panic_or_fetch() {
 
     // Also test oversized PNG through `edit.paste` (base64 & byte array).
     let oversized_png = vec![0x89u8; MAX_CLIPBOARD_IMAGE_BYTES + 32];
-    let oversized_b64 = base64::engine::general_purpose::STANDARD.encode(&oversized_png);
+    let oversized_b64 = data_encoding::BASE64.encode(&oversized_png);
     let paste_cmd = CommandId::new("edit.paste").expect("valid CommandId");
     let big_err = session
         .execute_command(CommandRequest::new(
@@ -4191,7 +4190,7 @@ fn assert_m18_image_and_shape_bounds(read_dir: &Path, write_dir: &Path) {
         &mut session,
         "image.insert",
         json!({
-            "bytesBase64": base64::engine::general_purpose::STANDARD.encode(tiny_valid_png()),
+            "bytesBase64": data_encoding::BASE64.encode(&tiny_valid_png()),
             "contentType": "image/png",
             "widthEmu": 914_400,
             "heightEmu": 914_400
@@ -4226,7 +4225,7 @@ fn assert_m18_image_and_shape_bounds(read_dir: &Path, write_dir: &Path) {
         &mut session,
         "image.insert",
         json!({
-            "bytesBase64": base64::engine::general_purpose::STANDARD.encode(crafted_png_bomb_bytes(10_000, 10_000)),
+            "bytesBase64": data_encoding::BASE64.encode(&crafted_png_bomb_bytes(10_000, 10_000)),
             "contentType": "image/png",
             "widthEmu": 914_400,
             "heightEmu": 914_400
@@ -4588,7 +4587,7 @@ fn assert_m18_media_ole_sandbox_and_magic_bounds(read_dir: &Path, write_dir: &Pa
                 "insert.oleObject",
                 json!({
                     "filename": filename,
-                    "bytesBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+                    "bytesBase64": data_encoding::BASE64.encode(bytes),
                 }),
             )
             .is_err(),
@@ -4613,7 +4612,7 @@ fn assert_m18_media_ole_sandbox_and_magic_bounds(read_dir: &Path, write_dir: &Pa
             "insert.media",
             json!({
                 "filename": "fake.mp4",
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(b"\x7FELFexecutable"),
+                "bytesBase64": data_encoding::BASE64.encode(b"\x7FELFexecutable"),
             }),
         )
         .is_err(),

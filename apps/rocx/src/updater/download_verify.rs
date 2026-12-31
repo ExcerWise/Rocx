@@ -48,7 +48,7 @@ pub(super) fn stream_body_with_hash<R: Read>(
             .store(total_written, Ordering::Relaxed);
     }
     file.flush()?;
-    Ok(hex::encode(hasher.finalize()))
+    Ok(const_hex::encode(hasher.finalize()))
 }
 
 pub(super) const fn is_redirect_status(status: u16) -> bool {
@@ -527,7 +527,7 @@ pub(super) fn sha256_file_matches(path: &Path, expected_hex: &str) -> bool {
         }
         hasher.update(&buf[..n]);
     }
-    hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected_hex)
+    const_hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected_hex)
 }
 
 pub(super) fn cleanup_stale_version_dirs(updates_dir: &Path, keep_version: &str) {

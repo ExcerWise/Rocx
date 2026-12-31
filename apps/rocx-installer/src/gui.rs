@@ -607,14 +607,19 @@ pub fn run_installer_gui_with_identity_and_hook(
             let options = wizard_window_options(title.clone(), bounds);
             let view_identity = identity.clone();
             let hook = post_install_hook.clone();
-            if let Err(err) = gpui_kit::open_window(options, cx, move |_, cx| {
+            let open_task = gpui_kit::open_window(options, cx, move |_, cx| {
                 cx.new(|cx| InstallerWizardView::new(view_identity, hook, cx))
-            }) {
-                eprintln!("{bin_name}: failed to open wizard window: {err}");
-                cx.quit();
-                return;
-            }
-            cx.activate(true);
+            });
+            cx.spawn(async move |cx| match open_task.await {
+                Ok(_) => {
+                    cx.update(|cx| cx.activate(true));
+                }
+                Err(err) => {
+                    eprintln!("{bin_name}: failed to open wizard window: {err}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }
 

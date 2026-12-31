@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use base64::Engine as _;
 use rocx_contracts::{
     AuthorIdentity, CommentThreadId, EngineError, MarkupFilter, MarkupViewMode,
     MergeConflictPolicy, NodeId, PartId, PrivacyScrubOptions, RedactionPdfOptions, RedactionStyle,

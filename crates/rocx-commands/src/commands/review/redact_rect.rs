@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    AuthorIdentity, BTreeSet, CanExecuteState, CommandError, DocumentProtectionEdit, EditorSession,
+    FindOptions, FormatId, MAX_CLIPBOARD_BYTES, MAX_REDACTION_LABEL_BYTES, MAX_SCAN_DEPTH, Map,
+    MarkupViewMode, MergeConflictPolicy, MergeOptions, MergeStats, NodeId, NodeKind, OoxmlElement,
+    OoxmlPackage, PartId, Path, PrivacyScrubOptions, RedactPlan, RedactionStyle, RedactionTarget,
+    StoryScope, TransactionOptions, TreeDocOp, Value, apply_redact_plan_atomically, enabled_state,
+    find_all, find_element_in_part, is_valid_xml_text, is_xml_safe, json, localized_disabled,
+    obj_or_empty, opt_bool, opt_str, opt_u64, project_final_paragraph_text,
+    read_document_protection, read_embedded_object_summary, reject_unknown_keys, req_f64, req_str,
+    req_usize, selected_paragraphs, story_part, story_scope_for_part_id, u32_to_usize,
+    usize_to_u32,
+};
 
 pub(super) fn encode_optional_merge_base64(
     return_base64: bool,
@@ -15,9 +26,7 @@ pub(super) fn encode_optional_merge_base64(
             "merged package base64 exceeds {MAX_CLIPBOARD_BYTES} byte limit"
         )));
     }
-    Ok(Some(
-        base64::engine::general_purpose::STANDARD.encode(bytes),
-    ))
+    Ok(Some(data_encoding::BASE64.encode(bytes)))
 }
 
 pub(super) fn apply_merge_session_handoff(

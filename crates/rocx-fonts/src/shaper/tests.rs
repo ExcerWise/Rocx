@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
+use crate::script::Script;
 use kurbo::Shape;
 use rocx_contracts::{
     FontVariationCoord, OpenTypeFeatureSettings, OpenTypeLigatures, OpenTypeNumForm,
     OpenTypeNumSpacing,
 };
-use unicode_script::Script;
 
 use super::{
     FontFallbackSpec, FontRegistry, GlyphSynthesis, SYSTEM_EA_FALLBACKS, SYSTEM_HANGUL_FALLBACKS,

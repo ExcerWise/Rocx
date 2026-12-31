@@ -6,6 +6,7 @@ use std::sync::Arc;
 use rocx_contracts::{
     HyphenationSettings, MarkupFilter, MarkupViewMode, NodeId, PartId, RevisionId,
 };
+use rocx_fonts::Script;
 use rocx_fonts::script::FontFallbackSpec;
 use rocx_fonts::{ShapingOptions, TextDirection, TextMeasurer, VerticalLayoutMode};
 use rocx_proof::ProofEngine;
@@ -14,7 +15,6 @@ use rocx_store::{
     read_bibliography_from_package, read_hyphenation_settings,
 };
 use sha2::{Digest, Sha256};
-use unicode_script::Script;
 
 use crate::LayoutError;
 use crate::cascade::{ResolvedBorderEdge, StyleCascade, effective_p_pr_for_mode};

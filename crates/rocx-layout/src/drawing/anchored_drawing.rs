@@ -372,13 +372,15 @@ pub fn probe_svg_dimensions(bytes: &[u8]) -> Option<ProbedSvg> {
     let opts = usvg::Options {
         resources_dir: None,
         dpi: 96.0,
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_mime, _data, _opts| None),
-            resolve_string: Box::new(|_href, _opts| None),
-        },
         ..usvg::Options::default()
     };
-    let tree = usvg::Tree::from_xmltree(&doc, &opts).ok()?;
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_mime, _data, _opts, _resolvers| None),
+            resolve_string: Box::new(|_href, _opts, _resolvers| None),
+        },
+    };
+    let tree = usvg::Tree::from_xmltree(&doc, &opts, &resolvers).ok()?;
     let rendered_image_nodes = count_usvg_image_nodes(tree.root(), 0);
     let size = tree.size();
     let width_pt = f64::from(size.width()) * PX_TO_PT;

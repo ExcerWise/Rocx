@@ -107,7 +107,7 @@ pub(super) fn shape_chunk(
     } else {
         harfrust::Direction::LeftToRight
     });
-    let tag = harfrust::Tag::from_be_bytes(ctx.script.as_iso15924_tag().to_be_bytes());
+    let tag = harfrust::Tag::from_be_bytes(crate::script::script_iso15924_tag(ctx.script));
     if let Some(hf_script) = harfrust::Script::from_iso15924_tag(tag) {
         buffer.set_script(Some(hf_script));
     }

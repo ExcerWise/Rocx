@@ -197,7 +197,7 @@ fn scan_hf_elem_deps_marks_citation_as_dynamic_ref_and_hf_incremental_matches_fu
             hint: None,
         },
         false,
-        unicode_script::Script::Latin,
+        rocx_fonts::Script::Latin,
         &rocx_fonts::ShapingOptions {
             font_size_pt: 12.0,
             ..rocx_fonts::ShapingOptions::default()

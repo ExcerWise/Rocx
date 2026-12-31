@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use data_encoding::BASE64 as BASE64_STANDARD;
 use rocx_contracts::{ImportWarningKind, PartId, ResourceLimits};
 use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
 use rocx_layout::{LayoutOptions, layout_document_full};
@@ -480,7 +479,7 @@ fn imports_empty_markdown_and_separate_ordered_lists_and_footnote_rels() {
 #[test]
 fn rejects_spoofed_data_image_mime_and_preserves_nested_image_alt() {
     // JPEG magic disguised as image/png + SVG data URI + nested image alt text.
-    let spoofed_b64 = BASE64_STANDARD.encode([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+    let spoofed_b64 = BASE64_STANDARD.encode(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
     let svg_b64 = BASE64_STANDARD.encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>");
     let md = format!(
         "![spoof](data:image/png;base64,{spoofed_b64}) \

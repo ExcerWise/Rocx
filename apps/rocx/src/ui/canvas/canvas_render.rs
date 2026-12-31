@@ -271,14 +271,6 @@ pub(super) struct DocumentCanvasPrepaint {
     pub(super) a11y_snapshot: A11yDocumentSnapshot,
 }
 
-impl IntoElement for DocumentCanvasElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for DocumentCanvasElement {
     type RequestLayoutState = ();
     type PrepaintState = DocumentCanvasPrepaint;

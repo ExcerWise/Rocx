@@ -1,17 +1,16 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use crate::script::{FontFallbackSpec, Script, script_iso15924_tag};
 use kurbo::{Affine, BezPath, Join, PathEl, Shape, Stroke, StrokeOpts};
 use rocx_contracts::FontVariationCoord;
 use sha2::{Digest, Sha256};
-use unicode_script::Script;
 
 use crate::FontError;
 use crate::limits::{DEFAULT_SHAPE_CACHE_CAPACITY, MAX_SHAPE_CACHE_TEXT_BYTES};
 use crate::math_metrics::{MathFontMetrics, MathStretchAxis, MathStretchedGlyph};
 use crate::metrics::word_line_metrics_override;
 use crate::registry::{FontKey, FontRegistry, FontResolveQuery, FontWeight};
-use crate::script::FontFallbackSpec;
 use crate::shaper::{
     GlyphSynthesis, ShapedRun, ShapingOptions, compute_line_metrics_from_meta, shape_run,
 };
@@ -642,7 +641,7 @@ fn build_shape_cache_key(
     hash_opt_str(&mut hasher, font_spec.cs);
     hash_opt_str(&mut hasher, font_spec.hint);
     hasher.update([u8::from(is_rtl)]);
-    hasher.update(script.as_iso15924_tag().to_be_bytes());
+    hasher.update(script_iso15924_tag(script));
     hasher.update(quantize_f64(opts.font_size_pt).to_le_bytes());
     hasher.update(quantize_f64(opts.char_scale_pct).to_le_bytes());
     hasher.update(quantize_f64(opts.tracking_pt).to_le_bytes());

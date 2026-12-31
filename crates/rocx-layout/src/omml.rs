@@ -4,12 +4,12 @@ use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, Rect};
 use rocx_contracts::{NodeId, PartId};
+use rocx_fonts::Script;
 use rocx_fonts::{
     FontFallbackSpec, MathFontMetrics, MathStretchAxis, MathStretchedGlyph, ShapingOptions,
     TextMeasurer,
 };
 use rocx_store::{OoxmlElement, OoxmlNode, XmlNamespace};
-use unicode_script::Script;
 
 use crate::cascade::{HighlightColor, ResolvedRunStyle, UnderlineStyle, VerticalAlign};
 use crate::limits::{MAX_MATH_DEPTH, MAX_MATH_NODES};

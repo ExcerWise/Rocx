@@ -35,8 +35,7 @@ fn body_para_text(session: &EditorSession, idx: usize) -> String {
 }
 
 fn assert_hostile_html_sanitized() {
-    let tiny_b64 =
-        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TINY_PNG_BYTES);
+    let tiny_b64 = data_encoding::BASE64.encode(TINY_PNG_BYTES);
     let hostile_html = format!(
         "<html><body><!--StartFragment-->\
              <p onclick=\"alert(1)\"><b>SafeBold</b><i>SafeItalic</i>\
@@ -95,8 +94,7 @@ fn assert_hostile_html_sanitized() {
 }
 
 fn assert_single_undo_image_paste() {
-    let tiny_b64 =
-        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TINY_PNG_BYTES);
+    let tiny_b64 = data_encoding::BASE64.encode(TINY_PNG_BYTES);
     let mut img_session = blank_session();
     let html_img = format!(
         "<!--StartFragment--><p>Hello <img src=\"data:image/png;base64,{tiny_b64}\"/> World</p><!--EndFragment-->"

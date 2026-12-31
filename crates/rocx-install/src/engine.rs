@@ -324,7 +324,7 @@ impl<B: SystemBackend> InstallEngine<B> {
         files.push(InstalledFileRecord {
             relative_path: rel,
             size_bytes: bytes.len() as u64,
-            sha256_hex: hex::encode(Sha256::digest(&bytes)),
+            sha256_hex: const_hex::encode(Sha256::digest(&bytes)),
             executable: true,
         });
         files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));

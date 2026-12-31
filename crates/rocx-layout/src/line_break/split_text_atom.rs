@@ -3,8 +3,8 @@ use super::{
     FontFallbackSpec, HyphenationSettings, HyphenationWordOptions, LanguageTag, LayoutError,
     LineBuildCtx, LineSplitInputs, ParagraphAlignment, PositionedRunKind, ResolvedParagraphStyle,
     ResolvedRunStyle, Script, ShapedRun, ShapingOptions, SplitTextOutcome, TabStopAlignment,
-    TextAtom, TextMeasurer, UnicodeScript, VerticalAlign, VerticalLayoutMode, VerticalOrientation,
-    VerticalRunOrientation, apply_cjk_and_space_adjustments, cjk_boundary_gap,
+    TextAtom, TextMeasurer, VerticalAlign, VerticalLayoutMode, VerticalOrientation,
+    VerticalRunOrientation, apply_cjk_and_space_adjustments, char_script, cjk_boundary_gap,
     collect_space_utf16_offsets, collect_text_break_candidates, contains_rtl_char,
     effective_line_alignment, extract_hyphenatable_word, is_ea_overflow_punct,
     is_overflow_punct_enabled, line_atoms_trimmed_and_spaces_w, measure_text_spaces_w,
@@ -816,7 +816,7 @@ pub(crate) fn split_by_script(text: &str) -> Vec<(&str, Script)> {
     let mut start = 0usize;
     let mut cur_script = None;
     for (idx, ch) in text.char_indices() {
-        let sc = ch.script();
+        let sc = char_script(ch);
         if matches!(sc, Script::Common | Script::Inherited) {
             continue;
         }
@@ -905,7 +905,7 @@ pub(super) fn collect_hangul_utf16_offsets(text: &str) -> Vec<u32> {
     let mut out = Vec::new();
     let mut u16 = 0u32;
     for ch in text.chars() {
-        if ch.script() == Script::Hangul {
+        if char_script(ch) == Script::Hangul {
             out.push(u16);
         }
         u16 += ch.len_utf16() as u32;
@@ -914,7 +914,7 @@ pub(super) fn collect_hangul_utf16_offsets(text: &str) -> Vec<u32> {
 }
 
 pub(super) fn is_cjk_grid_char(ch: char, style: &ResolvedRunStyle, para_has_cjk: bool) -> bool {
-    is_east_asian_script(ch.script())
+    is_east_asian_script(char_script(ch))
         || ('\u{3000}'..='\u{303F}').contains(&ch)
         || ('\u{FF01}'..='\u{FF60}').contains(&ch)
         || ('\u{FFE0}'..='\u{FFE6}').contains(&ch)

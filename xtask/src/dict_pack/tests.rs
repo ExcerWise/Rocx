@@ -446,7 +446,7 @@ fn offline_cache_seeded_sources_compile_br_and_na_targets_without_network() {
     use super::{compile_libreoffice_gug, compile_target_language, print_build_summary};
 
     fn seed_cache(cache_dir: &std::path::Path, url: &str, content: &str) {
-        let key = hex::encode(Sha256::digest(url.as_bytes()));
+        let key = const_hex::encode(Sha256::digest(url.as_bytes()));
         fs::write(cache_dir.join(format!("{key}.bin")), content.as_bytes()).expect("seed cache");
     }
 

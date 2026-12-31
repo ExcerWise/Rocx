@@ -136,8 +136,8 @@ pub(super) fn build_vml_polyline_geom(ctx: &VmlLeafSizeCtx<'_>) -> Option<VmlGeo
         let h = sh.unwrap_or(ctx.def_h).clamp(1.0, MAX_DRAWING_EXTENT_PT);
         let mut bp = BezPath::new();
         for (idx, &[tx, ty]) in tokens.as_chunks::<2>().0.iter().enumerate() {
-            let vx = fast_float2::parse::<f64, _>(tx).ok()?;
-            let vy = fast_float2::parse::<f64, _>(ty).ok()?;
+            let vx: f64 = lexical_parse_float::FromLexical::from_lexical(tx.as_bytes()).ok()?;
+            let vy: f64 = lexical_parse_float::FromLexical::from_lexical(ty.as_bytes()).ok()?;
             if !vx.is_finite() || !vy.is_finite() {
                 return None;
             }
@@ -234,11 +234,15 @@ pub(super) fn build_vml_arc_geom(ctx: &VmlLeafSizeCtx<'_>) -> VmlGeomBuild {
     let w = sw.unwrap_or(ctx.def_w).clamp(1.0, MAX_DRAWING_EXTENT_PT);
     let h = sh.unwrap_or(ctx.def_h).clamp(1.0, MAX_DRAWING_EXTENT_PT);
     let start_deg = attr_ci(ctx.shape, "startangle")
-        .and_then(|s| fast_float2::parse::<f64, _>(s.trim()).ok())
+        .and_then(|s| {
+            <f64 as lexical_parse_float::FromLexical>::from_lexical(s.trim().as_bytes()).ok()
+        })
         .filter(|v| v.is_finite())
         .unwrap_or(0.0);
     let end_deg = attr_ci(ctx.shape, "endangle")
-        .and_then(|s| fast_float2::parse::<f64, _>(s.trim()).ok())
+        .and_then(|s| {
+            <f64 as lexical_parse_float::FromLexical>::from_lexical(s.trim().as_bytes()).ok()
+        })
         .filter(|v| v.is_finite())
         .unwrap_or(90.0);
 

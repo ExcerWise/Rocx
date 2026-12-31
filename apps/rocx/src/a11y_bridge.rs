@@ -10,7 +10,7 @@ use std::hash::Hash;
 use accesskit::{Action, Live, Node, NodeId as AccessKitNodeId, Role, TextPosition, TextSelection};
 use gpui_kit::{
     A11ySubtreeBuilder, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Position, Style, Window, point, px, size,
+    LayoutId, Pixels, Position, Style, Window, point, px, size,
 };
 use rocx_commands::EditorSession;
 use rocx_contracts::{DocumentViewMode, NodeId, PartId};
@@ -353,14 +353,6 @@ impl A11yLiveRegionElement {
             priority,
             text: text.into(),
         }
-    }
-}
-
-impl IntoElement for A11yLiveRegionElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

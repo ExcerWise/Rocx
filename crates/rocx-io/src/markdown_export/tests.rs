@@ -1,8 +1,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use data_encoding::BASE64 as BASE64_STANDARD;
 use rocx_contracts::{ImportWarningKind, ResourceLimits};
 use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
 use rocx_layout::{LayoutOptions, layout_document_full};

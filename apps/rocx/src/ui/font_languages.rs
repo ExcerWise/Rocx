@@ -1,11 +1,11 @@
 //! Conservative family matches from Microsoft's Windows font list and Noto's script names.
 //! https://learn.microsoft.com/en-us/typography/fonts/windows_11_font_list
+use icu_properties::props::Script;
+use icu_properties::{CodePointMapData, PropertyParser};
 use rocx_store::{OoxmlElement, OoxmlNode, OoxmlPackage};
 use std::collections::HashSet;
-use unicode_script::{Script, UnicodeScript};
 
 fn designed_script(name: &str) -> Option<Script> {
-    use Script::*;
     let lower = name.trim_start_matches('@').to_ascii_lowercase();
     let name = lower.strip_suffix(" ui").unwrap_or(&lower);
     Some(match name {
@@ -22,7 +22,7 @@ fn designed_script(name: &str) -> Option<Script> {
         | "hiragino mincho pro"
         | "hiragino kaku gothic pron"
         | "hiragino mincho pron"
-        | "osaka" => Hiragana,
+        | "osaka" => Script::Hiragana,
         "malgun gothic"
         | "gulim"
         | "gulimche"
@@ -32,33 +32,31 @@ fn designed_script(name: &str) -> Option<Script> {
         | "dotumche"
         | "gungsuh"
         | "gungsuhche"
-        | "apple sd gothic neo" => Hangul,
+        | "apple sd gothic neo" => Script::Hangul,
         "microsoft yahei" | "microsoft jhenghei" | "simsun" | "simsun-extb" | "nsimsun"
         | "simhei" | "kaiti" | "fangsong" | "mingliu" | "pmingliu" | "mingliu-extb"
-        | "pmingliu-extb" | "dfkai-sb" | "pingfang sc" | "pingfang tc" | "pingfang hk" => Han,
+        | "pmingliu-extb" | "dfkai-sb" | "pingfang sc" | "pingfang tc" | "pingfang hk" => {
+            Script::Han
+        }
         "traditional arabic" | "arabic typesetting" | "simplified arabic" | "andalus"
-        | "sakkal majalla" | "urdu typesetting" => Arabic,
-        "david" | "frankruehl" | "miriam" | "aharoni" => Hebrew,
-        "mangal" | "kokila" | "utsaah" | "aparajita" => Devanagari,
-        "vrinda" | "shonar bangla" => Bengali,
-        "latha" | "vijaya" => Tamil,
-        "dokchampa" => Lao,
-        "angsana new" | "leelawadee" | "cordia new" => Thai,
-        "microsoft himalaya" => Tibetan,
-        "mongolian baiti" => Mongolian,
-        "myanmar text" => Myanmar,
-        "khmer" | "daunpenh" | "moolboran" => Khmer,
-        "ethiopia jiret" | "nyala" => Ethiopic,
+        | "sakkal majalla" | "urdu typesetting" => Script::Arabic,
+        "david" | "frankruehl" | "miriam" | "aharoni" => Script::Hebrew,
+        "mangal" | "kokila" | "utsaah" | "aparajita" => Script::Devanagari,
+        "vrinda" | "shonar bangla" => Script::Bengali,
+        "latha" | "vijaya" => Script::Tamil,
+        "dokchampa" => Script::Lao,
+        "angsana new" | "leelawadee" | "cordia new" => Script::Thai,
+        "microsoft himalaya" => Script::Tibetan,
+        "mongolian baiti" => Script::Mongolian,
+        "myanmar text" => Script::Myanmar,
+        "khmer" | "daunpenh" | "moolboran" => Script::Khmer,
+        "ethiopia jiret" | "nyala" => Script::Ethiopic,
         _ if name.starts_with("noto ") || name.starts_with("source han ") => {
             match name.split_whitespace().last()? {
-                "jp" | "japanese" => Hiragana,
-                "kr" | "korean" => Hangul,
-                "sc" | "tc" | "hk" => Han,
-                script => Script::from_full_name(&format!(
-                    "{}{}",
-                    script.get(..1)?.to_ascii_uppercase(),
-                    script.get(1..)?
-                ))?,
+                "jp" | "japanese" => Script::Hiragana,
+                "kr" | "korean" => Script::Hangul,
+                "sc" | "tc" | "hk" => Script::Han,
+                script => PropertyParser::<Script>::new().get_loose(script)?,
             }
         }
         _ => return None,
@@ -73,26 +71,25 @@ struct Languages {
 
 impl Languages {
     fn tag(&mut self, tag: &str) {
-        use Script::*;
         let lang = tag.split(['-', '_']).next().unwrap_or_default();
         let script = match lang.to_ascii_lowercase().as_str() {
-            "ja" => Hiragana,
+            "ja" => Script::Hiragana,
             "zh" | "yue" => {
                 self.chinese = true;
-                Han
+                Script::Han
             }
-            "ko" => Hangul,
-            "ar" | "fa" | "ur" | "ps" => Arabic,
-            "he" | "yi" => Hebrew,
-            "hi" | "mr" | "ne" | "sa" => Devanagari,
-            "bn" => Bengali,
-            "ta" => Tamil,
-            "th" => Thai,
-            "lo" => Lao,
-            "km" => Khmer,
-            "bo" => Tibetan,
-            "my" => Myanmar,
-            "am" => Ethiopic,
+            "ko" => Script::Hangul,
+            "ar" | "fa" | "ur" | "ps" => Script::Arabic,
+            "he" | "yi" => Script::Hebrew,
+            "hi" | "mr" | "ne" | "sa" => Script::Devanagari,
+            "bn" => Script::Bengali,
+            "ta" => Script::Tamil,
+            "th" => Script::Thai,
+            "lo" => Script::Lao,
+            "km" => Script::Khmer,
+            "bo" => Script::Tibetan,
+            "my" => Script::Myanmar,
+            "am" => Script::Ethiopic,
             _ => return,
         };
         self.scripts.insert(script);
@@ -118,11 +115,12 @@ impl Languages {
                     if t.value.is_ascii() {
                         continue;
                     }
+                    let script_map = CodePointMapData::<Script>::new();
                     self.scripts.extend(
                         t.value
                             .chars()
                             .filter(|c| !c.is_ascii())
-                            .map(|c| c.script()),
+                            .map(|c| script_map.get(c)),
                     );
                 }
                 _ => {}
@@ -132,13 +130,18 @@ impl Languages {
     }
 
     fn accepts(&self, name: &str) -> bool {
-        use Script::*;
         let has = |s| self.scripts.contains(&s);
-        let japanese = has(Hiragana) || has(Katakana);
+        let japanese = has(Script::Hiragana) || has(Script::Katakana);
         match designed_script(name) {
             None => true,
-            Some(Hiragana) => japanese || (has(Han) && !self.chinese && !has(Hangul)),
-            Some(Han) => self.chinese || has(Bopomofo) || (has(Han) && !japanese && !has(Hangul)),
+            Some(Script::Hiragana) => {
+                japanese || (has(Script::Han) && !self.chinese && !has(Script::Hangul))
+            }
+            Some(Script::Han) => {
+                self.chinese
+                    || has(Script::Bopomofo)
+                    || (has(Script::Han) && !japanese && !has(Script::Hangul))
+            }
             Some(script) => has(script),
         }
     }

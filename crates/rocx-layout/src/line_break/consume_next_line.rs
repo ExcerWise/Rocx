@@ -1,15 +1,14 @@
 use super::{
-    BTreeSet, BreakOpportunity, CompatibilityRule, ConsumeLineOpts, ConsumedLineStep,
-    InlineBreakKind, LayoutError, LineAtom, LineBox, LineBuildCtx, LineSplitInputs,
-    LogicalLineSpec, MAX_PARAGRAPH_LINES, ParagraphComposerMode, ResolvedRunStyle, Script, TabAtom,
-    TabStopAlignment, TextAtom, UnicodeScript, VerticalLayoutMode, apply_split_outcome,
-    atom_fits_with_overflow_punct, cjk_boundary_gap, compute_list_marker_metrics,
-    compute_marker_pen_next, compute_pic_bullet_size_pt, contains_rtl_char,
-    effective_run_font_size, line_available_width, line_start_rel, line_visual_horizontal_bounds,
-    linebreaks, materialize_line_boxes, materialize_line_boxes_with_start, measure_text_advance,
-    note_ref_run_style, note_separator_rule_width, peek_cross_atom_kinsoku_split,
-    resolve_line_top_punct_bonus, resolve_note_ref_label, resolve_tab_stop_for_atom,
-    split_text_atom_at_width,
+    BTreeSet, CompatibilityRule, ConsumeLineOpts, ConsumedLineStep, InlineBreakKind, LayoutError,
+    LineAtom, LineBox, LineBuildCtx, LineSplitInputs, LogicalLineSpec, MAX_PARAGRAPH_LINES,
+    ParagraphComposerMode, ResolvedRunStyle, Script, TabAtom, TabStopAlignment, TextAtom,
+    VerticalLayoutMode, apply_split_outcome, atom_fits_with_overflow_punct, char_script,
+    cjk_boundary_gap, compute_list_marker_metrics, compute_marker_pen_next,
+    compute_pic_bullet_size_pt, contains_rtl_char, effective_run_font_size, line_available_width,
+    line_break_offsets, line_start_rel, line_visual_horizontal_bounds, materialize_line_boxes,
+    materialize_line_boxes_with_start, measure_text_advance, note_ref_run_style,
+    note_separator_rule_width, peek_cross_atom_kinsoku_split, resolve_line_top_punct_bonus,
+    resolve_note_ref_label, resolve_tab_stop_for_atom, split_text_atom_at_width,
 };
 
 pub(super) fn break_atoms_into_lines(
@@ -473,11 +472,11 @@ pub(super) fn first_linebreak_after_non_space(
     prior_has_non_space: bool,
     word_wrap: bool,
 ) -> Option<usize> {
-    for (byte_idx, kind) in linebreaks(text) {
+    for byte_idx in line_break_offsets(text) {
         if byte_idx == 0 || byte_idx >= text.len() {
             continue;
         }
-        if kind == BreakOpportunity::Mandatory && text[..byte_idx].ends_with('\n') {
+        if text[..byte_idx].ends_with('\n') {
             continue;
         }
         if word_wrap && is_mid_hangul_word_break(text, byte_idx) {
@@ -767,7 +766,7 @@ pub(crate) fn is_mid_hangul_word_break(text: &str, byte_idx: usize) -> bool {
     let Some(next) = text[byte_idx..].chars().next() else {
         return false;
     };
-    prev.script() == Script::Hangul && next.script() == Script::Hangul
+    char_script(prev) == Script::Hangul && char_script(next) == Script::Hangul
 }
 
 pub(crate) fn is_ea_opening_punct(ch: char) -> bool {

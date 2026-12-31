@@ -172,7 +172,7 @@ impl<'a> VmlPathParser<'a> {
                 }
             }
             let tok = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
-            return fast_float2::parse::<f64, _>(tok)
+            return <f64 as lexical_parse_float::FromLexical>::from_lexical(tok.as_bytes())
                 .ok()
                 .filter(|v| v.is_finite());
         }

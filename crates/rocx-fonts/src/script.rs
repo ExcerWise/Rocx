@@ -1,9 +1,24 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+pub use icu_properties::props::Script;
 use serde::{Deserialize, Serialize};
 use unicode_bidi::{BidiInfo, Level};
-use unicode_script::Script;
+
+/// Returns the Unicode `Script` property for `ch` using compiled `icu_properties` data.
+#[must_use]
+pub fn char_script(ch: char) -> Script {
+    icu_properties::CodePointMapData::<Script>::new().get(ch)
+}
+
+/// Returns the 4-byte ISO 15924 ASCII tag for `script`, falling back to `*b"Zzzz"`.
+#[must_use]
+pub fn script_iso15924_tag(script: Script) -> [u8; 4] {
+    icu_properties::PropertyNamesShort::<Script>::new()
+        .get(script)
+        .and_then(|s| s.as_bytes().try_into().ok())
+        .unwrap_or(*b"Zzzz")
+}
 
 const DEFAULT_FALLBACK_FAMILY: &str = "Calibri";
 
@@ -108,7 +123,7 @@ impl<'a> FontFallbackSpec<'a> {
             if fallback_ch.is_none() {
                 fallback_ch = Some(ch);
             }
-            let raw = Script::from(ch);
+            let raw = char_script(ch);
             if raw != Script::Inherited {
                 let effective_script = if matches!(raw, Script::Common | Script::Unknown)
                     && !matches!(script, Script::Common | Script::Inherited | Script::Unknown)
@@ -177,7 +192,7 @@ pub fn segment_paragraph_runs(
 
     for (char_idx, (byte_idx, ch)) in text.char_indices().enumerate() {
         let level = bidi.levels[byte_idx].number();
-        let raw_script = Script::from(ch);
+        let raw_script = char_script(ch);
         let next_strong = lookahead_rev[lookahead_rev.len() - 1 - char_idx];
 
         let prev_in_level = active_by_level.filter(|(lvl, _, _)| *lvl == level);
@@ -237,7 +252,7 @@ fn compute_next_strong_scripts(text: &str, levels: &[Level]) -> Vec<Option<Scrip
             next_strong = None;
         }
         out_rev.push(next_strong.map(|(_, script)| script));
-        let raw_script = Script::from(ch);
+        let raw_script = char_script(ch);
         if !matches!(
             raw_script,
             Script::Common | Script::Inherited | Script::Unknown
@@ -322,7 +337,7 @@ fn resolve_char_script_and_slot(
             .unwrap_or(Script::Arabic),
         WordFontSlot::Ascii => prev_script
             .filter(|s| {
-                !matches!(s, Script::Common | Script::Inherited | Script::Unknown)
+                !matches!(*s, Script::Common | Script::Inherited | Script::Unknown)
                     && !is_east_asian_script(*s)
                     && !is_complex_script(*s)
             })

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use quick_xml::XmlVersion;
 use quick_xml::encoding::DecodingReader;
 use quick_xml::errors::{Error as QuickXmlError, IllFormedError, SyntaxError};
-use quick_xml::escape::EscapeError;
+use quick_xml::escape::{EscapeError, ParseCharRefError};
 use quick_xml::events::{BytesDecl, BytesRef, BytesStart, Event};
 use quick_xml::reader::Reader;
 use rocx_contracts::{EngineError, ResourceLimits};
@@ -175,7 +175,14 @@ impl<'a> ParseState<'a> {
             _ if r.is_char_ref() => {
                 let resolved = r
                     .resolve_char_ref()
-                    .map_err(|e| StoreError::Xml(e.to_string()))?
+                    .map_err(|e| match e {
+                        QuickXmlError::Escape(EscapeError::InvalidCharRef(
+                            ParseCharRefError::IllegalCharacter(cp),
+                        )) => StoreError::InvalidXmlText(format!(
+                            "character reference U+{cp:04X} is forbidden in XML 1.0"
+                        )),
+                        other => StoreError::Xml(other.to_string()),
+                    })?
                     .ok_or(StoreError::EntityForbidden)?;
                 let mut utf8 = [0u8; 4];
                 let encoded = resolved.encode_utf8(&mut utf8);
@@ -422,6 +429,11 @@ fn collect_tag_attributes(
                 QuickXmlError::Escape(EscapeError::UnrecognizedEntity(_, _)) => {
                     StoreError::EntityForbidden
                 }
+                QuickXmlError::Escape(EscapeError::InvalidCharRef(
+                    ParseCharRefError::IllegalCharacter(cp),
+                )) => StoreError::InvalidXmlText(format!(
+                    "attribute `{key}` contains invalid XML 1.0 character U+{cp:04X}"
+                )),
                 other => StoreError::Xml(other.to_string()),
             })?;
         if !is_valid_xml_text(&val) {

@@ -105,7 +105,7 @@ impl GuideEnv {
         if let Some(v) = self.resolve_builtin(tok) {
             return v;
         }
-        fast_float2::parse::<f64, _>(tok)
+        <f64 as lexical_parse_float::FromLexical>::from_lexical(tok.as_bytes())
             .ok()
             .filter(|v| v.is_finite())
             .unwrap_or(0.0)

@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use hayro_syntax::Pdf;
 use hayro_syntax::object::Dict;
+use icu_properties::CodePointMapData;
+use icu_properties::props::Script;
 use rocx_fidelity_core::visual::{PositionedLine, RenderedBaseline};
 use serde::{Deserialize, Serialize};
-use unicode_script::{Script, UnicodeScript};
 
 const MAX_SCANNED_PAGES_FOR_IMAGES: usize = 64;
 const MAX_XOBJECTS_PER_PAGE: usize = 64;
@@ -148,6 +149,7 @@ fn detect_multi_column_or_tabular(lines: &[PositionedLine]) -> bool {
 }
 
 fn classify_scripts(texts: &[String]) -> (Vec<String>, bool) {
+    let script_map = CodePointMapData::<Script>::new();
     let mut scripts: BTreeSet<&'static str> = BTreeSet::new();
     let mut has_rtl = false;
 
@@ -156,7 +158,7 @@ fn classify_scripts(texts: &[String]) -> (Vec<String>, bool) {
             if !ch.is_alphabetic() {
                 continue;
             }
-            match ch.script() {
+            match script_map.get(ch) {
                 Script::Latin => {
                     scripts.insert("script_latin");
                 }

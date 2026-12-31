@@ -6,13 +6,13 @@ use kurbo::{Affine, BezPath, Ellipse, Point, Rect, RoundedRect, Shape};
 use rocx_contracts::{
     ImageEffectsSpec, NodeId, PartId, ShapeStrokeDash, SmartArtColorPalette, SmartArtLayoutKind,
 };
+use rocx_fonts::Script;
 use rocx_fonts::{FontFallbackSpec, ShapingOptions, TextMeasurer};
 use rocx_store::{
     OoxmlElement, OoxmlNode, OoxmlPackage, SmartArtNode, SmartArtNodeRole, SmartArtSpec,
     find_diagram_data_part, find_diagram_drawing_part, read_smartart_spec,
     smartart::parse_diagram_data_element,
 };
-use unicode_script::Script;
 
 use crate::cascade::{UnderlineStyle, VerticalAlign};
 use crate::drawing::{DspDrawingResolveCtx, TextboxLayoutFn, resolve_dsp_drawing_shapes};

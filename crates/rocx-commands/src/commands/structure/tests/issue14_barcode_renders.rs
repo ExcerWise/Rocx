@@ -132,15 +132,15 @@ fn issue6_sequential_inline_image_inserts_preserve_forward_order() {
     let mut inserted_ids = Vec::new();
     for (name, bytes) in [("img1", png1), ("img2", png2), ("img3", png3)] {
         let out = exec(
-                &mut session,
-                "image.insert",
-                json!({
-                    "bytesBase64": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
-                    "contentType": "image/png",
-                    "name": name,
-                }),
-            )
-            .expect("image.insert");
+            &mut session,
+            "image.insert",
+            json!({
+                "bytesBase64": data_encoding::BASE64.encode(&bytes),
+                "contentType": "image/png",
+                "name": name,
+            }),
+        )
+        .expect("image.insert");
         inserted_ids.push(rocx_contracts::NodeId(
             out.data["drawingId"].as_u64().expect("drawingId"),
         ));

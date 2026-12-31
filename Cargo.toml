@@ -36,7 +36,7 @@ members = [
 [workspace.package]
 version = "0.5.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.96"
 
 [workspace.dependencies]
 rocx-api = { path = "crates/rocx-api" }
@@ -62,56 +62,61 @@ rocx-sandbox = { path = "crates/rocx-sandbox" }
 rocx-store = { path = "crates/rocx-store" }
 rocx-versioning = { path = "crates/rocx-versioning" }
 rocx-zotero = { path = "crates/rocx-zotero" }
-libc = "0.2.191"
-windows-sys = "0.61.2"
-postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+libc = "0.2.192"
+windows-sys = "0.101.0"
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 cargo_metadata = "0.23.1"
-thiserror = "2.0.21"
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+thiserror = "2.0.27"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
-quick-xml = { version = "0.42.0", features = ["encoding"] }
-zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
-atoi_simd = "0.18.1"
-fast-float2 = "0.2.4"
-memchr = "2.8.3"
-sha2 = "0.11.1"
-kurbo = "0.13.1"
+quick-xml = { version = "0.43.0", features = ["encoding"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+flate2 = { version = "1.2.0", default-features = false, features = ["zlib-rs"] }
+lexical-parse-integer = "1.0.6"
+lexical-parse-float = "1.0.6"
+memchr = "2.8.4"
+sha2 = "0.11.3"
+kurbo = "0.13.2"
 peniko = "0.6.1"
-vello_cpu = "0.4.0"
+vello_cpu = "0.5.0"
 krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
+# Held at 0.9.0: hayro-syntax 0.10.0 Decryptor::new silently retries empty password b""
+# without exposing Pdf::is_encrypted(), breaking R8 encrypted-PDF rejection.
 hayro = "0.9.0"
 hayro-interpret = "0.9.0"
 hayro-syntax = "0.9.0"
-getrandom = "0.4.3"
-hex = "0.4.3"
-gpui-kit = "0.10.0"
+getrandom = "0.4.4"
+const-hex = "1.20.0"
+gpui-kit = "1.2.0"
+# Pinned to match gpui-kit 1.2.0 -> gpui =0.3.0 exposed accesskit 0.24 types (A11ySubtreeBuilder).
 accesskit = "0.24.1"
 image = { version = "0.25.10", default-features = false }
 jxl = "0.8.0"
-jixel = { version = "0.5.14", default-features = false, features = ["avx", "neon", "sse", "wasm", "splines"] }
-usvg = { version = "0.46.0", default-features = false }
-harfrust = "0.15.0"
-skrifa = "0.49.0"
+jixel = { version = "0.6.1", default-features = false, features = ["avx", "neon", "sse", "wasm", "splines"] }
+usvg = { version = "0.51.0", default-features = false }
+harfrust = "0.16.2"
+skrifa = "0.50.0"
 subsetter = { version = "0.2.6", default-features = false }
-fontique = "0.13.0"
+fontique = "0.14.0"
 unicode-bidi = "0.3.18"
-unicode-linebreak = "0.1.5"
-unicode-script = "0.5.9"
-unicode-segmentation = "1.13.3"
+icu_segmenter = "2.4.0"
+icu_properties = "2.4.0"
+unicode-segmentation = "1.14.0"
 spellbook = "0.4.2"
-base64 = "0.22.1"
+data-encoding = "2.12.0"
 chardetng = "1.0.0"
 encoding_rs = "0.8.44"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rfd = "0.18.0"
 arboard = "3.7.0"
-jni = "0.22.4"
+jni = "0.22.5"
 uniffi = "0.33.0"
 sys-locale = "0.3.2"
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-ureq = { version = "3.0", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip"] }
-hayagriva = { version = "0.10", default-features = false }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip"] }
+hayagriva = { version = "0.10.1", default-features = false }
+tempfile = "3.27.0"
+odbc-api = { version = "30.1.0", default-features = false, features = ["odbc_version_3_80"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -378,7 +378,7 @@ impl CachedFetcher {
     }
 
     pub fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
-        let key = hex::encode(Sha256::digest(url.as_bytes()));
+        let key = const_hex::encode(Sha256::digest(url.as_bytes()));
         let cache_path = self.cache_dir.join(format!("{key}.bin"));
         if cache_path.is_file() {
             return fs::read(&cache_path)
@@ -712,7 +712,7 @@ pub(crate) fn push_record(
         name: name.to_owned(),
         url: url.to_owned(),
         license: license.to_owned(),
-        sha256: hex::encode(Sha256::digest(bytes)),
+        sha256: const_hex::encode(Sha256::digest(bytes)),
         bytes: bytes.len(),
     });
 }

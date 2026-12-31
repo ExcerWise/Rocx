@@ -521,9 +521,9 @@ fn formatting_marks_record_breaks_bidi_elements_alignment_and_table_shifts() {
 
 #[test]
 fn ieee_citations_in_footnotes_endnotes_and_textboxes_settle_across_two_passes() {
+    use rocx_fonts::Script;
     use rocx_fonts::script::FontFallbackSpec;
     use rocx_fonts::{ShapingOptions, TextMeasurer};
-    use unicode_script::Script;
 
     fn shape_ids(measurer: &ShapedTextMeasurer, text: &str, font_size_pt: f32) -> Vec<u32> {
         let spec = FontFallbackSpec {

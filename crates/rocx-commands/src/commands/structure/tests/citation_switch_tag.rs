@@ -514,8 +514,6 @@ fn cross_story_update_all_and_insert_cross_reference_commit_atomically() {
 
 #[test]
 fn image_effects_and_compress_commands_round_trip_and_skip_svg() {
-    use base64::Engine as _;
-
     let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
     let png1 = make_test_noisy_png(240, 240, 1);
     let png2 = make_test_noisy_png(240, 240, 7);
@@ -527,7 +525,7 @@ fn image_effects_and_compress_commands_round_trip_and_skip_svg() {
             s,
             "image.insert",
             json!({
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+                "bytesBase64": data_encoding::BASE64.encode(bytes),
                 "contentType": ct,
                 "widthEmu": 914_400,
                 "heightEmu": 914_400,
@@ -580,7 +578,6 @@ fn image_effects_and_compress_commands_round_trip_and_skip_svg() {
 
 #[test]
 fn image_insert_and_compress_jxl_with_selectable_rates_and_undo() {
-    use base64::Engine as _;
     use rocx_contracts::{ImageCompressionFormat, ImageCompressionPreset};
 
     use crate::{ImageCompressPlanOptions, preview_image_compression};
@@ -603,7 +600,7 @@ fn image_insert_and_compress_jxl_with_selectable_rates_and_undo() {
         &mut session,
         "image.insert",
         json!({
-            "bytesBase64": base64::engine::general_purpose::STANDARD.encode(&jxl_seed.bytes),
+            "bytesBase64": data_encoding::BASE64.encode(&jxl_seed.bytes),
             "contentType": "image/jxl",
         }),
     )
@@ -623,7 +620,7 @@ fn image_insert_and_compress_jxl_with_selectable_rates_and_undo() {
         &mut s_rates,
         "image.insert",
         json!({
-            "bytesBase64": base64::engine::general_purpose::STANDARD.encode(&png_src),
+            "bytesBase64": data_encoding::BASE64.encode(&png_src),
             "contentType": "image/png",
             "widthEmu": 914_400,
             "heightEmu": 914_400,

@@ -6,11 +6,11 @@ use super::{
     NodeId, NoteMarkContext, NumberFormat, ParagraphComposerMode, ParagraphPageInfo,
     ParagraphTextAlignment, PartId, PositionedRun, PositionedRunKind, ResolvePageHfArgs,
     ResolvedInlinePiece, ResolvedListItem, ResolvedParagraphStyle, TextAtom, TextMeasurer,
-    UnderlineStyle, UnicodeScript, VerticalLayoutMode, apply_line_spacing_and_grid,
-    bundled_hyphenator_registry, effective_para_style_with_marker, group_ea_ornament_atoms,
-    initial_line0_cursor_offset, is_east_asian_script, is_mid_hangul_word_break, linebreaks,
-    measure_text_advance, note_ref_run_style, note_separator_rule_width, push_piece_as_atom,
-    resolve_note_ref_label, resolve_page_header_footer, shift_run_x,
+    UnderlineStyle, VerticalLayoutMode, apply_line_spacing_and_grid, bundled_hyphenator_registry,
+    char_script, effective_para_style_with_marker, group_ea_ornament_atoms,
+    initial_line0_cursor_offset, is_east_asian_script, is_mid_hangul_word_break,
+    line_break_offsets, measure_text_advance, note_ref_run_style, note_separator_rule_width,
+    push_piece_as_atom, resolve_note_ref_label, resolve_page_header_footer, shift_run_x,
 };
 
 pub(super) fn sum_eligible_space_widths(
@@ -529,7 +529,7 @@ pub(crate) fn measure_pieces_min_max_width(
         group_ea_ornament_atoms(&mut atoms, &ea_env)?;
     }
     let para_has_cjk = atoms.iter().any(|atom| match atom {
-        LineAtom::Text(t) => t.text.chars().any(|c| is_east_asian_script(c.script())),
+        LineAtom::Text(t) => t.text.chars().any(|c| is_east_asian_script(char_script(c))),
         _ => false,
     });
     let ctx = LineBuildCtx {
@@ -635,7 +635,7 @@ pub(super) fn measure_text_atom_min_word_w(
     let word_wrap = ctx.para_style.word_wrap();
     let mut min_w = 0.0_f64;
     let mut prev_b = 0usize;
-    for (b_idx, _) in linebreaks(&txt.text) {
+    for b_idx in line_break_offsets(&txt.text) {
         if word_wrap && b_idx < txt.text.len() && is_mid_hangul_word_break(&txt.text, b_idx) {
             continue;
         }

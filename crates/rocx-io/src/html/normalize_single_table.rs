@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    ActiveRowSpan, Arc, AstBuildCtx, BASE64_STANDARD, CachedHtmlMedia, Digest, DomElem, DomNode,
+    EMU_PER_PX_96DPI, HtmlAlign, HtmlBlock, HtmlPara, HtmlParaStyle, HtmlResolvedImage,
+    HtmlRunStyle, HtmlTableCell, HtmlTableRow, HtmlVMerge, HtmlVertAlign, ImportWarningKind,
+    IoError, MAX_HTML_TABLE_COLS, MAX_HTML_TABLE_ROWS, MAX_IMAGE_BYTES, MAX_INLINE_HEIGHT_EMU,
+    MAX_INLINE_WIDTH_EMU, RawHtmlCell, ResourceLimits, Sha256, decode_raster_image,
+    push_html_warning, walk_dom_children,
+};
 
 pub(super) fn charge_or_reuse_media(
     digest: [u8; 32],

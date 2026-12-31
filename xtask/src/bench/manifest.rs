@@ -92,7 +92,7 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hex::encode(hasher.finalize()))
+    Ok(const_hex::encode(hasher.finalize()))
 }
 
 fn collect_all_candidates(corpus_root: &Path) -> Result<Vec<Candidate>, String> {
@@ -416,7 +416,7 @@ fn write_manifest_jsonl(path: &Path, entries: &[ManifestEntry]) -> Result<String
     writer
         .flush()
         .map_err(|err| format!("flush manifest {}: {err}", path.display()))?;
-    Ok(hex::encode(hasher.finalize()))
+    Ok(const_hex::encode(hasher.finalize()))
 }
 
 fn build_meta(

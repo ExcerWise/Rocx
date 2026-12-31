@@ -52,7 +52,7 @@ impl ControlKeyGuard {
         let mut random_bytes = [0u8; KEY_BYTES_LEN];
         getrandom::fill(&mut random_bytes)
             .map_err(|err| ControlKeyError::Entropy(err.to_string()))?;
-        let key_hex = hex::encode(random_bytes);
+        let key_hex = const_hex::encode(random_bytes);
 
         fs::create_dir_all(profile_dir)?;
         validate_profile_dir_not_symlink(profile_dir, false)?;

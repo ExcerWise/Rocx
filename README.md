@@ -90,7 +90,7 @@ Standard `.docx` files authored in both editions remain 100% ISO/IEC 29500 OOXML
 
 ## Build &amp; Test
 
-Requires Rust 1.95+ (edition 2024):
+Requires Rust 1.96+ (edition 2024):
 
 ```sh
 cargo run -p xtask -- layers

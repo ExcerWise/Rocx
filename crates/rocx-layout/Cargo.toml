@@ -10,7 +10,7 @@ rocx-contracts = { workspace = true }
 rocx-fonts = { workspace = true }
 rocx-proof = { workspace = true }
 rocx-store = { workspace = true }
-fast-float2 = { workspace = true }
+lexical-parse-float = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
 jxl = { workspace = true }
 kurbo = { workspace = true }
@@ -19,8 +19,7 @@ serde = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 unicode-bidi = { workspace = true }
-unicode-linebreak = { workspace = true }
-unicode-script = { workspace = true }
+icu_segmenter = { workspace = true }
 usvg = { workspace = true }
 
 [lints]

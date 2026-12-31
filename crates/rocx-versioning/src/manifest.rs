@@ -346,7 +346,7 @@ pub fn write_manifest(doc_dir: &Path, manifest: &VersionManifest) -> Result<(), 
 /// Computes the lowercase 64-character SHA-256 hexadecimal digest of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    const_hex::encode(Sha256::digest(bytes))
 }
 
 pub(crate) fn read_file_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, VersioningError> {
@@ -426,7 +426,7 @@ fn open_unique_temp_file(dir: &Path) -> Result<(File, StageTempFile), Versioning
         let mut rand_bytes = [0u8; TEMP_RAND_BYTES];
         getrandom::fill(&mut rand_bytes)
             .map_err(|err| VersioningError::Io(std::io::Error::other(err.to_string())))?;
-        let name = format!(".tmp.{pid}.{}", hex::encode(rand_bytes));
+        let name = format!(".tmp.{pid}.{}", const_hex::encode(rand_bytes));
         let path = dir.join(name);
 
         let mut opts = OpenOptions::new();

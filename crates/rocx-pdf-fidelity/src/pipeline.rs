@@ -140,10 +140,10 @@ pub fn run_pdf_fixture(
 
     let import = import_pdf_once(&raw_bytes, pdf, shared);
     let is_encrypted = import.sandbox_outcome == PdfSandboxOutcome::Encrypted;
-    let baseline_res = if is_encrypted {
-        None
-    } else {
+    let baseline_res = if import.imported.is_some() {
         Some(prepare_baseline_guarded(&raw_bytes, shared.opts.dpi))
+    } else {
+        None
     };
     let traits = match (&baseline_res, is_encrypted) {
         (Some(Ok(base)), false) => {

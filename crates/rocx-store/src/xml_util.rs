@@ -128,24 +128,24 @@ pub fn escape_xml_attr(s: &str) -> Result<Cow<'_, str>, StoreError> {
     escape_xml_impl(s, true)
 }
 
-/// Parses an ASCII base-10 signed 32-bit integer using SIMD-accelerated `atoi_simd`.
+/// Parses an ASCII base-10 signed 32-bit integer using `lexical-parse-integer`.
 #[must_use]
 pub fn parse_i32_bytes(bytes: &[u8]) -> Option<i32> {
-    atoi_simd::parse::<i32, true, true>(bytes).ok()
+    lexical_parse_integer::FromLexical::from_lexical(bytes).ok()
 }
 
-/// Parses an ASCII base-10 signed 64-bit integer using SIMD-accelerated `atoi_simd`.
+/// Parses an ASCII base-10 signed 64-bit integer using `lexical-parse-integer`.
 #[must_use]
 pub fn parse_i64_bytes(bytes: &[u8]) -> Option<i64> {
-    atoi_simd::parse::<i64, true, true>(bytes).ok()
+    lexical_parse_integer::FromLexical::from_lexical(bytes).ok()
 }
 
-/// Parses a finite IEEE-754 `f64` from ASCII bytes using `fast_float2`, rejecting `NaN`/`inf`.
+/// Parses a finite IEEE-754 `f64` from ASCII bytes using `lexical-parse-float`, rejecting `NaN`/`inf`.
 #[must_use]
 pub fn parse_f64_bytes(bytes: &[u8]) -> Option<f64> {
-    fast_float2::parse::<f64, _>(bytes)
+    lexical_parse_float::FromLexical::from_lexical(bytes)
         .ok()
-        .filter(|value| value.is_finite())
+        .filter(|value: &f64| value.is_finite())
 }
 
 #[cfg(test)]

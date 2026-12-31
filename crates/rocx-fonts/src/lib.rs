@@ -42,7 +42,10 @@ pub use registry::{
     DiscoveryMode, FontCapabilities, FontData, FontKey, FontRegistry, FontResolveQuery, FontStyle,
     FontWeight, NamedFontInstance, OpenTypeFeatureInfo, ResolvedFace, VariableAxisInfo,
 };
-pub use script::{FontFallbackSpec, ScriptRun, WordFontSlot, segment_paragraph_runs};
+pub use script::{
+    FontFallbackSpec, Script, ScriptRun, WordFontSlot, char_script, script_iso15924_tag,
+    segment_paragraph_runs,
+};
 pub use shaper::{
     GlyphSynthesis, ShapedFontSpan, ShapedGlyph, ShapedRun, ShapingOptions, font_substitutes_vert,
     shape_run,

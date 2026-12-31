@@ -4,7 +4,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use base64::Engine as _;
 use rocx_commands::{CommandError, CommandRequest, EditorSession, PathSandbox, SessionConfig};
 use rocx_contracts::CommandId;
 use rocx_store::ops::media_ole::MAX_EMBEDDED_OBJECT_BYTES;
@@ -128,7 +127,7 @@ fn ole_and_media_commands_enforce_path_sandbox() {
             cmd("insert.oleObject"),
             json!({
                 "filename": "notes.txt",
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(b"hello ole"),
+                "bytesBase64": data_encoding::BASE64.encode(b"hello ole"),
             }),
         ))
         .expect("insert.oleObject via bytesBase64");
@@ -245,7 +244,7 @@ fn ole_and_media_commands_enforce_path_sandbox() {
 #[test]
 fn ole_display_as_icon_media_update_and_picture_action_gating() {
     let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank session");
-    let pdf_b64 = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4\n%test\n");
+    let pdf_b64 = data_encoding::BASE64.encode(b"%PDF-1.4\n%test\n");
 
     let ole_out = session
         .execute_command(CommandRequest::new(
@@ -301,7 +300,7 @@ fn ole_display_as_icon_media_update_and_picture_action_gating() {
     );
 
     // Local media: media.update updates label in place; Picture crop/replace/compress are blocked.
-    let mp4_b64 = base64::engine::general_purpose::STANDARD.encode(b"\x00\x00\x00\x18ftypmp42");
+    let mp4_b64 = data_encoding::BASE64.encode(b"\x00\x00\x00\x18ftypmp42");
     let media_out = session
         .execute_command(CommandRequest::new(
             cmd("insert.media"),
@@ -385,7 +384,7 @@ fn edit_cut_exports_and_deletes_ole_and_svg_media_and_copy_preserves_utf16_offse
     let para_id = ordered.start.paragraph_id;
     let story = session.selection().story().clone();
 
-    let pdf_b64 = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4\n%ole\n");
+    let pdf_b64 = data_encoding::BASE64.encode(b"%PDF-1.4\n%ole\n");
     let ole_out = session
         .execute_command(CommandRequest::new(
             cmd("insert.oleObject"),
@@ -445,7 +444,7 @@ fn edit_cut_exports_and_deletes_ole_and_svg_media_and_copy_preserves_utf16_offse
     assert!(rocx_store::list_embedded_objects(session.package()).is_empty());
 
     // Insert default SVG-poster local media card and edit.cut it as well.
-    let wav_b64 = base64::engine::general_purpose::STANDARD.encode(b"RIFF\x24\x00\x00\x00WAVEfmt ");
+    let wav_b64 = data_encoding::BASE64.encode(b"RIFF\x24\x00\x00\x00WAVEfmt ");
     let media_out = session
         .execute_command(CommandRequest::new(
             cmd("insert.media"),
@@ -564,7 +563,7 @@ fn cross_story_media_inspect_extract_update_and_protection_checks() {
             cmd("insert.oleObject"),
             json!({
                 "filename": "hdr.pdf",
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(payload_bytes),
+                "bytesBase64": data_encoding::BASE64.encode(payload_bytes),
                 "displayAsIcon": false
             }),
         ))
@@ -577,7 +576,7 @@ fn cross_story_media_inspect_extract_update_and_protection_checks() {
             cmd("insert.media"),
             json!({
                 "filename": "hdr-clip.mp4",
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(mp4_bytes),
+                "bytesBase64": data_encoding::BASE64.encode(mp4_bytes),
                 "label": "Header Clip"
             }),
         ))
@@ -643,7 +642,7 @@ fn cross_story_media_inspect_extract_update_and_protection_checks() {
             cmd("insert.media"),
             json!({
                 "filename": "body-clip.mp4",
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(b"\x00\x00\x00\x18ftypmp42body"),
+                "bytesBase64": data_encoding::BASE64.encode(b"\x00\x00\x00\x18ftypmp42body"),
                 "label": "Body Clip"
             }),
         ))
@@ -687,9 +686,9 @@ fn media_cards_reject_image_opacity_and_effects_and_skip_apply_to_all_compress()
             cmd("insert.media"),
             json!({
                 "filename": "poster-clip.mp4",
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(b"\x00\x00\x00\x18ftypmp42"),
+                "bytesBase64": data_encoding::BASE64.encode(b"\x00\x00\x00\x18ftypmp42"),
                 "label": "Poster Clip",
-                "posterBytesBase64": base64::engine::general_purpose::STANDARD.encode(&poster_png),
+                "posterBytesBase64": data_encoding::BASE64.encode(&poster_png),
                 "posterContentType": "image/png"
             }),
         ))
@@ -747,7 +746,7 @@ fn media_cards_reject_image_opacity_and_effects_and_skip_apply_to_all_compress()
         .execute_command(CommandRequest::new(
             cmd("image.insert"),
             json!({
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(&pic_png),
+                "bytesBase64": data_encoding::BASE64.encode(&pic_png),
                 "contentType": "image/png"
             }),
         ))

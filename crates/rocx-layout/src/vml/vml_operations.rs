@@ -92,17 +92,17 @@ pub(crate) fn parse_vml_color_attr(raw: &str) -> Option<RgbColor> {
 pub(super) fn parse_vml_opacity_val(raw: &str) -> Option<f32> {
     let s = raw.trim();
     if let Some(pct) = s.strip_suffix('%') {
-        fast_float2::parse::<f32, _>(pct.trim())
+        <f32 as lexical_parse_float::FromLexical>::from_lexical(pct.trim().as_bytes())
             .ok()
             .filter(|v| v.is_finite())
             .map(|v| (v / 100.0).clamp(0.0, 1.0))
     } else if let Some(fixed) = s.strip_suffix('f').or_else(|| s.strip_suffix('F')) {
-        fast_float2::parse::<f32, _>(fixed.trim())
+        <f32 as lexical_parse_float::FromLexical>::from_lexical(fixed.trim().as_bytes())
             .ok()
             .filter(|v| v.is_finite())
             .map(|v| (v / 65_536.0).clamp(0.0, 1.0))
     } else {
-        fast_float2::parse::<f32, _>(s)
+        <f32 as lexical_parse_float::FromLexical>::from_lexical(s.as_bytes())
             .ok()
             .filter(|v| v.is_finite())
             .map(|v| v.clamp(0.0, 1.0))
@@ -112,17 +112,17 @@ pub(super) fn parse_vml_opacity_val(raw: &str) -> Option<f32> {
 pub(super) fn parse_vml_frac(raw: &str) -> Option<f64> {
     let t = raw.trim();
     if let Some(pct) = t.strip_suffix('%') {
-        fast_float2::parse::<f64, _>(pct.trim())
+        <f64 as lexical_parse_float::FromLexical>::from_lexical(pct.trim().as_bytes())
             .ok()
             .filter(|v| v.is_finite())
             .map(|v| v / 100.0)
     } else if let Some(fixed) = t.strip_suffix('f').or_else(|| t.strip_suffix('F')) {
-        fast_float2::parse::<f64, _>(fixed.trim())
+        <f64 as lexical_parse_float::FromLexical>::from_lexical(fixed.trim().as_bytes())
             .ok()
             .filter(|v| v.is_finite())
             .map(|v| v / 65_536.0)
     } else {
-        fast_float2::parse::<f64, _>(t)
+        <f64 as lexical_parse_float::FromLexical>::from_lexical(t.as_bytes())
             .ok()
             .filter(|v| v.is_finite())
     }
@@ -133,7 +133,7 @@ pub(super) fn parse_vml_rotation_and_flip(props: &BTreeMap<String, String>) -> (
         .get("rotation")
         .and_then(|v| {
             let trimmed = v.trim().trim_end_matches("deg").trim();
-            fast_float2::parse::<f64, _>(trimmed)
+            <f64 as lexical_parse_float::FromLexical>::from_lexical(trimmed.as_bytes())
                 .ok()
                 .filter(|n| n.is_finite())
         })
@@ -151,8 +151,8 @@ pub(super) fn parse_coord_pair(raw: &str) -> Option<(f64, f64)> {
     let mut parts = raw
         .split(|c: char| c == ',' || c.is_ascii_whitespace())
         .filter(|s| !s.is_empty());
-    let x = fast_float2::parse::<f64, _>(parts.next()?).ok()?;
-    let y = fast_float2::parse::<f64, _>(parts.next()?).ok()?;
+    let x: f64 = lexical_parse_float::FromLexical::from_lexical(parts.next()?.as_bytes()).ok()?;
+    let y: f64 = lexical_parse_float::FromLexical::from_lexical(parts.next()?.as_bytes()).ok()?;
     (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
@@ -189,7 +189,7 @@ pub(super) fn parse_len_in_unit_space(raw: &str, unit_to_pt: f64) -> Option<f64>
         let pt = parse_css_length_pt(t)?;
         (unit_to_pt.abs() > 1e-9).then_some(pt / unit_to_pt)
     } else {
-        fast_float2::parse::<f64, _>(t)
+        <f64 as lexical_parse_float::FromLexical>::from_lexical(t.as_bytes())
             .ok()
             .filter(|v| v.is_finite())
     }
@@ -281,7 +281,10 @@ pub(super) fn resolve_vml_fill(
         "gradient" => {
             let vml_angle = inh
                 .fill_attr("angle")
-                .and_then(|s| fast_float2::parse::<f64, _>(s.trim()).ok())
+                .and_then(|s| {
+                    <f64 as lexical_parse_float::FromLexical>::from_lexical(s.trim().as_bytes())
+                        .ok()
+                })
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0);
             let focus = inh
@@ -468,7 +471,9 @@ pub(super) fn map_vml_dashstyle(raw: &str, stroke_width_pt: f64) -> VmlDashSpec 
                 .split(|c: char| c.is_ascii_whitespace() || c == ',')
                 .filter(|s| !s.is_empty())
                 .take(16)
-                .filter_map(|s| fast_float2::parse::<f32, _>(s).ok())
+                .filter_map(|s| {
+                    <f32 as lexical_parse_float::FromLexical>::from_lexical(s.as_bytes()).ok()
+                })
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .map(|v| (v * w).clamp(0.25, 200.0))
                 .collect();
@@ -615,7 +620,9 @@ pub(super) fn resolve_vml_stroke<'a>(
     };
     let miter_limit = inh
         .stroke_attr("miterlimit")
-        .and_then(|s| fast_float2::parse::<f32, _>(s.trim()).ok())
+        .and_then(|s| {
+            <f32 as lexical_parse_float::FromLexical>::from_lexical(s.trim().as_bytes()).ok()
+        })
         .filter(|v| v.is_finite() && *v >= 1.0)
         .unwrap_or(8.0)
         .clamp(1.0, 20.0);
@@ -648,7 +655,7 @@ pub(super) fn parse_vml_adj_list(shape: &OoxmlElement, st: Option<&OoxmlElement>
         for (i, part) in raw.split(',').take(10).enumerate() {
             let t = part.trim();
             if !t.is_empty()
-                && let Ok(v) = fast_float2::parse::<f64, _>(t)
+                && let Ok(v) = <f64 as lexical_parse_float::FromLexical>::from_lexical(t.as_bytes())
                 && v.is_finite()
             {
                 dst[i] = v;

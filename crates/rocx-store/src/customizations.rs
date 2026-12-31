@@ -3,8 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use data_encoding::BASE64 as BASE64_STD;
 use rocx_contracts::{NodeId, PartId};
 use serde::{Deserialize, Serialize};
 
@@ -78,7 +77,7 @@ fn encode_style_arg_value(style_id: &str) -> String {
 }
 
 fn decode_style_arg_value(encoded: &str) -> Option<String> {
-    let raw = BASE64_STD.decode(encoded.trim()).ok()?;
+    let raw = BASE64_STD.decode(encoded.trim().as_bytes()).ok()?;
     if raw.is_empty() {
         return None;
     }

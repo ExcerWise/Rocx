@@ -178,7 +178,7 @@ pub fn canonical_ooxml_fingerprint(part: &OoxmlPart) -> String {
 pub fn canonical_ooxml_hash(part: &OoxmlPart) -> String {
     let fp = canonical_ooxml_fingerprint(part);
     let digest = Sha256::digest(fp.as_bytes());
-    hex::encode(digest)
+    const_hex::encode(digest)
 }
 
 struct DiffWalk {

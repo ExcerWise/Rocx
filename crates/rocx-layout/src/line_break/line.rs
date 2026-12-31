@@ -5,13 +5,13 @@ use super::{
     ListMarkerImage, ParagraphAlignment, PositionedLanguageSpan, PositionedRun, PositionedRunKind,
     Rect, ResolvedParagraphStyle, ResolvedRunStyle, RgbColor, Script, SegmentBuffers, SegmentOut,
     ShadingBox, ShapedRun, SingleLineBounds, TabLeaderBox, TabStopAlignment, TabbedSegmentOut,
-    TopLinePunctTargets, UnicodeScript, VerticalLayoutMode, VerticalRunOrientation,
-    align_tab_segment, apply_post_segments_horizontal_alignment, apply_top_line_punct_if_needed,
+    TopLinePunctTargets, VerticalLayoutMode, VerticalRunOrientation, align_tab_segment,
+    apply_post_segments_horizontal_alignment, apply_top_line_punct_if_needed,
     authored_average_width_styled, balanced_ascii_space_target_pt, char_grid_slot_advance,
-    cjk_extra_width_only, collect_cjk_grid_utf16_offsets, collect_hangul_utf16_offsets,
-    collect_space_utf16_offsets, compute_line_vertical_metrics, desired_word_spacing_scale,
-    desired_ws_text_delta, effective_line_alignment, effective_run_font_size,
-    emit_list_marker_on_line, hangul_fixed_width_pt, is_east_asian_script,
+    char_script, cjk_extra_width_only, collect_cjk_grid_utf16_offsets,
+    collect_hangul_utf16_offsets, collect_space_utf16_offsets, compute_line_vertical_metrics,
+    desired_word_spacing_scale, desired_ws_text_delta, effective_line_alignment,
+    effective_run_font_size, emit_list_marker_on_line, hangul_fixed_width_pt, is_east_asian_script,
     layout_rtl_tabbed_segments, layout_visual_segment, line_horizontal_bounds,
     line_visual_horizontal_bounds, measurer_space_pt, merge_shifted_segment,
     orient_ruby_box_vertical, push_tab_spacer_and_leader, resolve_tab_stop_for_atom,
@@ -110,8 +110,8 @@ pub(crate) fn cjk_boundary_gap(
     if doc_grid_type == DocGridType::SnapToChars && para_style.snap_to_grid() {
         return 0.0;
     }
-    let a_ea = is_east_asian_script(left_char.script());
-    let b_ea = is_east_asian_script(right_char.script());
+    let a_ea = is_east_asian_script(char_script(left_char));
+    let b_ea = is_east_asian_script(char_script(right_char));
     let a_lat_dig = left_char.is_ascii_alphanumeric();
     let b_lat_dig = right_char.is_ascii_alphanumeric();
     let active = (a_ea && b_lat_dig && should_autospace(para_style, right_char))
@@ -156,7 +156,7 @@ pub(super) fn should_autospace(para_style: &ResolvedParagraphStyle, ascii_ch: ch
 pub(super) fn contains_rtl_char(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
-            c.script(),
+            char_script(c),
             Script::Hebrew | Script::Arabic | Script::Syriac | Script::Thaana
         )
     })

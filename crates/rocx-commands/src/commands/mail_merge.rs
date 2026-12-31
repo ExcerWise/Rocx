@@ -142,7 +142,9 @@ fn load_odbc_dataset(
     query: &str,
     limits: &rocx_contracts::ResourceLimits,
 ) -> Result<MailMergeDataset, CommandError> {
-    use odbc_api::{ConnectionOptions, Cursor as _, Environment, buffers::TextRowSet};
+    use odbc_api::{
+        ConnectionOptions, Cursor as _, Environment, ResultSetMetadata as _, buffers::TextRowSet,
+    };
 
     let env = Environment::new()
         .map_err(|err| CommandError::InternalError(format!("ODBC environment error: {err}")))?;

@@ -20,7 +20,9 @@ fn mixed_languages_and_unknown_families() {
 #[test]
 fn untagged_han_is_ambiguous_until_language_is_known() {
     let mut langs = Languages::default();
-    langs.scripts.insert('字'.script());
+    langs
+        .scripts
+        .insert(CodePointMapData::<Script>::new().get('字'));
     assert!(langs.accepts("Meiryo"));
     assert!(langs.accepts("Microsoft YaHei"));
     langs.tag("zh-Hans");

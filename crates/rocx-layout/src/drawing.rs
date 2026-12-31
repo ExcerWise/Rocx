@@ -9,6 +9,7 @@ use rocx_contracts::{
     Angle60k, ArtisticImageEffect, Emu, ImageEffectsSpec, NodeId, PartId, Percentage1000,
     ShapeStrokeDash,
 };
+use rocx_fonts::Script;
 use rocx_fonts::{
     BodyTextVertical, FontFallbackSpec, ShapingOptions, TextMeasurer, VerticalLayoutMode,
 };
@@ -18,7 +19,6 @@ use rocx_store::{
     ops::find_element_in_part, part_name_key, read_drawing_effects, read_embedded_object_summary,
 };
 use serde::{Deserialize, Serialize};
-use unicode_script::Script;
 
 use crate::cascade::{UnderlineStyle, VerticalAlign};
 use crate::compat::{CompatibilityProfile, CompatibilityRule};

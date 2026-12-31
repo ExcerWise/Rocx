@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
+use crate::script::Script;
 use rocx_contracts::{
     EngineError, FontVariationCoord, MAX_VARIATION_AXES, OpenTypeFeatureSettings,
     OpenTypeLigatures, OpenTypeNumForm, OpenTypeNumSpacing,
 };
 use serde::{Deserialize, Serialize};
 use skrifa::{FontRef, MetadataProvider};
-use unicode_script::Script;
 
 use crate::FontError;
 use crate::limits::{MAX_FALLBACK_CHAIN, MAX_PARAGRAPH_SHAPE_BYTES};

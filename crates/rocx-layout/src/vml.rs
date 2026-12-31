@@ -10,12 +10,12 @@ use std::sync::Arc;
 
 use kurbo::{Affine, Arc as KurboArc, BezPath, Point, Rect};
 use rocx_contracts::{NodeId, PartId, ShapeStrokeDash};
+use rocx_fonts::Script;
 use rocx_fonts::{
     FontFallbackSpec, FontKey, GlyphSynthesis, ShapingOptions, TextMeasurer, VerticalLayoutMode,
     VerticalRunOrientation,
 };
 use rocx_store::{OoxmlElement, OoxmlNode, OoxmlPackage};
-use unicode_script::Script;
 
 use crate::cascade::{UnderlineStyle, VerticalAlign};
 use crate::drawing::{
@@ -346,7 +346,7 @@ impl VmlFormulaEnv {
             "pixelHeight" => self.pixel_h,
             "pixelLineWidth" => self.pixel_lw,
             "lineDrawn" => self.line_drawn,
-            _ => fast_float2::parse::<f64, _>(t)
+            _ => <f64 as lexical_parse_float::FromLexical>::from_lexical(t.as_bytes())
                 .ok()
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0),

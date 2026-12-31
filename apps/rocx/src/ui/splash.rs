@@ -34,7 +34,7 @@ pub const SPLASH_LOGO_RASTER_HEIGHT_PX: u32 = 352;
 const SPLASH_LOGO_LOGICAL_WIDTH_PX: f32 = 440.0;
 const SPLASH_LOGO_LOGICAL_HEIGHT_PX: f32 = 176.0;
 
-type SplashHandoffCallback = Box<dyn FnOnce(&mut App) + 'static>;
+type SplashHandoffCallback = Box<dyn FnOnce(&mut App) -> Task<()> + 'static>;
 
 /// Idempotent one-shot transition state ensuring the splashscreen opens the main window at most once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -167,17 +167,24 @@ impl SplashscreenView {
     }
 
     fn trigger_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let on_handoff = &mut self.on_handoff;
-        self.transition.complete_handoff(
-            || {
-                if let Some(handoff) = on_handoff.take() {
-                    handoff(cx);
-                }
-            },
-            || {
-                window.remove_window();
-            },
-        );
+        if !self.transition.begin_handoff() {
+            return;
+        }
+        let splash_handle = window.window_handle();
+        if let Some(handoff) = self.on_handoff.take() {
+            let main_task = handoff(cx);
+            // Wait for the main window to finish opening before closing the splashscreen so
+            // `on_window_closed` does not observe zero open windows and exit the application.
+            cx.spawn(async move |_, cx| {
+                main_task.await;
+                cx.update(|app| {
+                    let _ = splash_handle.update(app, |_, win, _| win.remove_window());
+                });
+            })
+            .detach();
+        } else {
+            window.remove_window();
+        }
     }
 }
 
@@ -250,15 +257,15 @@ impl Render for SplashscreenView {
 /// Opens the centered borderless splashscreen and invokes `on_handoff` at most once before closing.
 pub fn open_splash_and_handoff(
     cx: &mut App,
-    on_handoff: impl FnOnce(&mut App) + 'static,
-) -> gpui_kit::Result<AnyWindowHandle> {
+    on_handoff: impl FnOnce(&mut App) -> Task<()> + 'static,
+) -> Task<gpui_kit::Result<AnyWindowHandle>> {
     let options = splash_window_options(cx);
     let mut handoff_slot = Some(Box::new(on_handoff) as SplashHandoffCallback);
-    let (handle, _) = gpui_kit::open_window(options, cx, move |window, cx| {
+    let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
         let on_handoff = handoff_slot.take();
         cx.new(|cx| SplashscreenView::new(on_handoff, window, cx))
-    })?;
-    Ok(handle)
+    });
+    cx.spawn(async move |_| open_task.await.map(|(handle, _)| handle))
 }
 
 #[cfg(test)]

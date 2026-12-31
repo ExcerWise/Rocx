@@ -297,7 +297,7 @@ fn open_main_window(
     initial_title: String,
     smoke_exit_ms: Option<u64>,
     cx: &mut App,
-) {
+) -> gpui_kit::Task<()> {
     let bounds = Bounds::centered(
         None,
         size(px(DEFAULT_WINDOW_WIDTH_PX), px(DEFAULT_WINDOW_HEIGHT_PX)),
@@ -312,15 +312,18 @@ fn open_main_window(
         ..Default::default()
     };
 
-    if let Err(err) = gpui_kit::open_window(options, cx, |_, cx| {
+    let open_task = gpui_kit::open_window(options, cx, move |_, cx| {
         cx.new(|cx| AppWorkspaceView::new_with_runtime(state, runtime, smoke_exit_ms, cx))
-    }) {
-        eprintln!("rocx: failed to open Rocx SDI window: {err}");
-        cx.quit();
-        return;
-    }
-
-    cx.activate(true);
+    });
+    cx.spawn(async move |cx| match open_task.await {
+        Ok(_) => {
+            cx.update(|app| app.activate(true));
+        }
+        Err(err) => {
+            eprintln!("rocx: failed to open Rocx SDI window: {err}");
+            cx.update(|app| app.quit());
+        }
+    })
 }
 
 fn launch_startup_window(
@@ -332,24 +335,38 @@ fn launch_startup_window(
 ) {
     if show_splash {
         let handoff_slot = Rc::clone(state_slot);
+        let fallback_slot = Rc::clone(state_slot);
         let handoff_title = initial_title.clone();
-        match open_splash_and_handoff(cx, move |cx| {
+        let fallback_title = initial_title.clone();
+        let splash_task = open_splash_and_handoff(cx, move |cx| {
             if let Some((state, runtime)) = handoff_slot.borrow_mut().take() {
-                open_main_window(state, runtime, handoff_title, smoke_exit_ms, cx);
+                open_main_window(state, runtime, handoff_title, smoke_exit_ms, cx)
+            } else {
+                gpui_kit::Task::ready(())
             }
-        }) {
+        });
+        cx.spawn(async move |cx| match splash_task.await {
             Ok(_) => {
-                cx.activate(true);
-                return;
+                cx.update(|app| app.activate(true));
             }
             Err(err) => {
                 eprintln!("rocx: failed to open splashscreen, opening main window: {err}");
+                let fallback = cx.update(|app| {
+                    fallback_slot.borrow_mut().take().map(|(state, runtime)| {
+                        open_main_window(state, runtime, fallback_title, smoke_exit_ms, app)
+                    })
+                });
+                if let Some(task) = fallback {
+                    task.await;
+                }
             }
-        }
+        })
+        .detach();
+        return;
     }
 
     if let Some((state, runtime)) = state_slot.borrow_mut().take() {
-        open_main_window(state, runtime, initial_title, smoke_exit_ms, cx);
+        open_main_window(state, runtime, initial_title, smoke_exit_ms, cx).detach();
     }
 }
 

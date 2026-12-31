@@ -10,7 +10,8 @@ use super::{
 pub(crate) fn parse_pct_100k(raw: &str) -> Option<i32> {
     let trimmed = raw.trim();
     if let Some(pct_str) = trimmed.strip_suffix('%') {
-        let v = fast_float2::parse::<f64, _>(pct_str.trim()).ok()?;
+        let v: f64 =
+            lexical_parse_float::FromLexical::from_lexical(pct_str.trim().as_bytes()).ok()?;
         if !v.is_finite() {
             return None;
         }

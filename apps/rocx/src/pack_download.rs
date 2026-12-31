@@ -189,7 +189,7 @@ fn fetch_verified_file(
     max_bytes: usize,
 ) -> Result<Vec<u8>, PackDownloadError> {
     let raw = fetcher.fetch_bounded(file.url, max_bytes)?;
-    let actual = hex::encode(Sha256::digest(&raw));
+    let actual = const_hex::encode(Sha256::digest(&raw));
     if !actual.eq_ignore_ascii_case(file.sha256) {
         return Err(PackDownloadError::IntegrityMismatch {
             url: file.url.to_owned(),

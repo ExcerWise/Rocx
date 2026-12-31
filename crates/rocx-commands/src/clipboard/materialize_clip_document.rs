@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    BASE64_STANDARD, CaretPosition, ClipBlock, ClipCell, ClipDocument, ClipImage, ClipImageProps,
+    ClipInline, ClipParagraph, ClipTable, CommandError, Cow, DocumentSelection, EMU_PER_PX,
+    EditorSession, HtmlParseState, MAX_CLIPBOARD_IMAGE_BYTES, MAX_PASTED_IMAGE_HEIGHT_EMU,
+    MAX_PASTED_IMAGE_WIDTH_EMU, MAX_TABLE_COLS, MAX_TABLE_ROWS, MaterializeConfig, OoxmlProperty,
+    PasteMode, SelectionMark, StoreRejection, TableCellVerticalAlignment, XmlVersion,
+    decode_raster_image, detect_raster_mime, escape_xml, escape_xml_attr, flatten_doc_to_plain,
+    is_valid_xml_text, materialize_inner, snapshot_dest_run_props,
+};
 
 pub(super) fn tag_default_rpr(tag: &str) -> Vec<OoxmlProperty> {
     match tag {

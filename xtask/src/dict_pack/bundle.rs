@@ -151,7 +151,7 @@ pub fn write_pack_to_repo(
     write_license_summaries(&licenses_root)?;
 
     let zip_bytes = build_deterministic_bundle_zip(compiled, &manifest_json, &pack_attribution_md)?;
-    let zip_sha = hex::encode(Sha256::digest(&zip_bytes));
+    let zip_sha = const_hex::encode(Sha256::digest(&zip_bytes));
     let zip_path = packs_root.join(format!("{}-v1.zip", meta.slug));
     fs::write(&zip_path, &zip_bytes).map_err(|e| e.to_string())?;
     Ok((zip_sha, zip_bytes.len()))
@@ -219,8 +219,8 @@ fn write_per_language_files(
             sources: dict.sources.clone(),
             aff_file: aff_name,
             dic_file: dic_name,
-            aff_sha256: hex::encode(Sha256::digest(dict.aff.as_bytes())),
-            dic_sha256: hex::encode(Sha256::digest(dict.dic.as_bytes())),
+            aff_sha256: const_hex::encode(Sha256::digest(dict.aff.as_bytes())),
+            dic_sha256: const_hex::encode(Sha256::digest(dict.dic.as_bytes())),
         });
     }
     Ok(members)

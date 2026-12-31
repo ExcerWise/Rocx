@@ -576,8 +576,7 @@ fn hyperlink_paste_allows_unlinked_offsets_and_avoids_nested_links() {
 
 #[test]
 fn html_nested_tables_case_insensitive_and_corrupt_data_img_and_ooxml_edge_cases() {
-    let tiny_b64 =
-        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TINY_PNG_BYTES);
+    let tiny_b64 = data_encoding::BASE64.encode(TINY_PNG_BYTES);
 
     // 1. Nested <table>...</table> does not close outer table early; DATA: case-insensitive;
     //    corrupt base64 <img> stripped cleanly; extreme height clamped.

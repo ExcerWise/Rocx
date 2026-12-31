@@ -1,4 +1,4 @@
-use unicode_script::Script;
+use super::Script;
 
 use super::{FontFallbackSpec, WordFontSlot, segment_paragraph_runs};
 

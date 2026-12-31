@@ -54,7 +54,7 @@ pub(super) fn sample(
         "AV To office Ag 0123456789",
         &family,
         false,
-        unicode_script::Script::Latin,
+        icu_properties::props::Script::Latin,
         opts,
     ) else {
         return div()

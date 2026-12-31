@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 hayro-syntax = { workspace = true }
-hex = { workspace = true }
+const-hex = { workspace = true }
 rocx-contracts = { workspace = true }
 rocx-fidelity-core = { workspace = true }
 rocx-fonts = { workspace = true }
@@ -19,7 +19,7 @@ rocx-store = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-unicode-script = { workspace = true }
+icu_properties = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]

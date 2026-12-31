@@ -444,7 +444,7 @@ fn extract_zip_reader<R: Read + Seek>(
         records.push(InstalledFileRecord {
             relative_path: rel_str,
             size_bytes: buf.len() as u64,
-            sha256_hex: hex::encode(Sha256::digest(&buf)),
+            sha256_hex: const_hex::encode(Sha256::digest(&buf)),
             executable,
         });
     }
@@ -511,7 +511,7 @@ fn copy_directory_payload_with_progress(
         records.push(InstalledFileRecord {
             relative_path: rel_str,
             size_bytes: bytes.len() as u64,
-            sha256_hex: hex::encode(Sha256::digest(&bytes)),
+            sha256_hex: const_hex::encode(Sha256::digest(&bytes)),
             executable,
         });
     }
@@ -558,7 +558,7 @@ fn collect_dir_file_paths(
 /// Computes lowercase SHA-256 hex digest of `path`.
 pub fn sha256_hex_of_file(path: &Path) -> Result<String, InstallError> {
     let bytes = fs::read(path)?;
-    Ok(hex::encode(Sha256::digest(&bytes)))
+    Ok(const_hex::encode(Sha256::digest(&bytes)))
 }
 
 fn is_executable_payload_rel_path(rel_str: &str) -> bool {

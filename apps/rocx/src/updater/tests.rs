@@ -118,7 +118,7 @@ impl UpdateHttpClient for MockHttpClient {
             let _ = std::fs::remove_file(dest_part);
             return Err(UpdateError::Cancelled);
         }
-        Ok(hex::encode(Sha256::digest(data)))
+        Ok(const_hex::encode(Sha256::digest(data)))
     }
 }
 
@@ -376,7 +376,7 @@ fn release_selection_skips_drafts_prereleases_and_picks_newest_matching_os() {
 #[test]
 fn checksum_parsing_and_download_verification_work_end_to_end() {
     let payload = b"FAKE-INSTALLER-PAYLOAD";
-    let sha = hex::encode(Sha256::digest(payload));
+    let sha = const_hex::encode(Sha256::digest(payload));
     let sums = format!(
         "{}  rocx-0.2.5-x86_64-portable.zip\n{sha}  rocx-0.2.5-x86_64-setup.exe\r\n",
         "0".repeat(64)
@@ -622,7 +622,7 @@ fn stream_body_http_helpers_and_client_validation_cover_edge_paths() {
     let progress = DownloadProgress::new(10);
     let mut f = std::fs::File::create(&out_path).expect("create file");
     let digest = stream_body_with_hash(&b"0123456789"[..], &mut f, 10, &progress).expect("stream");
-    assert_eq!(digest, hex::encode(Sha256::digest(b"0123456789")));
+    assert_eq!(digest, const_hex::encode(Sha256::digest(b"0123456789")));
     assert_eq!(progress.snapshot(), (10, 10));
 
     let mut f_limit = std::fs::File::create(temp.path().join("over.bin")).expect("create");

@@ -234,7 +234,7 @@ pub(super) fn generate_version_id(entries: &[VersionEntry]) -> Result<Box<str>, 
         let mut rand_bytes = [0u8; VERSION_ID_RAND_BYTES];
         getrandom::fill(&mut rand_bytes)
             .map_err(|err| VersioningError::Io(std::io::Error::other(err.to_string())))?;
-        let candidate = format!("ver_{next_seq:06}_{}", hex::encode(rand_bytes));
+        let candidate = format!("ver_{next_seq:06}_{}", const_hex::encode(rand_bytes));
         if !entries.iter().any(|e| e.version_id() == candidate) {
             validate_version_id(&candidate)?;
             return Ok(candidate.into_boxed_str());
@@ -638,7 +638,7 @@ pub(super) fn write_blob_if_needed(
     reject_symlink_or_non_file_if_present(&blob_path)?;
 
     let mut expected_digest = [0u8; 32];
-    if hex::decode_to_slice(sha256, &mut expected_digest).is_ok()
+    if const_hex::decode_to_slice(sha256, &mut expected_digest).is_ok()
         && verify_regular_file_digest(&blob_path, bytes.len() as u64, &expected_digest, "blob")
             .is_ok()
     {

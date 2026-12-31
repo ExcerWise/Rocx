@@ -111,6 +111,32 @@ pub struct VisualCompareOptions<'a> {
     pub report_root: &'a Path,
 }
 
+const MAX_RASTERIZED_PDF_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+fn charge_raster_budget(
+    total_bytes: &mut usize,
+    width: u32,
+    height: u32,
+    page_idx: usize,
+) -> Result<(), String> {
+    let page_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| format!("raster buffer size overflow on page {}", page_idx + 1))?;
+    let next = total_bytes
+        .checked_add(page_bytes)
+        .ok_or_else(|| format!("raster memory budget overflow on page {}", page_idx + 1))?;
+    if next > MAX_RASTERIZED_PDF_BYTES {
+        return Err(format!(
+            "rasterized PDF exceeds {MAX_RASTERIZED_PDF_BYTES}-byte memory budget at page {}",
+            page_idx + 1
+        ));
+    }
+    *total_bytes = next;
+    Ok(())
+}
+
 /// Rasterizes all pages of `pdf_bytes` at `dpi` using `hayro`.
 pub fn rasterize_pdf(pdf_bytes: &[u8], dpi: u32) -> Result<Vec<RgbaImage>, String> {
     let pdf = Pdf::new(Arc::new(pdf_bytes.to_vec()))
@@ -121,6 +147,14 @@ pub fn rasterize_pdf(pdf_bytes: &[u8], dpi: u32) -> Result<Vec<RgbaImage>, Strin
     }
 
     let scale = (dpi as f32) / 72.0;
+    let mut est_bytes = 0_usize;
+    for (idx, page) in pages.iter().enumerate() {
+        let (w_pt, h_pt) = page.render_dimensions();
+        let est_w = (w_pt * scale).ceil().clamp(0.0, f32::from(u16::MAX)) as u32;
+        let est_h = (h_pt * scale).ceil().clamp(0.0, f32::from(u16::MAX)) as u32;
+        charge_raster_budget(&mut est_bytes, est_w, est_h, idx)?;
+    }
+
     let cache = RenderCache::new();
     let interp_settings = InterpreterSettings::default();
     let render_settings = RenderSettings::default();
@@ -130,6 +164,7 @@ pub fn rasterize_pdf(pdf_bytes: &[u8], dpi: u32) -> Result<Vec<RgbaImage>, Strin
         bg_color: WHITE,
     };
 
+    let mut total_bytes = 0_usize;
     let mut images = Vec::with_capacity(pages.len());
     for (idx, page) in pages.iter().enumerate() {
         let pixmap = render(
@@ -141,6 +176,7 @@ pub fn rasterize_pdf(pdf_bytes: &[u8], dpi: u32) -> Result<Vec<RgbaImage>, Strin
         );
         let width = u32::from(pixmap.width());
         let height = u32::from(pixmap.height());
+        charge_raster_budget(&mut total_bytes, width, height, idx)?;
         let straight = premul_to_straight_rgba(pixmap.data_as_u8_slice());
         let img = RgbaImage::from_raw(width, height, straight)
             .ok_or_else(|| format!("invalid raster buffer for page {}", idx + 1))?;

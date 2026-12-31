@@ -886,7 +886,7 @@ fn open_deferred_regex_help_window(
 
     let ws_for_view = workspace_entity.clone();
     let weak_for_close = weak.clone();
-    let opened = gpui_kit::open_window(options, app, move |help_win, cx| {
+    let open_task = gpui_kit::open_window(options, app, move |help_win, cx| {
         help_win.on_window_should_close(cx, move |win, app| {
             let _ = weak_for_close.update(app, |ws, _| {
                 if ws
@@ -907,25 +907,35 @@ fn open_deferred_regex_help_window(
         view
     });
 
-    match opened {
-        Ok((window_handle, view_entity)) => {
-            let handle = RegexHelpWindowHandle {
-                window: window_handle,
-                view: view_entity.downgrade(),
-            };
-            workspace_entity.update(app, |ws, _| {
-                ws.regex_help_window = Some(handle);
-            });
-        }
-        Err(err) => {
-            workspace_entity.update(app, |ws, ws_cx| {
-                ws.state
-                    .chrome
-                    .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
-                ws_cx.notify();
-            });
-        }
-    }
+    app.spawn(async move |cx| {
+        let opened = open_task.await;
+        cx.update(|app| match opened {
+            Ok((window_handle, view_entity)) => {
+                let duplicate = workspace_entity.read(app).regex_help_window.clone();
+                if let Some(existing) = duplicate {
+                    let _ = window_handle.update(app, |_, win, _| win.remove_window());
+                    let _ = focus_and_update_regex_help(&existing, context, app);
+                    return;
+                }
+                let handle = RegexHelpWindowHandle {
+                    window: window_handle,
+                    view: view_entity.downgrade(),
+                };
+                workspace_entity.update(app, |ws, _| {
+                    ws.regex_help_window = Some(handle);
+                });
+            }
+            Err(err) => {
+                workspace_entity.update(app, |ws, ws_cx| {
+                    ws.state
+                        .chrome
+                        .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
+                    ws_cx.notify();
+                });
+            }
+        });
+    })
+    .detach();
 }
 
 use gpui_kit::prelude::FluentBuilder as _;

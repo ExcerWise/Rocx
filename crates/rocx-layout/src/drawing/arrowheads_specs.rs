@@ -738,7 +738,8 @@ pub(super) fn parse_av_lst(av_lst: Option<&OoxmlElement>) -> Vec<(String, f64)> 
             && let (Some(name), Some(fmla)) = (attr_str(gd, "name"), attr_str(gd, "fmla"))
             && let Some(raw) = fmla.trim().strip_prefix("val")
             && (raw.is_empty() || raw.starts_with(char::is_whitespace))
-            && let Ok(val) = fast_float2::parse::<f64, _>(raw.trim())
+            && let Ok(val) =
+                <f64 as lexical_parse_float::FromLexical>::from_lexical(raw.trim().as_bytes())
             && val.is_finite()
         {
             out.push((name.trim().to_owned(), val / 100_000.0));

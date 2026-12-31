@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use unicode_script::Script;
+use crate::script::Script;
 
 use super::{BorrowedTextMeasurer, CachedBorrowedTextMeasurer, ShapedTextMeasurer, TextMeasurer};
 use crate::{DiscoveryMode, FontFallbackSpec, FontRegistry, ShapingOptions};

@@ -473,10 +473,10 @@ pub fn format_numeric_picture(value: f64, picture: &str) -> Option<String> {
     Some(crate::format_formula_number(value, Some(&normalized)))
 }
 
-/// Parses a numeric string with `fast_float2` and formats via [`format_numeric_picture`].
+/// Parses a numeric string with `lexical-parse-float` and formats via [`format_numeric_picture`].
 #[must_use]
 pub fn format_numeric_str_picture(raw: &str, picture: &str) -> Option<String> {
-    let val = fast_float2::parse::<f64, _>(raw.trim()).ok()?;
+    let val: f64 = lexical_parse_float::FromLexical::from_lexical(raw.trim().as_bytes()).ok()?;
     format_numeric_picture(val, picture)
 }
 

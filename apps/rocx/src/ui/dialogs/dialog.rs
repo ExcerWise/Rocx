@@ -559,9 +559,14 @@ pub(super) fn open_deferred_dialog_window(
 
     let ws_for_window = workspace_entity.clone();
     let weak_for_window = weak.clone();
-    let opened = gpui_kit::open_window(options, app, move |dialog_window, cx| {
+    let open_task = gpui_kit::open_window(options, app, move |dialog_window, cx| {
         let mut first_key = None;
-        ws_for_window.update(cx, |ws, ws_cx| {
+        let still_current = ws_for_window.update(cx, |ws, ws_cx| {
+            if !ws.dialog_host.is_pending_mount_current(dialog, mount_gen)
+                || ws.state.chrome.active_dialog != dialog
+            {
+                return false;
+            }
             ws.dialog_host.inputs.clear();
             ws.dialog_host._subs.clear();
             // The picker subscriptions belonged to the previous dialog window.
@@ -573,6 +578,7 @@ pub(super) fn open_deferred_dialog_window(
             } else if dialog == ActiveDialog::ConvertToMasterDocument {
                 ws.schedule_convert_master_thumbnails(ws_cx);
             }
+            true
         });
 
         let w_close = weak_for_window.clone();
@@ -593,52 +599,59 @@ pub(super) fn open_deferred_dialog_window(
         let dialog_view = cx.new(|cx| DialogWindowView::new(ws_for_window, dialog, cx));
         let dialog_focus = dialog_view.read(cx).focus_handle(cx);
 
-        let w_focus = weak_for_window.clone();
-        dialog_window.defer(cx, move |win, app| {
-            let focused_input = w_focus
-                .update(app, |ws, ws_cx| {
-                    if let Some(k) = first_key
-                        && let Some(ent) = ws.dialog_host.inputs.get(k).cloned()
-                    {
-                        ent.update(ws_cx, |inp, cx| inp.focus(win, cx));
-                        return true;
-                    }
-                    false
-                })
-                .unwrap_or(false);
-            if !focused_input {
-                win.focus(&dialog_focus, app);
-            }
-        });
+        if still_current {
+            let w_focus = weak_for_window.clone();
+            dialog_window.defer(cx, move |win, app| {
+                let focused_input = w_focus
+                    .update(app, |ws, ws_cx| {
+                        if let Some(k) = first_key
+                            && let Some(ent) = ws.dialog_host.inputs.get(k).cloned()
+                        {
+                            ent.update(ws_cx, |inp, cx| inp.focus(win, cx));
+                            return true;
+                        }
+                        false
+                    })
+                    .unwrap_or(false);
+                if !focused_input {
+                    win.focus(&dialog_focus, app);
+                }
+            });
+        }
 
         dialog_view
     });
 
-    match opened {
-        Ok((handle, _)) => {
-            let kept = workspace_entity.update(app, |ws, ws_cx| {
-                let kept = ws
-                    .dialog_host
-                    .finish_dialog_mount(dialog, mount_gen, handle);
-                ws_cx.notify();
-                kept
-            });
-            if !kept {
-                let _ = handle.update(app, |_, win, _| win.remove_window());
-            }
-        }
-        Err(err) => {
-            workspace_entity.update(app, |ws, ws_cx| {
-                if ws.dialog_host.fail_dialog_mount(dialog, mount_gen) {
-                    ws.state.chrome.active_dialog = ActiveDialog::None;
-                    ws.state
-                        .chrome
-                        .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
+    app.spawn(async move |cx| {
+        let opened = open_task.await;
+        cx.update(|app| match opened {
+            Ok((handle, _)) => {
+                let kept = workspace_entity.update(app, |ws, ws_cx| {
+                    let kept = ws
+                        .dialog_host
+                        .finish_dialog_mount(dialog, mount_gen, handle);
+                    ws_cx.notify();
+                    kept
+                });
+                if !kept {
+                    let _ = handle.update(app, |_, win, _| win.remove_window());
                 }
-                ws_cx.notify();
-            });
-        }
-    }
+            }
+            Err(err) => {
+                workspace_entity.update(app, |ws, ws_cx| {
+                    if ws.dialog_host.fail_dialog_mount(dialog, mount_gen) {
+                        ws.state.chrome.active_dialog = ActiveDialog::None;
+                        ws.state.chrome.set_status_banner(
+                            crate::state::StatusBannerKind::Error,
+                            err.to_string(),
+                        );
+                    }
+                    ws_cx.notify();
+                });
+            }
+        });
+    })
+    .detach();
 }
 
 pub(super) fn open_deferred_modeless_edition_window(
@@ -660,7 +673,7 @@ pub(super) fn open_deferred_modeless_edition_window(
 
     let ws_for_window = workspace_entity.clone();
     let weak_for_window = weak.clone();
-    let opened = gpui_kit::open_window(options, app, move |dialog_window, cx| {
+    let open_task = gpui_kit::open_window(options, app, move |dialog_window, cx| {
         let w_close = weak_for_window.clone();
         dialog_window.on_window_should_close(cx, move |win, app| {
             let _ = w_close.update(app, |ws, ws_cx| {
@@ -689,30 +702,35 @@ pub(super) fn open_deferred_modeless_edition_window(
         dialog_view
     });
 
-    match opened {
-        Ok((handle, _)) => {
-            let kept = workspace_entity.update(app, |ws, ws_cx| {
-                let kept = ws
-                    .dialog_host
-                    .finish_modeless_edition_mount(mount_gen, handle);
-                ws_cx.notify();
-                kept
-            });
-            if !kept {
-                let _ = handle.update(app, |_, win, _| win.remove_window());
-            }
-        }
-        Err(err) => {
-            workspace_entity.update(app, |ws, ws_cx| {
-                if ws.dialog_host.fail_modeless_edition_mount(mount_gen) {
-                    ws.state
-                        .chrome
-                        .set_status_banner(crate::state::StatusBannerKind::Error, err.to_string());
+    app.spawn(async move |cx| {
+        let opened = open_task.await;
+        cx.update(|app| match opened {
+            Ok((handle, _)) => {
+                let kept = workspace_entity.update(app, |ws, ws_cx| {
+                    let kept = ws
+                        .dialog_host
+                        .finish_modeless_edition_mount(mount_gen, handle);
+                    ws_cx.notify();
+                    kept
+                });
+                if !kept {
+                    let _ = handle.update(app, |_, win, _| win.remove_window());
                 }
-                ws_cx.notify();
-            });
-        }
-    }
+            }
+            Err(err) => {
+                workspace_entity.update(app, |ws, ws_cx| {
+                    if ws.dialog_host.fail_modeless_edition_mount(mount_gen) {
+                        ws.state.chrome.set_status_banner(
+                            crate::state::StatusBannerKind::Error,
+                            err.to_string(),
+                        );
+                    }
+                    ws_cx.notify();
+                });
+            }
+        });
+    })
+    .detach();
 }
 
 pub(super) fn ensure_dialog_input(

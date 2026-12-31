@@ -1,10 +1,10 @@
 use image::{Rgba, RgbaImage};
 
 use super::{
-    PositionedLine, TILE_SIZE_PX, VisualCompareOptions, compare_pdfs, compute_line_x_shifts,
-    compute_pixel_diff_pct, compute_ssim, compute_text_similarity, compute_worst_tile_ssim,
-    extract_pdf_all_text, is_blank_page, is_page_size_mismatch, normalize_text, pad_to_union,
-    premul_to_straight_rgba,
+    MAX_RASTERIZED_PDF_BYTES, PositionedLine, TILE_SIZE_PX, VisualCompareOptions,
+    charge_raster_budget, compare_pdfs, compute_line_x_shifts, compute_pixel_diff_pct,
+    compute_ssim, compute_text_similarity, compute_worst_tile_ssim, extract_pdf_all_text,
+    is_blank_page, is_page_size_mismatch, normalize_text, pad_to_union, premul_to_straight_rgba,
 };
 
 fn build_minimal_pdf(text: &str) -> Vec<u8> {
@@ -111,4 +111,19 @@ fn image_and_text_metrics_handle_expected_cases() {
     assert!((max_shift - 20.0).abs() < 1e-6);
     assert_eq!(count, 1);
     assert_eq!(samples.len(), 1);
+}
+
+#[test]
+fn charge_raster_budget_enforces_cap_and_overflow() {
+    let mut total = 0_usize;
+    charge_raster_budget(&mut total, 1_275, 1_650, 0).expect("single letter page fits");
+    assert_eq!(total, 1_275 * 1_650 * 4);
+
+    let mut near_cap = MAX_RASTERIZED_PDF_BYTES - 16;
+    assert!(charge_raster_budget(&mut near_cap, 2, 2, 1).is_ok());
+    assert_eq!(near_cap, MAX_RASTERIZED_PDF_BYTES);
+    assert!(charge_raster_budget(&mut near_cap, 1, 1, 2).is_err());
+
+    let mut overflow_total = 0_usize;
+    assert!(charge_raster_budget(&mut overflow_total, u32::MAX, u32::MAX, 0).is_err());
 }
