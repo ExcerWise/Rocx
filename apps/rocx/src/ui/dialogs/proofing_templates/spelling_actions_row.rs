@@ -458,7 +458,7 @@ pub(in super::super) fn build_thesaurus_dialog(
         .items_center()
         .gap_2()
         .child(
-            Button::new("thesaurus-back")
+            super::super::input_adjacent_button("thesaurus-back")
                 .outline()
                 .icon(lucide_15_icon(IconName::ArrowLeft))
                 .label(cat.translate("dialogs.thesaurus.back"))
@@ -488,7 +488,7 @@ pub(in super::super) fn build_thesaurus_dialog(
                 .child(input_control_full_width(host, "thesaurus.query")),
         )
         .child(
-            Button::new("thesaurus-lookup")
+            super::super::input_adjacent_button("thesaurus-lookup")
                 .outline()
                 .icon(lucide_15_icon(IconName::Search))
                 .label(cat.translate("dialogs.thesaurus.lookUp"))

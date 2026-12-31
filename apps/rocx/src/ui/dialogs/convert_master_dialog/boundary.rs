@@ -62,8 +62,7 @@ pub(super) fn build_right_preview_pane(
                 .gap_1()
                 .child(input_control(host, "convert_master.go_to_page", 58.0))
                 .child(
-                    Button::new("cm-go-to-page-btn")
-                        .small()
+                    input_adjacent_button("cm-go-to-page-btn")
                         .outline()
                         .label(cat.translate("dialogs.convertMaster.goToPage"))
                         .on_click(move |_, _, app| {

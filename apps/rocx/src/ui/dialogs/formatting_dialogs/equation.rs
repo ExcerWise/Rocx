@@ -437,8 +437,7 @@ pub(super) fn build_watermark_font_picker(
         active.clone()
     };
     let w_menu = weak.clone();
-    Button::new("wm-font-picker")
-        .small()
+    super::super::input_adjacent_button("wm-font-picker")
         .outline()
         .min_w(px(140.0))
         .child(
@@ -586,7 +585,7 @@ pub(super) fn build_picture_watermark_fields(
         .gap_2()
         .child(input_control(host, "watermark.pic_path", 210.0))
         .child(
-            Button::new("wm-browse-pic")
+            super::super::input_adjacent_button("wm-browse-pic")
                 .outline()
                 .icon(lucide_15_icon(IconName::FolderOpen))
                 .label(cat.translate("dialogs.watermark.selectPicture"))

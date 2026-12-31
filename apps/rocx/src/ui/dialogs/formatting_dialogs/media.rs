@@ -531,9 +531,8 @@ pub(in super::super) fn build_media_ole_dialog(
     match st.active_tab {
         MediaOleTab::Ole => {
             let w_pick = weak.clone();
-            let browse_btn = Button::new("mo-browse-ole")
+            let browse_btn = super::super::input_adjacent_button("mo-browse-ole")
                 .outline()
-                .small()
                 .icon(lucide_15_icon(IconName::FolderOpen))
                 .label(cat.translate("dialogs.mediaOle.browseFile"))
                 .on_click(move |_, window, app| {
@@ -578,9 +577,8 @@ pub(in super::super) fn build_media_ole_dialog(
         }
         MediaOleTab::Media => {
             let w_pick = weak.clone();
-            let browse_media = Button::new("mo-browse-media")
+            let browse_media = super::super::input_adjacent_button("mo-browse-media")
                 .outline()
-                .small()
                 .icon(lucide_15_icon(IconName::FolderOpen))
                 .label(cat.translate("dialogs.mediaOle.browseFile"))
                 .on_click(move |_, window, app| {
@@ -611,9 +609,8 @@ pub(in super::super) fn build_media_ole_dialog(
                 cx,
             ));
             let w_poster = weak.clone();
-            let browse_poster = Button::new("mo-browse-poster")
+            let browse_poster = super::super::input_adjacent_button("mo-browse-poster")
                 .outline()
-                .small()
                 .icon(lucide_15_icon(IconName::Image))
                 .label(cat.translate("dialogs.mediaOle.browsePoster"))
                 .on_click(move |_, window, app| {

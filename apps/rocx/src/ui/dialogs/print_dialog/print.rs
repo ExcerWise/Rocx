@@ -218,8 +218,9 @@ pub(in super::super) fn build_print_dialog(
             .flex_row_dir(cx)
             .flex_1()
             .min_h(px(0.0))
+            .min_w_0()
             .gap_4()
-            .items_start()
+            .items_stretch()
             .w_full()
             .child(left_controls)
             .child(right_preview)
@@ -393,6 +394,7 @@ pub(super) fn build_print_left_controls(
     let hw_controls = build_print_hardware_controls(st, weak.clone(), cat, cx);
     v_flex()
         .w(px(410.0))
+        .flex_shrink_0()
         .h_full()
         .min_h(px(0.0))
         .overflow_y_scrollbar()
@@ -430,8 +432,16 @@ pub(super) fn build_print_left_controls(
             ),
             cx,
         ))
-        .child(form_row(cat.translate("print.pageRange"), range_mode, cx))
-        .child(input_control(host, "print.range", 240.0))
+        .child(form_row(
+            cat.translate("print.pageRange"),
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1p5()
+                .child(range_mode)
+                .child(input_control_full_width(host, "print.range")),
+            cx,
+        ))
         .child(form_row(cat.translate("print.pageParity"), par_row, cx))
         .child(form_row(cat.translate("print.nup"), imp_row, cx))
         .child(form_row(cat.translate("print.paperSize"), sh_row, cx))
@@ -718,20 +728,51 @@ pub fn fit_print_preview_sheet_size(
     (fitted_w, fitted_h)
 }
 
-/// Computes proportional preview container `(width_px, height_px)` for the active sheet inside `280x360`.
-#[must_use]
-pub fn print_preview_box_dimensions(st: &PrintDialogState) -> Option<(f32, f32)> {
-    let sheet = st.imposed_pages.get(st.preview_sheet_index);
-    let (w_pt, h_pt) = if let Some(s) = sheet {
-        (s.width_pt, s.height_pt)
+/// Returns the aspect-ratio dimensions `(width_pt, height_pt)` of the active preview sheet,
+/// falling back to the rasterized preview image's pixel size when no imposed sheet is present.
+pub(super) fn print_preview_sheet_aspect_pt(st: &PrintDialogState) -> Option<(f64, f64)> {
+    if let Some(s) = st.imposed_pages.get(st.preview_sheet_index) {
+        Some((s.width_pt, s.height_pt))
     } else {
         let img = st.preview_image.as_ref()?;
         let px_size = img.size(0);
-        (
+        Some((
             f64::from(px_size.width.0.max(1)),
             f64::from(px_size.height.0.max(1)),
-        )
-    };
+        ))
+    }
+}
+
+/// Fits a sheet into `(avail_width_px, avail_height_px)` preserving aspect ratio and returns the
+/// centered `(offset_x, offset_y, fit_w, fit_h)` rect.
+pub(super) fn fit_print_preview_rect(
+    sheet_width_pt: f64,
+    sheet_height_pt: f64,
+    avail_width_px: f32,
+    avail_height_px: f32,
+) -> (f32, f32, f32, f32) {
+    if !avail_width_px.is_finite()
+        || !avail_height_px.is_finite()
+        || avail_width_px <= 0.0
+        || avail_height_px <= 0.0
+    {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let (fit_w, fit_h) = fit_print_preview_sheet_size(
+        sheet_width_pt,
+        sheet_height_pt,
+        avail_width_px,
+        avail_height_px,
+    );
+    let offset_x = ((avail_width_px - fit_w) * 0.5).max(0.0);
+    let offset_y = ((avail_height_px - fit_h) * 0.5).max(0.0);
+    (offset_x, offset_y, fit_w, fit_h)
+}
+
+/// Computes proportional preview container `(width_px, height_px)` for the active sheet inside `280x360`.
+#[must_use]
+pub fn print_preview_box_dimensions(st: &PrintDialogState) -> Option<(f32, f32)> {
+    let (w_pt, h_pt) = print_preview_sheet_aspect_pt(st)?;
     Some(fit_print_preview_sheet_size(
         w_pt,
         h_pt,
@@ -761,39 +802,68 @@ pub(super) fn build_print_preview_pane(
     let w_next = weak;
 
     let preview_box = if let Some(img) = st.preview_image.clone() {
-        let (fit_w, fit_h) = print_preview_box_dimensions(st)
-            .unwrap_or((PRINT_PREVIEW_BOX_MAX_W_PX, PRINT_PREVIEW_BOX_MAX_H_PX));
+        let (sheet_w_pt, sheet_h_pt) = print_preview_sheet_aspect_pt(st).unwrap_or((612.0, 792.0));
+        let border_color = cx.theme().border;
+        let bg_color = cx.theme().background;
         div()
-            .w(px(PRINT_PREVIEW_BOX_MAX_W_PX))
-            .h(px(PRINT_PREVIEW_BOX_MAX_H_PX))
-            .flex()
-            .items_center()
-            .justify_center()
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h(px(0.0))
             .child(
-                div()
-                    .w(px(fit_w))
-                    .h(px(fit_h))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().background)
-                    .rounded_md()
-                    .overflow_hidden()
-                    .child(
-                        canvas(
-                            |_, _, _| {},
-                            move |bounds, _, window, _| {
-                                let _ = window.paint_image(
-                                    bounds,
-                                    bounds,
-                                    Corners::default(),
-                                    Arc::clone(&img),
-                                    0,
-                                    false,
-                                );
-                            },
-                        )
-                        .size_full(),
-                    ),
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let avail_w = f32::from(bounds.size.width);
+                        let avail_h = f32::from(bounds.size.height);
+                        if avail_w < 2.0 || avail_h < 2.0 {
+                            return;
+                        }
+                        let (offset_x, offset_y, fit_w, fit_h) =
+                            fit_print_preview_rect(sheet_w_pt, sheet_h_pt, avail_w, avail_h);
+                        if fit_w < 2.0 || fit_h < 2.0 {
+                            return;
+                        }
+                        let outer = Bounds::new(
+                            point(
+                                bounds.origin.x + px(offset_x),
+                                bounds.origin.y + px(offset_y),
+                            ),
+                            size(px(fit_w), px(fit_h)),
+                        );
+                        let radius_px = 6.0_f32.min(fit_w * 0.5).min(fit_h * 0.5);
+                        let inner_radius_px = (radius_px - 1.0).max(0.0);
+                        let inner = Bounds::new(
+                            point(outer.origin.x + px(1.0), outer.origin.y + px(1.0)),
+                            size(px((fit_w - 2.0).max(1.0)), px((fit_h - 2.0).max(1.0))),
+                        );
+                        window.paint_quad(PaintQuad {
+                            bounds: outer,
+                            corner_radii: Corners::all(px(radius_px)),
+                            background: bg_color.into(),
+                            border_widths: Edges::default(),
+                            border_color: transparent_black(),
+                            border_style: BorderStyle::Solid,
+                        });
+                        let _ = window.paint_image(
+                            inner,
+                            inner,
+                            Corners::all(px(inner_radius_px)),
+                            Arc::clone(&img),
+                            0,
+                            false,
+                        );
+                        window.paint_quad(PaintQuad {
+                            bounds: outer,
+                            corner_radii: Corners::all(px(radius_px)),
+                            background: transparent_black().into(),
+                            border_widths: Edges::all(px(1.0)),
+                            border_color,
+                            border_style: BorderStyle::Solid,
+                        });
+                    },
+                )
+                .size_full(),
             )
             .into_any_element()
     } else {
@@ -803,8 +873,10 @@ pub(super) fn build_print_preview_pane(
             cat.translate("print.noPreview")
         };
         div()
-            .w(px(280.0))
-            .h(px(360.0))
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h(px(0.0))
             .border_1()
             .border_color(cx.theme().border)
             .rounded_md()
@@ -821,12 +893,19 @@ pub(super) fn build_print_preview_pane(
     };
 
     v_flex()
+        .flex_1()
+        .h_full()
+        .min_w_0()
+        .min_h(px(0.0))
         .gap_2()
         .items_center()
-        .child(section_heading(sheet_lbl, cx))
+        .child(div().flex_none().child(section_heading(sheet_lbl, cx)))
         .child(preview_box)
         .child(
             h_flex()
+                .flex_none()
+                .w_full()
+                .justify_center()
                 .flex_row_dir(cx)
                 .gap_2()
                 .child(

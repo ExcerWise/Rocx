@@ -478,9 +478,7 @@ pub(super) fn render_library_search_bar(
             ))
             .into_any_element()
     } else {
-        Input::new(props.search_input)
-            .small()
-            .flex_1()
+        configure_dialog_single_line_input(Input::new(props.search_input).flex_1(), false)
             .into_any_element()
     };
     let has_query = props.due_picker.is_none() && !lib_state.search_input_text().trim().is_empty();
@@ -512,9 +510,8 @@ pub(super) fn render_library_search_bar(
                         .child(input)
                         .when(has_query, |row| {
                             row.child(
-                                Button::new("doc-lib-clear-search")
+                                input_adjacent_button("doc-lib-clear-search")
                                     .icon(lucide_15_icon(IconName::X))
-                                    .xsmall()
                                     .ghost()
                                     .tooltip(cat.translate("documentLibrary.clearSearch"))
                                     .on_click(move |_, window, cx| on_clear(window, cx)),
@@ -536,13 +533,12 @@ pub(super) fn render_library_search_bar(
                     cx,
                 )))
                 .child({
-                    let btn = Button::new("doc-lib-regex-toggle")
+                    let btn = input_adjacent_button("doc-lib-regex-toggle")
                         .label(".*")
                         .disabled(matches!(
                             lib_state.search_scope,
                             Scope::Status | Scope::DueBy
                         ))
-                        .small()
                         .tooltip(cat.translate("documentLibrary.regexToggle"))
                         .on_click(move |_, window, cx| on_regex(window, cx));
                     if lib_state.use_regex {

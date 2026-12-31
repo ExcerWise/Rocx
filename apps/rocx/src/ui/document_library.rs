@@ -34,7 +34,10 @@ use crate::feature_groups::FeatureGroup;
 use crate::profile::{DocumentLibrarySortDirection, DocumentLibrarySortField, DocumentPreviewSize};
 use crate::state::DocumentWindowState;
 use crate::ui::AppWorkspaceView;
-use crate::ui::dialogs::{DIALOG_SCROLLBAR_GUTTER_PX, render_dropdown_menu_with_label};
+use crate::ui::dialogs::{
+    DIALOG_SCROLLBAR_GUTTER_PX, configure_dialog_single_line_input, input_adjacent_button,
+    render_dropdown_menu_with_label,
+};
 use crate::ui::slot_widgets::{CustomUiDispatcher, lucide_15_icon};
 use crate::ui::start_screen::{
     PreviewSizeCallback, format_badge_for_path, render_document_card_thumbnail,

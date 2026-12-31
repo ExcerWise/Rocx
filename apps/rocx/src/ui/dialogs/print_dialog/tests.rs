@@ -691,3 +691,85 @@ fn print_dialog_from_session_defaults_to_document_or_locale_paper_format() {
     let bare_state = PrintDialogState::from_session(&mut bare_fr, catalog(Locale::Fr));
     assert_eq!(bare_state.sheet_size, SheetSizeChoice::A4);
 }
+
+#[test]
+fn fit_print_preview_rect_fills_available_space_and_centers_aspect_ratio() {
+    let assert_centered_fit = |sheet_w: f64, sheet_h: f64, avail_w: f32, avail_h: f32| {
+        let (ox, oy, fw, fh) = super::fit_print_preview_rect(sheet_w, sheet_h, avail_w, avail_h);
+        assert!(fw > 0.0 && fh > 0.0);
+        assert!(fw <= avail_w + 0.01 && fh <= avail_h + 0.01);
+        assert!(
+            (fw - avail_w).abs() < 0.05 || (fh - avail_h).abs() < 0.05,
+            "expected fit ({fw}x{fh}) to touch container ({avail_w}x{avail_h})"
+        );
+        assert!(
+            ((f64::from(fw) / f64::from(fh)) - (sheet_w / sheet_h)).abs() < 0.01,
+            "aspect mismatch for {sheet_w}x{sheet_h} in {avail_w}x{avail_h}: {fw}x{fh}"
+        );
+        assert!((ox - (avail_w - fw) * 0.5).abs() < 0.01);
+        assert!((oy - (avail_h - fh) * 0.5).abs() < 0.01);
+        (ox, oy, fw, fh)
+    };
+
+    // Default right-half container (~394x530) expands beyond legacy 280x360 box.
+    let (_, _, letter_w, letter_h) = assert_centered_fit(612.0, 792.0, 394.0, 530.0);
+    assert!(letter_w > 280.0 && letter_h > 360.0);
+    let (_, _, a4_w, a4_h) = assert_centered_fit(595.3, 841.9, 394.0, 530.0);
+    assert!(a4_w > 280.0 && a4_h > 360.0);
+    let (_, _, land_w, land_h) = assert_centered_fit(792.0, 612.0, 394.0, 530.0);
+    assert!(land_w > land_h && land_w > 280.0);
+
+    // Resized larger right-half container scales up proportionally.
+    let (_, _, big_w, big_h) = assert_centered_fit(612.0, 792.0, 734.0, 710.0);
+    assert!(big_w > letter_w && big_h > letter_h);
+
+    // Small container still centers cleanly without overflow.
+    assert_centered_fit(612.0, 792.0, 60.0, 120.0);
+
+    // Zero, negative, and non-finite bounds fail safe to empty rect.
+    for (aw, ah) in [
+        (0.0, 100.0),
+        (100.0, 0.0),
+        (-5.0, 100.0),
+        (100.0, -5.0),
+        (f32::NAN, 100.0),
+        (100.0, f32::INFINITY),
+    ] {
+        assert_eq!(
+            super::fit_print_preview_rect(612.0, 792.0, aw, ah),
+            (0.0, 0.0, 0.0, 0.0)
+        );
+    }
+}
+
+#[test]
+fn print_preview_sheet_aspect_pt_and_raster_resolution() {
+    let cat = catalog(Locale::En);
+    let mut empty = PrintDialogState::new(&[], cat);
+    assert_eq!(super::print_preview_sheet_aspect_pt(&empty), None);
+
+    let pages = sample_pages(1);
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let img = rasterize_print_preview_sheet(&pages[0], &fonts).expect("preview raster");
+    let img_px = img.size(0);
+    assert!(
+        img_px.height.0 >= 700,
+        "expected crisp raster height >= 700px, got {}",
+        img_px.height.0
+    );
+
+    // Fallback to preview image pixel dimensions when imposed_pages is empty.
+    empty.preview_image = Some(img);
+    let fallback = super::print_preview_sheet_aspect_pt(&empty).expect("image aspect fallback");
+    assert_eq!(
+        fallback,
+        (f64::from(img_px.width.0), f64::from(img_px.height.0))
+    );
+
+    // Imposed sheet dimensions take precedence when present.
+    let st = PrintDialogState::new(&pages, cat);
+    assert_eq!(
+        super::print_preview_sheet_aspect_pt(&st),
+        Some((612.0, 792.0))
+    );
+}

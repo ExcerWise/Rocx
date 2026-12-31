@@ -268,6 +268,7 @@ Follow existing Rocx visual conventions and interaction patterns.
 - Ensure scrollbars never obscure interactive controls or content.
 - Keep list and panel borders stationary while contents scroll.
 - Ensure labels accommodate typography ascenders and descenders.
+- Match the height of buttons placed beside edit fields to the edit field's height (beside `input_control*` dialog/pane edit fields, construct adjacent buttons with `input_adjacent_button` / `dialog_input_height()`).
 - Prevent clipped text, overlapping controls and inaccessible actions.
 - Support keyboard navigation and visible focus indicators.
 - Preserve accessibility and existing keyboard shortcuts.

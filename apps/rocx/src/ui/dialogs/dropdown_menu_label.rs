@@ -2,19 +2,40 @@ use super::*;
 
 // --- Shared Widget Helpers (RTL-aware, shallow complexity) ---
 
+/// Canonical height (in `rem`) shared by single-line dialog edit fields and every
+/// button, dropdown trigger, or color selector placed beside an edit field.
+pub(crate) const DIALOG_INPUT_HEIGHT_REM: f32 = 1.9;
+
+/// Returns the canonical [`gpui_kit::Rems`] height for single-line dialog edit fields
+/// and adjacent buttons.
+#[must_use]
+pub(crate) const fn dialog_input_height() -> gpui_kit::Rems {
+    gpui_kit::rems(DIALOG_INPUT_HEIGHT_REM)
+}
+
+/// Creates a [`Button`] sized to match the height of an adjacent single-line dialog
+/// edit field ([`dialog_input_height`]) without shrinking in horizontal flex rows.
+#[must_use]
+pub(crate) fn input_adjacent_button(id: impl Into<gpui_kit::ElementId>) -> Button {
+    Button::new(id)
+        .small()
+        .h(dialog_input_height())
+        .flex_shrink_0()
+}
+
 pub(in super::super) const fn dialog_single_line_input_padding_x_px(small: bool) -> f32 {
     if small { 4.0 } else { 5.0 }
 }
 
 pub(in super::super) const fn dialog_single_line_input_metrics(small: bool) -> (f32, f32, f32) {
     if small {
-        (1.65, 1.0, 1.35)
+        (DIALOG_INPUT_HEIGHT_REM, 1.0, 1.35)
     } else {
-        (1.9, 2.0, 1.4)
+        (DIALOG_INPUT_HEIGHT_REM, 2.0, 1.4)
     }
 }
 
-pub(in super::super) fn configure_dialog_single_line_input(mut input: Input, small: bool) -> Input {
+pub(crate) fn configure_dialog_single_line_input(mut input: Input, small: bool) -> Input {
     let pad_x_px = dialog_single_line_input_padding_x_px(small);
     let (height_rem, pad_y_px, line_height_mult) = dialog_single_line_input_metrics(small);
     // `Input::h` only affects multi-line editors; setting `style().size.height` applies
@@ -44,7 +65,7 @@ pub(in super::super) fn input_control_disabled(
         return div()
             .w(px(width_px))
             .max_w_full()
-            .h(px(30.0))
+            .h(dialog_input_height())
             .into_any_element();
     };
     configure_dialog_single_line_input(
@@ -70,7 +91,7 @@ pub(in super::super) fn input_control_full_width_disabled(
     disabled: bool,
 ) -> AnyElement {
     let Some(entity) = host.inputs.get(key) else {
-        return div().w_full().h(px(30.0)).into_any_element();
+        return div().w_full().h(dialog_input_height()).into_any_element();
     };
     configure_dialog_single_line_input(Input::new(entity).w_full().disabled(disabled), false)
         .into_any_element()
@@ -173,7 +194,7 @@ pub(in super::super) fn option_pill(
     let btn = Button::new(id)
         .small()
         .border_1()
-        .h(gpui_kit::rems(1.9))
+        .h(dialog_input_height())
         .line_height(gpui_kit::relative(1.45))
         .px_3()
         .label(label.into());
@@ -200,7 +221,7 @@ pub(in super::super) fn option_pill_with_mnemonic(
     )
     .small()
     .border_1()
-    .h(gpui_kit::rems(1.9))
+    .h(dialog_input_height())
     .line_height(gpui_kit::relative(1.45))
     .px_3();
     if selected {
@@ -470,7 +491,7 @@ pub(in super::super) fn render_dropdown_menu_with_label(
         .outline()
         .min_w(px(min_width_px))
         .max_w_full()
-        .h(gpui_kit::rems(1.9))
+        .h(dialog_input_height())
         .disabled(disabled || menu_labels.is_empty())
         .accessibility_label(current_label.clone())
         .child(
@@ -534,7 +555,7 @@ pub(in super::super) fn icon_only_option_pill(
     let btn = Button::new(id)
         .small()
         .border_1()
-        .h(gpui_kit::rems(1.9))
+        .h(dialog_input_height())
         .icon(lucide_15_icon(icon))
         .tooltip(label.clone())
         .accessibility_label(label);

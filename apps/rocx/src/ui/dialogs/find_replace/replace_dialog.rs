@@ -278,13 +278,11 @@ pub(super) fn build_history_input_row(
             spec.input_key,
         ));
     let recent_tip = cat.translate("dialogs.insertSymbol.recentHeading");
-    let trigger = Button::new(gpui_kit::SharedString::from(spec.dropdown_id))
-        .outline()
-        .h(gpui_kit::rems(2.45))
-        .px_2()
-        .flex_shrink_0()
-        .icon(lucide_15_icon(IconName::ChevronDown))
-        .tooltip(recent_tip);
+    let trigger =
+        super::super::input_adjacent_button(gpui_kit::SharedString::from(spec.dropdown_id))
+            .outline()
+            .icon(lucide_15_icon(IconName::ChevronDown))
+            .tooltip(recent_tip);
 
     let dropdown = if spec.entries.is_empty() {
         trigger.disabled(true).into_any_element()

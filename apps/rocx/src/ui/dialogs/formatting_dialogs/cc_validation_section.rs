@@ -877,10 +877,8 @@ pub(super) fn build_cc_validation_section(
                 .gap_1()
                 .child(input_control(host, "cc.val_pattern", 210.0))
                 .child(
-                    Button::new("cc-regex-help")
+                    super::super::input_adjacent_button("cc-regex-help")
                         .outline()
-                        .xsmall()
-                        .compact()
                         .icon(lucide_15_icon(IconName::CircleQuestionMark))
                         .tooltip(help_tip.clone())
                         .accessibility_label(help_tip)

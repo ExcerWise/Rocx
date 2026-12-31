@@ -384,18 +384,19 @@ impl InstallerWizardView {
                     .gap_2()
                     .items_center()
                     .child(
-                        div()
+                        h_flex()
                             .flex_1()
                             .min_w_0()
+                            .h_8()
+                            .items_center()
                             .overflow_hidden()
                             .px_3()
-                            .py_2()
                             .rounded_md()
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.secondary)
                             .text_sm()
-                            .child(dir_text),
+                            .child(div().w_full().truncate().child(dir_text)),
                     )
                     .child(
                         Button::new("browse-dir")

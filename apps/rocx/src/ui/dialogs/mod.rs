@@ -612,24 +612,26 @@ use self::confirm_non_form_dialog::{clear_dialog_validation_error, set_dialog_er
 
 mod dropdown_menu_label;
 pub(crate) use self::dropdown_menu_label::{
-    dropdown_item_right_padding, dropdown_presets_with_custom, dropdown_scroll_max_height,
+    configure_dialog_single_line_input, dialog_input_height, dropdown_item_right_padding,
+    dropdown_presets_with_custom, dropdown_scroll_max_height, input_adjacent_button,
 };
 
-pub(super) use self::dropdown_menu_label::{
-    configure_dialog_single_line_input, dialog_footer_close_only, dialog_footer_ok_cancel,
-    error_banner, form_grid_pair, form_row, horizontal_align_icon, icon_only_option_pill,
-    info_banner, input_control, input_control_disabled, input_control_full_width,
-    input_control_full_width_disabled, option_pill, option_pill_with_icon,
-    option_pill_with_icon_and_mnemonic, option_pill_with_mnemonic,
-    radio_horizontal_for_narrow_pane, render_checkbox_line, render_checkbox_line_disabled,
-    render_dropdown_index_selector, render_dropdown_menu_with_label, render_dropdown_selector,
-    render_dropdown_selector_disabled, render_radio_selector, render_radio_selector_with_disabled,
-    render_radio_selector_with_icons, section_heading, vertical_align_icon,
-};
 #[cfg(test)]
 pub(super) use self::dropdown_menu_label::{
-    dialog_single_line_input_metrics, dialog_single_line_input_padding_x_px,
-    resolve_disabled_flags, selected_option_label, selected_option_label_by_index,
+    DIALOG_INPUT_HEIGHT_REM, dialog_single_line_input_metrics,
+    dialog_single_line_input_padding_x_px, resolve_disabled_flags, selected_option_label,
+    selected_option_label_by_index,
+};
+pub(super) use self::dropdown_menu_label::{
+    dialog_footer_close_only, dialog_footer_ok_cancel, error_banner, form_grid_pair, form_row,
+    horizontal_align_icon, icon_only_option_pill, info_banner, input_control,
+    input_control_disabled, input_control_full_width, input_control_full_width_disabled,
+    option_pill, option_pill_with_icon, option_pill_with_icon_and_mnemonic,
+    option_pill_with_mnemonic, radio_horizontal_for_narrow_pane, render_checkbox_line,
+    render_checkbox_line_disabled, render_dropdown_index_selector, render_dropdown_menu_with_label,
+    render_dropdown_selector, render_dropdown_selector_disabled, render_radio_selector,
+    render_radio_selector_with_disabled, render_radio_selector_with_icons, section_heading,
+    vertical_align_icon,
 };
 
 mod normalize;

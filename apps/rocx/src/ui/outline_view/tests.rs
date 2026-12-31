@@ -436,3 +436,108 @@ fn outline_view_master_split_capability_checks_interior_unlocked_subdoc_blocks()
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn outline_row_font_size_respects_formatting_fallbacks_and_bounds() {
+    use rocx_contracts::NodeId;
+
+    use super::OutlineRow;
+    use super::outline_toolbar::row_font_size_px;
+
+    let make_row = |level: Option<u8>, font_size_half_pt: Option<u32>| OutlineRow {
+        node_id: NodeId(1),
+        body_child_index: 0,
+        level,
+        text: "Typography and Paragraph Formatting".to_owned(),
+        full_text: "Typography and Paragraph Formatting".to_owned(),
+        style_id: None,
+        has_children: false,
+        is_collapsed: false,
+        is_truncated: false,
+        is_table: false,
+        subdoc_target: None,
+        subdoc_rel_id: None,
+        bold: false,
+        italic: false,
+        font_size_half_pt,
+        color_hex: None,
+    };
+
+    // Unformatted mode uses uniform 13.5px regardless of heading level or font size.
+    assert_eq!(row_font_size_px(&make_row(Some(1), Some(36)), false), 13.5);
+    assert_eq!(row_font_size_px(&make_row(None, Some(72)), false), 13.5);
+
+    // Fallback heading sizes when font_size_half_pt is absent.
+    let fallback_cases = [
+        (Some(1), 19.0),
+        (Some(2), 16.0),
+        (Some(3), 14.5),
+        (Some(4), 13.5),
+        (Some(5), 13.5),
+        (Some(6), 13.5),
+        (Some(7), 13.5),
+        (Some(8), 13.5),
+        (Some(9), 13.5),
+        (None, 13.0),
+    ];
+    for (level, expected_px) in fallback_cases {
+        assert_eq!(row_font_size_px(&make_row(level, None), true), expected_px);
+    }
+
+    // Explicit font_size_half_pt clamping boundaries (including 18pt / 36 half-pt H1).
+    let explicit_cases = [
+        (Some(12), 11.0),
+        (Some(22), 11.0),
+        (Some(28), 14.0),
+        (Some(36), 18.0),
+        (Some(72), 26.0),
+        (Some(144), 26.0),
+    ];
+    for (half_pt, expected_px) in explicit_cases {
+        assert_eq!(
+            row_font_size_px(&make_row(Some(1), half_pt), true),
+            expected_px
+        );
+    }
+}
+
+#[test]
+fn outline_row_line_height_prevents_vertical_clipping() {
+    use super::outline_toolbar::{OUTLINE_ROW_LINE_HEIGHT_RATIO, row_line_height_px};
+
+    // Degenerate inputs clamp safely to positive finite values.
+    for invalid in [0.0, -4.0] {
+        let lh = row_line_height_px(invalid);
+        assert!(lh.is_finite() && lh >= 2.0, "bad line height for {invalid}");
+    }
+
+    // Exact ceiling values for key outline row sizes.
+    let exact_cases = [
+        (11.0, 17.0),
+        (13.5, 21.0),
+        (14.0, 21.0),
+        (18.0, 27.0),
+        (19.0, 29.0),
+        (26.0, 39.0),
+    ];
+    for (font_px, expected_lh) in exact_cases {
+        assert_eq!(row_line_height_px(font_px), expected_lh);
+    }
+
+    // Regression invariant across the entire clamped range (plus fractional defaults).
+    let sample_sizes: Vec<f32> = (11u32..=26u32)
+        .map(|s| s as f32)
+        .chain([13.5, 14.5])
+        .collect();
+    for font_px in sample_sizes {
+        let lh = row_line_height_px(font_px);
+        assert!(
+            lh >= (font_px * OUTLINE_ROW_LINE_HEIGHT_RATIO).ceil(),
+            "line height {lh} too small for ratio at {font_px}px"
+        );
+        assert!(
+            lh - font_px * 1.3301 >= 2.0,
+            "insufficient ascender/descender clearance at {font_px}px: line_height={lh}"
+        );
+    }
+}

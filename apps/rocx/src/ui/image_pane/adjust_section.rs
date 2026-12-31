@@ -581,6 +581,16 @@ pub(super) fn render_adjust_section(
         .into_any_element()
 }
 
+const SIDEBAR_STEPPER_INPUT_HEIGHT_REM: f32 = 1.5;
+
+fn sidebar_stepper_input(input: &Entity<InputState>) -> Input {
+    let mut el = Input::new(input).xsmall();
+    // `Input::h` only affects multi-line editors; set `style().size.height` so
+    // the input matches the paired up/down chevron buttons at every UI scale.
+    el.style().size.height = Some(gpui_kit::rems(SIDEBAR_STEPPER_INPUT_HEIGHT_REM).into());
+    el
+}
+
 pub(super) fn render_opacity_section(
     props: &ImagePaneProps<'_>,
     cat: &Catalog,
@@ -599,7 +609,7 @@ pub(super) fn render_opacity_section(
                 .xsmall()
                 .ghost()
                 .compact()
-                .h(px(12.0))
+                .h(gpui_kit::rems(SIDEBAR_STEPPER_INPUT_HEIGHT_REM * 0.5))
                 .disabled(!enabled)
                 .on_click(move |_, window, app| on_up(5, window, app)),
         )
@@ -609,7 +619,7 @@ pub(super) fn render_opacity_section(
                 .xsmall()
                 .ghost()
                 .compact()
-                .h(px(12.0))
+                .h(gpui_kit::rems(SIDEBAR_STEPPER_INPUT_HEIGHT_REM * 0.5))
                 .disabled(!enabled)
                 .on_click(move |_, window, app| on_down(-5, window, app)),
         );
@@ -636,7 +646,7 @@ pub(super) fn render_opacity_section(
                 .child(
                     div()
                         .w(px(54.0))
-                        .child(Input::new(props.opacity_input).xsmall()),
+                        .child(sidebar_stepper_input(props.opacity_input)),
                 )
                 .child(steppers),
         );
@@ -676,7 +686,7 @@ pub(super) fn render_rotation_section(
                 .xsmall()
                 .ghost()
                 .compact()
-                .h(px(12.0))
+                .h(gpui_kit::rems(SIDEBAR_STEPPER_INPUT_HEIGHT_REM * 0.5))
                 .disabled(!enabled)
                 .on_click(move |event, window, app| {
                     on_up(1.0, event.modifiers().control, window, app);
@@ -688,7 +698,7 @@ pub(super) fn render_rotation_section(
                 .xsmall()
                 .ghost()
                 .compact()
-                .h(px(12.0))
+                .h(gpui_kit::rems(SIDEBAR_STEPPER_INPUT_HEIGHT_REM * 0.5))
                 .disabled(!enabled)
                 .on_click(move |event, window, app| {
                     on_down(-1.0, event.modifiers().control, window, app);
@@ -717,7 +727,7 @@ pub(super) fn render_rotation_section(
                 .child(
                     div()
                         .w(px(58.0))
-                        .child(Input::new(props.rotation_input).xsmall()),
+                        .child(sidebar_stepper_input(props.rotation_input)),
                 )
                 .child(steppers),
         );

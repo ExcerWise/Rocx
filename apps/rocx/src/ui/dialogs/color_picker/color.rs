@@ -399,8 +399,7 @@ pub(crate) fn render_dialog_color_selector(
             .bg(rgb(0xFFFFFF)),
     };
 
-    Button::new(id)
-        .small()
+    super::super::input_adjacent_button(id)
         .outline()
         .child(
             h_flex()

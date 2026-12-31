@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::LogicalStyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -26,9 +26,9 @@ use crate::ui::slot_widgets::lucide_15_icon;
 
 use super::{
     DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, confirm_and_close_dialog, error_banner,
-    fmt_key, input_control_full_width, mnemonics, notify_workspace_document_mutated,
-    render_checkbox_line, render_checkbox_line_disabled, render_radio_selector,
-    scrollable_dialog_body, section_heading,
+    fmt_key, input_adjacent_button, input_control_full_width, mnemonics,
+    notify_workspace_document_mutated, render_checkbox_line, render_checkbox_line_disabled,
+    render_radio_selector, scrollable_dialog_body, section_heading,
 };
 
 /// Fixed width in pixels for [`ActiveDialog::MasterApplyTemplate`].
@@ -497,9 +497,8 @@ pub(super) fn build_master_apply_template_dialog(
                     "master_template.path",
                 )))
                 .child(
-                    Button::new("master-tpl-browse-btn")
+                    input_adjacent_button("master-tpl-browse-btn")
                         .outline()
-                        .small()
                         .label(cat.translate("dialogs.masterTemplate.browseTemplate"))
                         .on_click(move |_, window, app| {
                             let _ = w_browse.update(app, |view, cx| {

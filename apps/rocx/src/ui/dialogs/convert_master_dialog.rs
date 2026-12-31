@@ -50,9 +50,9 @@ use crate::ui::slot_widgets::lucide_15_icon;
 
 use super::{
     DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, error_banner, fmt_key, info_banner,
-    input_control, input_control_full_width, option_pill, render_checkbox_line,
-    render_dropdown_index_selector, render_radio_selector, run_on_workspace_window,
-    section_heading,
+    input_adjacent_button, input_control, input_control_full_width, option_pill,
+    render_checkbox_line, render_dropdown_index_selector, render_radio_selector,
+    run_on_workspace_window, section_heading,
 };
 
 pub(super) const CONVERT_MASTER_PROMPT_WIDTH_PX: f32 = 500.0;

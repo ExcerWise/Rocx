@@ -26,8 +26,8 @@ use crate::ui::slot_widgets::lucide_15_icon;
 
 use super::{
     DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, error_banner, fmt_key, form_row, info_banner,
-    input_control_full_width, input_control_full_width_disabled, option_pill,
-    render_dropdown_index_selector, scrollable_dialog_body, section_heading,
+    input_adjacent_button, input_control_full_width, input_control_full_width_disabled,
+    option_pill, render_dropdown_index_selector, scrollable_dialog_body, section_heading,
 };
 
 /// Default window width (in logical pixels) for [`ActiveDialog::MailMerge`].
@@ -630,10 +630,8 @@ fn build_data_section(
                     )),
             )
             .child(
-                Button::new("mm-odbc-test")
+                input_adjacent_button("mm-odbc-test")
                     .outline()
-                    .small()
-                    .flex_shrink_0()
                     .disabled(!can_test)
                     .label(cat.translate("dialogs.mailMerge.testConnection"))
                     .on_click(move |_, _, app| {
@@ -1072,9 +1070,7 @@ fn build_execute_section(
             "mail_merge.output_path",
         )))
         .child(
-            Button::new("mm-browse-output")
-                .small()
-                .flex_shrink_0()
+            input_adjacent_button("mm-browse-output")
                 .outline()
                 .icon(lucide_15_icon(IconName::FolderOpen))
                 .label(cat.translate("dialogs.mailMerge.pickOutputFolder"))

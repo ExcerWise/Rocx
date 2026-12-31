@@ -354,6 +354,12 @@ pub(super) fn row_indent_px(level: Option<u8>) -> f32 {
     }
 }
 
+pub(super) const OUTLINE_ROW_LINE_HEIGHT_RATIO: f32 = 1.5;
+
+pub(super) fn row_line_height_px(font_px: f32) -> f32 {
+    (font_px.max(1.0) * OUTLINE_ROW_LINE_HEIGHT_RATIO).ceil()
+}
+
 pub(super) fn row_font_size_px(row: &OutlineRow, show_formatting: bool) -> f32 {
     if !show_formatting {
         return 13.5;
@@ -403,6 +409,7 @@ pub(super) fn render_outline_twisty(
         div()
             .w(px(22.0))
             .h(px(22.0))
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
@@ -423,6 +430,7 @@ pub(super) fn render_outline_row_content(
     let show_fmt = props.state.show_text_formatting;
     let is_bold = show_fmt && (row.bold || row.level.is_some());
     let is_italic = show_fmt && row.italic;
+    let line_height_px = row_line_height_px(font_px);
 
     if row.subdoc_target.is_none()
         && is_selected
@@ -433,8 +441,14 @@ pub(super) fn render_outline_row_content(
         return Input::new(input)
             .cleanable(false)
             .appearance(false)
-            .w_full()
+            .flex_1()
+            .min_w_0()
+            .h_auto()
+            .min_h(px(line_height_px))
+            .py_0()
+            .px_0()
             .text_size(px(font_px))
+            .line_height(px(line_height_px))
             .into_any_element();
     }
 
@@ -459,6 +473,7 @@ pub(super) fn render_outline_row_content(
         .flex_1()
         .min_w_0()
         .text_size(px(font_px))
+        .line_height(px(line_height_px))
         .when(is_empty, |el| el.text_color(cx.theme().muted_foreground))
         .when(!is_empty && show_fmt, |el| {
             if let Some(ref hex) = row.color_hex {
@@ -585,7 +600,15 @@ pub(super) fn render_subdocument_outline_card(
                     .child(locked_lbl.clone()),
             )
         })
-        .child(div().flex_1().min_w_0().truncate().text_xs().child(detail))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .line_height(gpui_kit::relative(OUTLINE_ROW_LINE_HEIGHT_RATIO))
+                .child(detail),
+        )
         .child(
             Button::new(SharedString::from(format!(
                 "outline-subdoc-expand-{}",
@@ -844,7 +867,9 @@ pub(super) fn render_outline_row(
         .child(
             div()
                 .w(px(28.0))
+                .flex_shrink_0()
                 .text_xs()
+                .line_height(gpui_kit::relative(OUTLINE_ROW_LINE_HEIGHT_RATIO))
                 .text_color(cx.theme().muted_foreground)
                 .child(level_badge),
         )

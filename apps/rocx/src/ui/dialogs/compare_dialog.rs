@@ -20,7 +20,7 @@ use crate::native_io::FileDialogKind;
 use crate::state::ActiveDialog;
 use crate::ui::AppWorkspaceView;
 use crate::ui::dialogs::{
-    close_active_modal, error_banner, form_row, info_banner, input_control,
+    close_active_modal, error_banner, form_row, info_banner, input_adjacent_button, input_control,
     input_control_full_width, option_pill, render_checkbox_line,
 };
 use crate::ui::slot_widgets::lucide_15_icon;
@@ -249,7 +249,7 @@ fn path_picker_row(
         .w_full()
         .child(div().flex_1().min_w_0().child(input))
         .child(
-            Button::new(browse_id)
+            input_adjacent_button(browse_id)
                 .outline()
                 .icon(lucide_15_icon(IconName::FolderOpen))
                 .label(browse_label)
@@ -735,7 +735,7 @@ fn merge_browse_row(
                 .child(input_control_full_width(&ws.dialog_host, input_key)),
         )
         .child(
-            Button::new(browse_id)
+            input_adjacent_button(browse_id)
                 .outline()
                 .icon(lucide_15_icon(IconName::FolderOpen))
                 .label(cat.translate("desktop.browse"))

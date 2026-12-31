@@ -29,10 +29,9 @@ pub(super) fn build_settings_custom_dict_section(
                 .child(input_control_full_width(host, "settings.dict_word")),
         )
         .child(
-            Button::new("settings-add-dict-word")
+            super::super::input_adjacent_button("settings-add-dict-word")
                 .icon(lucide_15_icon(IconName::Plus))
                 .label(cat.translate("dialogs.settings.addDictionaryWord"))
-                .small()
                 .outline()
                 .on_click(move |_, window, app| {
                     let _ = w_add.update(app, |view, cx| {

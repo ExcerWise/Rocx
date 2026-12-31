@@ -24,6 +24,7 @@ pub(super) fn build_output_panel(
                 .flex_row_dir(cx)
                 .w_full()
                 .min_w_0()
+                .items_center()
                 .gap_1p5()
                 .child(
                     div()
@@ -32,9 +33,7 @@ pub(super) fn build_output_panel(
                         .child(input_control_full_width(host, "convert_master.target_dir")),
                 )
                 .child(
-                    Button::new("cm-browse-folder")
-                        .small()
-                        .flex_shrink_0()
+                    input_adjacent_button("cm-browse-folder")
                         .outline()
                         .disabled(st.is_converting)
                         .icon(lucide_15_icon(IconName::FolderOpen))

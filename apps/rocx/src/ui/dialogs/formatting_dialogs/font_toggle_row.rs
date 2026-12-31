@@ -588,7 +588,7 @@ pub(in crate::ui) fn painted_stroke_option_pill(
         .small()
         .border_1()
         .w(px(38.0))
-        .h(gpui_kit::rems(1.9))
+        .h(super::super::dialog_input_height())
         .p_0()
         .tooltip(label.clone())
         .accessibility_label(label)

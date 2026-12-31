@@ -124,7 +124,10 @@ pub(crate) fn render_numeric_stepper(
     cx: &App,
 ) -> AnyElement {
     let Some(entity) = host.inputs.get(cfg.key) else {
-        return div().w(px(cfg.width_px)).h(px(32.0)).into_any_element();
+        return div()
+            .w(px(cfg.width_px))
+            .h(super::super::dialog_input_height())
+            .into_any_element();
     };
     let input_w = (cfg.width_px.max(132.0) - 56.0).max(68.0);
     let key = cfg.key;
@@ -147,10 +150,7 @@ pub(crate) fn render_numeric_stepper(
             step_numeric_field_on_scroll(&w_scroll, key, kind, system, ev, window, app);
         })
         .child(
-            Button::new(dec_id)
-                .small()
-                .h(gpui_kit::rems(2.0))
-                .flex_shrink_0()
+            super::super::input_adjacent_button(dec_id)
                 .outline()
                 .icon(lucide_15_icon(IconName::Minus))
                 .tooltip(dec_tip)
@@ -166,10 +166,7 @@ pub(crate) fn render_numeric_stepper(
             .flex_shrink_0(),
         )
         .child(
-            Button::new(inc_id)
-                .small()
-                .h(gpui_kit::rems(2.0))
-                .flex_shrink_0()
+            super::super::input_adjacent_button(inc_id)
                 .outline()
                 .icon(lucide_15_icon(IconName::Plus))
                 .tooltip(inc_tip)

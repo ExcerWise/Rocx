@@ -31,9 +31,9 @@ use crate::ui::slot_widgets::lucide_15_icon;
 
 use super::{
     DIALOG_SCROLLBAR_GUTTER_PX, EditionActionSlot, close_active_modal,
-    close_modeless_edition_dialog, error_banner, form_row, info_banner, input_control_full_width,
-    mnemonics, option_pill, render_checkbox_line, render_dropdown_menu_with_label,
-    render_radio_selector, section_heading,
+    close_modeless_edition_dialog, error_banner, form_row, info_banner, input_adjacent_button,
+    input_control_full_width, mnemonics, option_pill, render_checkbox_line,
+    render_dropdown_menu_with_label, render_radio_selector, section_heading,
 };
 
 /// Default window width (in logical pixels) for [`crate::state::ActiveDialog::EditionAction`].
@@ -1457,27 +1457,26 @@ fn render_text_field_row(
     let control = if show_regex_help {
         let w_help = weak.clone();
         let help_tip = cat.translate("regexHelp.buttonTooltip");
-        let help_btn = Button::new(SharedString::from(format!("ed-regex-help-{}", field.id)))
-            .outline()
-            .xsmall()
-            .compact()
-            .icon(lucide_15_icon(IconName::CircleQuestionMark))
-            .tooltip(help_tip.clone())
-            .accessibility_label(help_tip)
-            .on_click(move |_, window, app| {
-                let _ = w_help.update(app, |view, view_cx| {
-                    view.open_regex_help_window(
-                        crate::ui::regex_help::RegexHelpContext::FindReplace,
-                        window,
-                        view_cx,
-                    );
+        let help_btn =
+            input_adjacent_button(SharedString::from(format!("ed-regex-help-{}", field.id)))
+                .outline()
+                .icon(lucide_15_icon(IconName::CircleQuestionMark))
+                .tooltip(help_tip.clone())
+                .accessibility_label(help_tip)
+                .on_click(move |_, window, app| {
+                    let _ = w_help.update(app, |view, view_cx| {
+                        view.open_regex_help_window(
+                            crate::ui::regex_help::RegexHelpContext::FindReplace,
+                            window,
+                            view_cx,
+                        );
+                    });
                 });
-            });
         h_flex()
             .w_full()
             .gap_1()
             .items_center()
-            .child(input_ctrl)
+            .child(div().flex_1().min_w_0().child(input_ctrl))
             .child(help_btn)
             .into_any_element()
     } else {
@@ -1504,9 +1503,8 @@ fn render_file_or_directory_field(
     let w_file = weak.clone();
     let fid_f = field.id.clone();
     let filters_f = filters.to_vec();
-    let file_btn = Button::new(SharedString::from(format!("ed-file-{}", field.id)))
+    let file_btn = input_adjacent_button(SharedString::from(format!("ed-file-{}", field.id)))
         .label("File...")
-        .small()
         .outline()
         .on_click(move |_, win, app| {
             let _ = w_file.update(app, |view, view_cx| {
@@ -1524,9 +1522,8 @@ fn render_file_or_directory_field(
         });
     let w_dir = weak.clone();
     let fid_d = field.id.clone();
-    let dir_btn = Button::new(SharedString::from(format!("ed-dir-{}", field.id)))
+    let dir_btn = input_adjacent_button(SharedString::from(format!("ed-dir-{}", field.id)))
         .label("Folder...")
-        .small()
         .outline()
         .on_click(move |_, win, app| {
             let _ = w_dir.update(app, |view, view_cx| {
@@ -1546,7 +1543,7 @@ fn render_file_or_directory_field(
         .w_full()
         .gap_1()
         .items_center()
-        .child(input_ctrl)
+        .child(div().flex_1().min_w_0().child(input_ctrl))
         .child(file_btn)
         .child(dir_btn);
     form_row(label, row.into_any_element(), cx)
@@ -1691,9 +1688,8 @@ fn render_text_with_action_field(
         render_text_or_date_control(ws, &field.id, &field.placeholder, input_key, false);
     let cb = callback_cmd_id.to_owned();
     let w_btn = weak.clone();
-    let btn = Button::new(SharedString::from(format!("ed-act-{}", field.id)))
+    let btn = input_adjacent_button(SharedString::from(format!("ed-act-{}", field.id)))
         .label(action_label.to_owned())
-        .small()
         .outline()
         .on_click(move |_, _, app| {
             let cb_inner = cb.clone();
@@ -1705,7 +1701,7 @@ fn render_text_with_action_field(
         .w_full()
         .gap_1()
         .items_center()
-        .child(input_ctrl)
+        .child(div().flex_1().min_w_0().child(input_ctrl))
         .child(btn);
     form_row(label, row.into_any_element(), cx)
 }
@@ -1865,54 +1861,56 @@ pub(super) fn build_edition_action_dialog_for_slot(
                     let filters_b = filters.clone();
                     let def_b = default_filename.clone();
                     let save_b = *save_mode;
-                    let browse_btn =
-                        Button::new(SharedString::from(format!("ed-browse-{}", field.id)))
-                            .label(cat.translate("desktop.browse"))
-                            .small()
-                            .outline()
-                            .on_click(move |_, win, app| {
-                                let _ = w_browse.update(app, |view, cx| {
-                                    view.open_native_edition_field_path_dialog(
-                                        fid_b.clone(),
-                                        input_key,
-                                        filters_b.clone(),
-                                        save_b,
-                                        false,
-                                        def_b.clone(),
-                                        win,
-                                        cx,
-                                    );
-                                });
-                            });
+                    let browse_btn = input_adjacent_button(SharedString::from(format!(
+                        "ed-browse-{}",
+                        field.id
+                    )))
+                    .label(cat.translate("desktop.browse"))
+                    .outline()
+                    .on_click(move |_, win, app| {
+                        let _ = w_browse.update(app, |view, cx| {
+                            view.open_native_edition_field_path_dialog(
+                                fid_b.clone(),
+                                input_key,
+                                filters_b.clone(),
+                                save_b,
+                                false,
+                                def_b.clone(),
+                                win,
+                                cx,
+                            );
+                        });
+                    });
                     let mut row = h_flex()
                         .w_full()
                         .gap_1()
                         .items_center()
-                        .child(input_ctrl)
+                        .child(div().flex_1().min_w_0().child(input_ctrl))
                         .child(browse_btn);
                     if *save_mode {
                         let w_dir = weak.clone();
                         let fid_d = field.id.clone();
                         let def_d = default_filename.clone();
-                        let dir_btn =
-                            Button::new(SharedString::from(format!("ed-folder-{}", field.id)))
-                                .label("Folder...")
-                                .small()
-                                .outline()
-                                .on_click(move |_, win, app| {
-                                    let _ = w_dir.update(app, |view, cx| {
-                                        view.open_native_edition_field_path_dialog(
-                                            fid_d.clone(),
-                                            input_key,
-                                            Vec::new(),
-                                            false,
-                                            true,
-                                            def_d.clone(),
-                                            win,
-                                            cx,
-                                        );
-                                    });
-                                });
+                        let dir_btn = input_adjacent_button(SharedString::from(format!(
+                            "ed-folder-{}",
+                            field.id
+                        )))
+                        .label("Folder...")
+                        .outline()
+                        .on_click(move |_, win, app| {
+                            let _ = w_dir.update(app, |view, cx| {
+                                view.open_native_edition_field_path_dialog(
+                                    fid_d.clone(),
+                                    input_key,
+                                    Vec::new(),
+                                    false,
+                                    true,
+                                    def_d.clone(),
+                                    win,
+                                    cx,
+                                );
+                            });
+                        });
                         row = row.child(dir_btn);
                     }
                     fields_col = fields_col.child(form_row(label, row.into_any_element(), cx));
@@ -1929,29 +1927,29 @@ pub(super) fn build_edition_action_dialog_for_slot(
                     let input_ctrl = path_input(field, input_key);
                     let w_dir = weak.clone();
                     let fid_d = field.id.clone();
-                    let dir_btn = Button::new(SharedString::from(format!("ed-dir-{}", field.id)))
-                        .label(cat.translate("desktop.browse"))
-                        .small()
-                        .outline()
-                        .on_click(move |_, win, app| {
-                            let _ = w_dir.update(app, |view, cx| {
-                                view.open_native_edition_field_path_dialog(
-                                    fid_d.clone(),
-                                    input_key,
-                                    Vec::new(),
-                                    false,
-                                    true,
-                                    None,
-                                    win,
-                                    cx,
-                                );
+                    let dir_btn =
+                        input_adjacent_button(SharedString::from(format!("ed-dir-{}", field.id)))
+                            .label(cat.translate("desktop.browse"))
+                            .outline()
+                            .on_click(move |_, win, app| {
+                                let _ = w_dir.update(app, |view, cx| {
+                                    view.open_native_edition_field_path_dialog(
+                                        fid_d.clone(),
+                                        input_key,
+                                        Vec::new(),
+                                        false,
+                                        true,
+                                        None,
+                                        win,
+                                        cx,
+                                    );
+                                });
                             });
-                        });
                     let row = h_flex()
                         .w_full()
                         .gap_1()
                         .items_center()
-                        .child(input_ctrl)
+                        .child(div().flex_1().min_w_0().child(input_ctrl))
                         .child(dir_btn);
                     fields_col = fields_col.child(form_row(label, row.into_any_element(), cx));
                 }

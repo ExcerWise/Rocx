@@ -10,7 +10,7 @@ use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, IntoElement as _, ParentElement as _, SharedString,
@@ -26,7 +26,7 @@ use crate::ui::AppWorkspaceView;
 use crate::ui::slot_widgets::lucide_15_icon;
 
 use super::{
-    DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, error_banner, form_row,
+    DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, error_banner, form_row, input_adjacent_button,
     input_control_full_width, render_checkbox_line, render_dropdown_menu_with_label,
     sync_input_pair,
 };
@@ -127,12 +127,15 @@ pub(super) fn build_library_rename_dialog(
             .w_full()
             .gap_1()
             .items_center()
-            .child(input_control_full_width(&ws.dialog_host, SEARCH_INPUT_KEY))
             .child(
-                Button::new("librename-regex-help")
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(input_control_full_width(&ws.dialog_host, SEARCH_INPUT_KEY)),
+            )
+            .child(
+                input_adjacent_button("librename-regex-help")
                     .outline()
-                    .xsmall()
-                    .compact()
                     .icon(lucide_15_icon(IconName::CircleQuestionMark))
                     .tooltip(help_tip.clone())
                     .accessibility_label(help_tip)

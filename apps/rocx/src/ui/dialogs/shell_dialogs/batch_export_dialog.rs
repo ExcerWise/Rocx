@@ -268,10 +268,9 @@ pub(super) fn build_document_properties_custom_section(
                 .child(input_control_full_width(host, "docprops.custom_value")),
         )
         .child(
-            Button::new("docprops-custom-add")
+            super::super::input_adjacent_button("docprops-custom-add")
                 .icon(lucide_15_icon(IconName::Plus))
                 .label(cat.translate("dialogs.docProps.customAdd"))
-                .small()
                 .outline()
                 .on_click(move |_, window, app| {
                     let _ = w_add.update(app, |view, cx| {
@@ -553,9 +552,7 @@ pub(in super::super) fn build_batch_export_dialog(
                     .child(input_control_full_width(host, "batch_export.dir")),
             )
             .child(
-                Button::new("batch-export-browse")
-                    .small()
-                    .flex_shrink_0()
+                super::super::input_adjacent_button("batch-export-browse")
                     .outline()
                     .icon(lucide_15_icon(IconName::FolderOpen))
                     .label(cat.translate("dialogs.batchExport.browse"))

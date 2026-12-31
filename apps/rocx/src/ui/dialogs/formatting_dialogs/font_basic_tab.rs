@@ -524,11 +524,11 @@ fn family_picker(
     let picker = weak.clone();
     let mut row = h_flex()
         .flex_row_dir(cx)
+        .items_center()
         .gap_1()
         .child(input_control(&ws.dialog_host, "font.family", 150.0))
         .child(
-            Button::new("font-family-menu")
-                .small()
+            super::super::input_adjacent_button("font-family-menu")
                 .outline()
                 .tooltip(cat.translate("revisions.formattingDetails.fontFamily"))
                 .child(lucide_15_icon(IconName::ChevronDown))
@@ -560,8 +560,7 @@ fn family_picker(
             .is_dialog_visible(ActiveDialog::FontViewer)
     {
         row = row.child(
-            Button::new("font-viewer-toggle")
-                .small()
+            super::super::input_adjacent_button("font-viewer-toggle")
                 .outline()
                 .tooltip(cat.translate("fontViewer.title"))
                 .child(

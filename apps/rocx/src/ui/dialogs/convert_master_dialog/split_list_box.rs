@@ -515,8 +515,7 @@ pub(super) fn build_left_split_pane(
                     .items_center()
                     .gap_1()
                     .child(
-                        Button::new("cm-interval-dec")
-                            .small()
+                        input_adjacent_button("cm-interval-dec")
                             .outline()
                             .disabled(st.fixed_interval_pages <= 1 || st.is_converting)
                             .label("−")
@@ -544,8 +543,7 @@ pub(super) fn build_left_split_pane(
                     )
                     .child(input_control(host, "convert_master.interval_pages", 56.0))
                     .child(
-                        Button::new("cm-interval-inc")
-                            .small()
+                        input_adjacent_button("cm-interval-inc")
                             .outline()
                             .disabled(
                                 st.fixed_interval_pages >= MAX_FIXED_INTERVAL_PAGES

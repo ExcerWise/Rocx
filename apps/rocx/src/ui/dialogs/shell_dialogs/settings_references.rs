@@ -107,6 +107,7 @@ pub(super) fn build_settings_references_tab(
         cat.translate("dialogs.settings.zoteroDataDir"),
         h_flex()
             .flex_row_dir(cx)
+            .items_center()
             .gap_2()
             .w_full()
             .child(div().flex_1().min_w_0().child(input_control_full_width(
@@ -114,8 +115,7 @@ pub(super) fn build_settings_references_tab(
                 "settings.zotero.dataDir",
             )))
             .child(
-                Button::new("settings-zotero-browse-dir")
-                    .xsmall()
+                super::super::input_adjacent_button("settings-zotero-browse-dir")
                     .outline()
                     .icon(lucide_15_icon(IconName::FolderOpen))
                     .label(cat.translate("desktop.browse"))
@@ -158,6 +158,7 @@ pub(super) fn build_settings_references_tab(
             .child(
                 h_flex()
                     .flex_row_dir(cx)
+                    .items_center()
                     .gap_2()
                     .w_full()
                     .child(div().flex_1().min_w_0().child(input_control_full_width(
@@ -165,8 +166,7 @@ pub(super) fn build_settings_references_tab(
                         "settings.zotero.webApiKey",
                     )))
                     .child(
-                        Button::new("settings-zotero-save-key")
-                            .xsmall()
+                        super::super::input_adjacent_button("settings-zotero-save-key")
                             .primary()
                             .label(cat.translate("dialogs.settings.zoteroSaveKey"))
                             .on_click(move |_, window, app| {
@@ -193,8 +193,7 @@ pub(super) fn build_settings_references_tab(
                             }),
                     )
                     .child(
-                        Button::new("settings-zotero-clear-key")
-                            .xsmall()
+                        super::super::input_adjacent_button("settings-zotero-clear-key")
                             .outline()
                             .label(cat.translate("dialogs.settings.zoteroClearKey"))
                             .on_click(move |_, window, app| {

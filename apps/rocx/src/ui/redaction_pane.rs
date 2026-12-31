@@ -30,8 +30,8 @@ use crate::ui::dialogs::privacy_dialogs::{
     redaction_exclusions,
 };
 use crate::ui::dialogs::{
-    DialogHost, error_banner, fmt_key, info_banner, input_control_full_width, render_checkbox_line,
-    section_heading, sync_input_pair,
+    DialogHost, error_banner, fmt_key, info_banner, input_adjacent_button,
+    input_control_full_width, render_checkbox_line, section_heading, sync_input_pair,
 };
 use crate::ui::side_panes::side_pane_scroll_padding_right_px;
 use crate::ui::slot_widgets::lucide_15_icon;
@@ -577,9 +577,8 @@ fn render_find_and_mark(
                         .child(input_control_full_width(host, "redact.search")),
                 )
                 .child(
-                    Button::new("pane-redact-find-mark")
+                    input_adjacent_button("pane-redact-find-mark")
                         .outline()
-                        .small()
                         .icon(lucide_15_icon(IconName::Search))
                         .label(cat.translate("findReplace.findTab"))
                         .on_click(move |_, _, app| {

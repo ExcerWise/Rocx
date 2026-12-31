@@ -9,8 +9,9 @@ use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Corners, IntoElement as _, ParentElement as _, RenderImage, Styled as _,
-    WeakEntity, canvas, div, px,
+    AnyElement, App, BorderStyle, Bounds, Corners, Edges, IntoElement as _, PaintQuad,
+    ParentElement as _, RenderImage, Styled as _, WeakEntity, canvas, div, point, px, size,
+    transparent_black,
 };
 use rocx_commands::{EditorSession, PathSandbox};
 use rocx_contracts::{DuplexMode, PrintColorMode, PrintCommentsMode};
@@ -40,7 +41,7 @@ use crate::ui::status_bar::{find_wml_child, resolve_caret_formatting};
 use super::formatting_dialogs::{find_body_sect_pr, paper_format_option_label, parse_attr_i32};
 use super::{
     DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, error_banner, fmt_key, form_grid_pair,
-    form_row, info_banner, input_control, option_pill, parse_bounded_usize,
+    form_row, info_banner, input_control_full_width, option_pill, parse_bounded_usize,
     radio_horizontal_for_narrow_pane, render_checkbox_line, render_dropdown_index_selector,
     render_dropdown_selector, render_radio_selector, render_radio_selector_with_disabled,
     section_heading,
@@ -48,8 +49,8 @@ use super::{
 
 const TWIPS_PER_PT: f64 = 20.0;
 
-const PREVIEW_MAX_WIDTH_PX: u32 = 340;
-const PREVIEW_MAX_HEIGHT_PX: u32 = 440;
+const PREVIEW_MAX_WIDTH_PX: u32 = 800;
+const PREVIEW_MAX_HEIGHT_PX: u32 = 1040;
 pub const PRINT_PREVIEW_BOX_MAX_W_PX: f32 = 280.0;
 pub const PRINT_PREVIEW_BOX_MAX_H_PX: f32 = 360.0;
 
@@ -120,6 +121,8 @@ pub use self::print::{
     execute_print_submission_sync, execute_print_submission_with_comments_sync,
     fit_print_preview_sheet_size, print_preview_box_dimensions, rasterize_print_preview_sheet,
 };
+#[cfg(test)]
+use self::print::{fit_print_preview_rect, print_preview_sheet_aspect_pt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SheetSizeChoice {

@@ -19,7 +19,8 @@ use crate::zotero_bridge::{sync_zotero_document_state, trigger_zotero_search};
 
 use super::super::{
     DIALOG_SCROLLBAR_GUTTER_PX, apply_dialog_commands, close_active_modal, error_banner, form_row,
-    input_control_full_width, render_checkbox_line, render_dropdown_selector,
+    input_adjacent_button, input_control_full_width, render_checkbox_line,
+    render_dropdown_selector,
 };
 use super::{
     ALL_LOCATOR_LABELS, custom_ok_cancel_footer, flush_active_chip_inputs, locator_label_key,
@@ -51,8 +52,7 @@ pub(in crate::ui::dialogs) fn build_zotero_citation_dialog(
                 "zotero.citation.search",
             )))
             .child(
-                Button::new("zotero-citation-search-btn")
-                    .small()
+                input_adjacent_button("zotero-citation-search-btn")
                     .outline()
                     .icon(lucide_15_icon(IconName::Search))
                     .label(cat.translate("dialogs.zotero.search"))
