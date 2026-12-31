@@ -597,7 +597,7 @@ fn is_required_rel_element(elem: &OoxmlElement) -> bool {
     {
         return true;
     }
-    elem.local_name.as_ref() == "media"
+    matches!(elem.local_name.as_ref(), "media" | "svgBlip")
 }
 
 fn has_dropped_rel_attr(elem: &OoxmlElement, dropped_ids: &HashSet<String>) -> bool {

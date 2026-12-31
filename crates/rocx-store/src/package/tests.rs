@@ -783,3 +783,52 @@ fn from_bytes_enforces_must_understand_and_preserves_ignorable_losslessly() {
     assert!(saved_xml.contains("ChoiceTxt"));
     assert!(saved_xml.contains("FallbackTxt"));
 }
+
+#[test]
+fn dropping_dangling_svg_blip_relationship_removes_svg_blip_element() {
+    use crate::validate_package_invariants;
+
+    let ct = format!(
+        r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/><Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="NULL"/></Relationships>"#
+    );
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body><w:p><w:r><w:drawing><wp:inline><wp:extent cx="100" cy="100"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="a"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId5"><a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId6"/></a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>"#
+    );
+    let png = b"\x89PNG\r\n\x1a\n";
+    let zip = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels.as_bytes(),
+        ),
+        ("word/document.xml".to_owned(), doc.as_bytes()),
+        ("word/media/image1.png".to_owned(), png.as_slice()),
+    ])
+    .expect("zip");
+
+    let (pkg, warnings) =
+        OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("load pkg");
+    assert!(
+        warnings.iter().any(|w| w.message.contains("rId6")),
+        "expected repair warning for rId6, got {warnings:?}"
+    );
+    validate_package_invariants(&pkg).expect("invariants valid");
+
+    let saved_xml = String::from_utf8(
+        crate::serialize_ooxml_part(pkg.main_part()).expect("serialize main"),
+    )
+    .expect("utf8");
+    assert!(!saved_xml.contains("svgBlip"), "stale svgBlip left in {saved_xml}");
+    assert!(!saved_xml.contains("rId6"), "stale rId6 left in {saved_xml}");
+    assert!(
+        saved_xml.contains(r#"r:embed="rId5""#),
+        "valid fallback image rel rId5 lost in {saved_xml}"
+    );
+}
