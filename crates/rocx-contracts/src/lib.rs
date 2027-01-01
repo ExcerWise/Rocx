@@ -93,9 +93,10 @@ pub use self::hyphenation::{HyphenationAcrossPageRule, HyphenationSettings, Word
 
 mod proof_settings;
 pub use self::proof_settings::{
-    ComplianceConfig, ComplianceDomain, CompliancePackInfo, ComplianceRuleSummary,
-    DictionaryPackInfo, DictionaryPackSource, LanguageToolConfig, ProofRuleConfig, ThesaurusEntry,
-    ThesaurusSense,
+    ComplianceAlignment, ComplianceConfig, ComplianceDomain, ComplianceFixAction,
+    ComplianceLineSpacing, CompliancePackInfo, CompliancePackMode, ComplianceRuleSummary,
+    ComplianceSeverity, DictionaryPackInfo, DictionaryPackSource, LanguageToolConfig,
+    ProofRuleConfig, ThesaurusEntry, ThesaurusSense,
 };
 
 mod privacy_options;
@@ -202,6 +203,12 @@ fn validate_effect_offset(name: &str, value: i16) -> Result<(), EngineError> {
 
 /// Maximum number of per-rule disables retained in [`ComplianceConfig::disabled_rules`].
 pub const MAX_DISABLED_COMPLIANCE_RULES: usize = 512;
+/// Maximum number of explicitly enabled opt-in rule IDs retained in [`ComplianceConfig::enabled_rules`].
+pub const MAX_ENABLED_COMPLIANCE_RULES: usize = 512;
+/// Maximum number of disabled compliance pack IDs retained in [`ComplianceConfig::disabled_packs`].
+pub const MAX_DISABLED_COMPLIANCE_PACKS: usize = 128;
+/// Maximum number of explicitly enabled opt-in pack IDs retained in [`ComplianceConfig::enabled_packs`].
+pub const MAX_ENABLED_COMPLIANCE_PACKS: usize = 128;
 
 #[cfg(test)]
 mod tests;

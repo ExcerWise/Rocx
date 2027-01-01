@@ -89,6 +89,12 @@ pub struct ComplianceSummary {
     pub orthography: usize,
     /// Count of typography issues.
     pub typography: usize,
+    /// Count of layout issues.
+    #[serde(default)]
+    pub layout: usize,
+    /// Count of structure issues.
+    #[serde(default)]
+    pub structure: usize,
     /// Number of session-ignored compliance occurrences.
     pub ignored_count: usize,
 }
@@ -103,13 +109,19 @@ pub struct ComplianceIssue {
     pub utf16_start: u32,
     /// Exclusive UTF-16 code-unit offset within the paragraph text.
     pub utf16_end: u32,
+    /// Identifier of the compliance pack that emitted this diagnostic.
+    #[serde(default)]
+    pub pack_id: String,
     /// Stable compliance rule identifier.
     pub rule_id: String,
     /// Human-readable rule title.
     pub rule_title: String,
-    /// Compliance domain (`writing`, `orthography`, or `typography`).
+    /// Compliance domain (`writing`, `orthography`, `typography`, `layout`, or `structure`).
     pub domain: ComplianceDomain,
-    /// Normalized BCP-47 language tag of the owning package.
+    /// Diagnostic severity (`Error`, `Warning`, or `Suggestion`).
+    #[serde(default)]
+    pub severity: Option<ProofSeverity>,
+    /// Normalized BCP-47 language tag of the owning package (or `"*"`).
     pub language: String,
     /// Human-readable diagnostic explanation.
     pub message: String,
@@ -127,6 +139,9 @@ pub struct ComplianceIssue {
     pub context_after: String,
     /// Ordered replacement suggestions.
     pub suggestions: Vec<String>,
+    /// Optional structured auto-fix action (text, run format, paragraph format, page setup, or composite).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_action: Option<rocx_contracts::ComplianceFixAction>,
 }
 
 /// Report returned by [`crate::DocxClient::check_compliance`] (`proof.checkCompliance`).

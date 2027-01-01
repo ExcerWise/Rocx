@@ -39,6 +39,12 @@ pub struct AndroidPolicyConfig {
     pub mandatory_template_path: Option<String>,
     /// When `true`, compliance-relevant actions emit records to [`AndroidAuditSink`].
     pub require_audit_logging: bool,
+    /// When `true`, IT-managed compliance packs cannot be disabled or bypassed by users.
+    pub lock_managed_compliance_packs: bool,
+    /// When `true`, user-installed compliance pack mutations are blocked.
+    pub block_user_compliance_packs: bool,
+    /// Optional absolute paths to staged IT-managed compliance pack JSON files.
+    pub managed_compliance_pack_paths: Vec<String>,
 }
 
 impl AndroidPolicyConfig {
@@ -67,7 +73,18 @@ impl AndroidPolicyConfig {
             locked_watermark,
             mandatory_template_path,
             require_audit_logging: self.require_audit_logging,
+            lock_managed_compliance: self.lock_managed_compliance_packs,
+            block_user_compliance_packs: self.block_user_compliance_packs,
         }
+    }
+
+    /// Returns trimmed, non-empty, deduplicated staged managed compliance pack paths.
+    #[must_use]
+    pub fn normalized_managed_compliance_paths(&self) -> Vec<PathBuf> {
+        normalize_set(&self.managed_compliance_pack_paths)
+            .into_iter()
+            .map(PathBuf::from)
+            .collect()
     }
 }
 

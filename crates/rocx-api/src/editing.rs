@@ -295,7 +295,7 @@ impl DocxClient {
         self.execute_typed("proof.getComplianceConfig", Value::Object(map))
     }
 
-    /// Updates compliance monitoring toggles and disabled rule IDs (`proof.setComplianceConfig`).
+    /// Updates compliance monitoring toggles and rule/pack override lists (`proof.setComplianceConfig`).
     pub fn set_compliance_config(
         &mut self,
         config: &ComplianceConfig,
@@ -307,7 +307,12 @@ impl DocxClient {
                 "checkWriting": config.check_writing,
                 "checkOrthography": config.check_orthography,
                 "checkTypography": config.check_typography,
+                "checkLayout": config.check_layout,
+                "checkStructure": config.check_structure,
                 "disabledRules": config.disabled_rules,
+                "enabledRules": config.enabled_rules,
+                "disabledPacks": config.disabled_packs,
+                "enabledPacks": config.enabled_packs,
             }),
         )
     }
@@ -326,6 +331,26 @@ impl DocxClient {
         map.insert("start".to_owned(), json!(start));
         map.insert("end".to_owned(), json!(end));
         map.insert("replacement".to_owned(), json!(replacement));
+        if let Some(exp) = expected_text {
+            map.insert("expectedText".to_owned(), json!(exp));
+        }
+        self.execute_json("proof.applyComplianceFix", Value::Object(map))
+    }
+
+    /// Applies a typed structured [`rocx_contracts::ComplianceFixAction`] (`proof.applyComplianceFix`).
+    pub fn apply_compliance_fix_action(
+        &mut self,
+        paragraph_id: NodeId,
+        start: u32,
+        end: u32,
+        action: &rocx_contracts::ComplianceFixAction,
+        expected_text: Option<&str>,
+    ) -> Result<CommandOutcome, ApiError> {
+        let mut map = Map::new();
+        map.insert("paragraphId".to_owned(), json!(paragraph_id.0));
+        map.insert("start".to_owned(), json!(start));
+        map.insert("end".to_owned(), json!(end));
+        map.insert("fixAction".to_owned(), json!(action));
         if let Some(exp) = expected_text {
             map.insert("expectedText".to_owned(), json!(exp));
         }
@@ -360,6 +385,53 @@ impl DocxClient {
         let envelope: CompliancePackListEnvelope =
             self.execute_typed("proof.listCompliancePacks", json!({}))?;
         Ok(envelope.packs)
+    }
+
+    /// Installs a user compliance rule package from a sandboxed JSON path (`proof.installCompliancePack`).
+    pub fn install_compliance_pack(&mut self, path: &Path) -> Result<CommandOutcome, ApiError> {
+        self.execute_json(
+            "proof.installCompliancePack",
+            json!({ "path": path.to_string_lossy() }),
+        )
+    }
+
+    /// Removes a user compliance rule package by its pack identifier (`proof.removeCompliancePack`).
+    pub fn remove_compliance_pack(&mut self, pack_id: &str) -> Result<CommandOutcome, ApiError> {
+        self.execute_json("proof.removeCompliancePack", json!({ "packId": pack_id }))
+    }
+
+    /// Exports a compliance pack as pretty JSON, optionally writing atomically to `path`
+    /// (`proof.exportCompliancePack`).
+    pub fn export_compliance_pack(
+        &mut self,
+        pack_id: &str,
+        path: Option<&Path>,
+    ) -> Result<CommandOutcome, ApiError> {
+        let mut map = Map::new();
+        map.insert("packId".to_owned(), json!(pack_id));
+        if let Some(p) = path {
+            map.insert("path".to_owned(), json!(p.to_string_lossy()));
+        }
+        self.execute_json("proof.exportCompliancePack", Value::Object(map))
+    }
+
+    /// Validates a compliance pack JSON string without modifying active packs
+    /// (`proof.validateCompliancePack`).
+    pub fn validate_compliance_pack_json(
+        &mut self,
+        pack_json: &str,
+        sample_text: Option<&str>,
+        sample_language: Option<&str>,
+    ) -> Result<CommandOutcome, ApiError> {
+        let mut map = Map::new();
+        map.insert("json".to_owned(), json!(pack_json));
+        if let Some(text) = sample_text {
+            map.insert("sampleText".to_owned(), json!(text));
+        }
+        if let Some(lang) = sample_language {
+            map.insert("sampleLanguage".to_owned(), json!(lang));
+        }
+        self.execute_json("proof.validateCompliancePack", Value::Object(map))
     }
 
     /// Saves the document back to its bound native `.docx`/`.dotx`/`.md`/`.odt` path (`file.save`).

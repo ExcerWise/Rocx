@@ -13,6 +13,11 @@ on:
         required: false
         default: false
         type: boolean
+      draft:
+        description: 'Create release as a draft instead of publishing immediately'
+        required: false
+        default: true
+        type: boolean
       build_pro:
         description: 'Build Pro and Pro-Airgapped release artifacts in addition to Community'
         required: false
@@ -184,13 +189,18 @@ jobs:
           set -euo pipefail
           cargo run --locked -p xtask -- layers
           cargo test --locked -p rocx-app-core -p rocx-android-ffi
-          cargo test --locked -p rocx-android-ffi --features pro
           cargo clippy --locked -p rocx-android-ffi --all-targets --all-features --no-deps -- -D warnings
 
       - name: Build Android FFI libraries, regenerate UniFFI bindings, and verify 16 KB alignment
         shell: bash
+        env:
+          BUILD_PRO: ${{ inputs.build_pro }}
         run: |
           set -euo pipefail
+          if [ "$BUILD_PRO" = "true" ]; then
+            echo "::error::Pro Android FFI builds are managed in ExcerWise/Rocx-Pro; run Release Android with build_pro=false in Community."
+            exit 1
+          fi
           rm -rf apps/rocx-android/app/src/community/jniLibs
           rm -rf apps/rocx-android/app/src/proShared/jniLibs
 
@@ -202,18 +212,6 @@ jobs:
             build \
             --manifest-path Cargo.toml \
             -p rocx-android-ffi \
-            --locked \
-            --release
-
-          cargo ndk \
-            -t arm64-v8a \
-            -t x86_64 \
-            --platform 33 \
-            -o apps/rocx-android/app/src/proShared/jniLibs \
-            build \
-            --manifest-path Cargo.toml \
-            -p rocx-android-ffi \
-            --features pro \
             --locked \
             --release
 
@@ -247,8 +245,6 @@ jobs:
           binaries = [
               "apps/rocx-android/app/src/community/jniLibs/arm64-v8a/librocx_android.so",
               "apps/rocx-android/app/src/community/jniLibs/x86_64/librocx_android.so",
-              "apps/rocx-android/app/src/proShared/jniLibs/arm64-v8a/librocx_android.so",
-              "apps/rocx-android/app/src/proShared/jniLibs/x86_64/librocx_android.so",
           ]
 
           for so_path in binaries:
@@ -485,6 +481,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
           BUILD_PRO: ${{ inputs.build_pro }}
         run: |
           set -euo pipefail
@@ -526,14 +523,22 @@ jobs:
               ;;
             draft)
               gh release upload "$TAG" dist-android/* --clobber
+              edit_args=(--title "$TITLE" --notes-file release-notes.md)
               if [ "$INPUT_PRERELEASE" = "true" ]; then
-                gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --prerelease
+                edit_args+=(--prerelease)
               else
-                gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --prerelease=false
+                edit_args+=(--prerelease=false)
               fi
+              if [ "$INPUT_DRAFT" != "true" ]; then
+                edit_args+=(--draft=false)
+              fi
+              gh release edit "$TAG" "${edit_args[@]}"
               ;;
             none)
-              create_args=(--draft --target "$GITHUB_SHA" --title "$TITLE" --notes-file release-notes.md)
+              create_args=(--target "$GITHUB_SHA" --title "$TITLE" --notes-file release-notes.md)
+              if [ "$INPUT_DRAFT" = "true" ]; then
+                create_args+=(--draft)
+              fi
               if [ "$INPUT_PRERELEASE" = "true" ]; then
                 create_args+=(--prerelease)
               fi

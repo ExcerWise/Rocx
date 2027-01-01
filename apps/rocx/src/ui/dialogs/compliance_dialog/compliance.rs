@@ -1,25 +1,84 @@
 use super::*;
 
-/// Selects safe auto-fixable issues ordered per paragraph in descending `utf16_start`
-/// order while skipping overlapping ranges.
+fn batch_fix_phase(action: Option<&ComplianceFixAction>) -> u8 {
+    match action {
+        Some(ComplianceFixAction::SetSectionPageSetup { .. }) => 0,
+        Some(ComplianceFixAction::SetParagraphFormat { .. }) => 1,
+        Some(ComplianceFixAction::SetRunFormat { .. }) => 2,
+        Some(ComplianceFixAction::Composite { .. }) => 3,
+        Some(ComplianceFixAction::ReplaceText { .. }) | None => 4,
+    }
+}
+
+fn is_safe_batch_candidate(issue: &ComplianceIssueItem) -> bool {
+    if !issue.auto_fix_safe {
+        return false;
+    }
+    match issue.fix_action.as_ref() {
+        Some(ComplianceFixAction::ReplaceText { .. }) | None => {
+            issue.utf16_start < issue.utf16_end
+                && issue.suggestions.first().is_some_and(|s| !s.is_empty())
+        }
+        Some(_) => true,
+    }
+}
+
+/// Selects safe auto-fixable issues ordered in deterministic offset-safe phases:
+/// `SetSectionPageSetup` (dedup per section) -> `SetParagraphFormat` (dedup per paragraph)
+/// -> `SetRunFormat` (skip overlapping ranges) -> `Composite` -> `ReplaceText` (descending
+/// `utf16_start` per paragraph, skipping overlapping ranges).
 #[must_use]
 pub fn select_safe_batch_fixes(issues: &[ComplianceIssueItem]) -> Vec<ComplianceIssueItem> {
-    let mut candidates: Vec<ComplianceIssueItem> = issues
-        .iter()
-        .filter(|issue| {
-            issue.auto_fix_safe
-                && issue.utf16_start < issue.utf16_end
-                && issue.suggestions.first().is_some_and(|s| !s.is_empty())
-        })
-        .cloned()
-        .collect();
+    let mut section_fixes = Vec::new();
+    let mut para_fixes = Vec::new();
+    let mut run_fixes = Vec::new();
+    let mut composite_fixes = Vec::new();
+    let mut text_fixes = Vec::new();
+
+    for issue in issues.iter().filter(|i| is_safe_batch_candidate(i)) {
+        match batch_fix_phase(issue.fix_action.as_ref()) {
+            0 => section_fixes.push(issue.clone()),
+            1 => para_fixes.push(issue.clone()),
+            2 => run_fixes.push(issue.clone()),
+            3 => composite_fixes.push(issue.clone()),
+            _ => text_fixes.push(issue.clone()),
+        }
+    }
+
+    let mut out = Vec::with_capacity(issues.len());
+    let mut seen_sections = std::collections::BTreeSet::new();
+    for issue in section_fixes {
+        let sec_idx = match issue.fix_action.as_ref() {
+            Some(ComplianceFixAction::SetSectionPageSetup { section_index, .. }) => *section_index,
+            _ => 0,
+        };
+        if seen_sections.insert(sec_idx) {
+            out.push(issue);
+        }
+    }
+
+    let mut seen_paras = std::collections::BTreeSet::new();
+    for issue in para_fixes {
+        if seen_paras.insert(issue.paragraph_id) {
+            out.push(issue);
+        }
+    }
+
+    out.extend(dedup_non_overlapping_desc(run_fixes));
+    out.extend(composite_fixes);
+    out.extend(dedup_non_overlapping_desc(text_fixes));
+    out
+}
+
+fn dedup_non_overlapping_desc(
+    mut candidates: Vec<ComplianceIssueItem>,
+) -> Vec<ComplianceIssueItem> {
     candidates.sort_by(|a, b| {
         a.paragraph_id
             .cmp(&b.paragraph_id)
             .then_with(|| b.utf16_start.cmp(&a.utf16_start))
             .then_with(|| b.utf16_end.cmp(&a.utf16_end))
     });
-
     let mut out = Vec::with_capacity(candidates.len());
     let mut current_para: Option<(u64, u32)> = None;
     for issue in candidates {
@@ -37,6 +96,137 @@ pub fn select_safe_batch_fixes(issues: &[ComplianceIssueItem]) -> Vec<Compliance
         }
     }
     out
+}
+
+/// Formats a concise human-readable summary of a non-text [`ComplianceFixAction`].
+pub(super) fn format_fix_action_summary(action: &ComplianceFixAction) -> String {
+    match action {
+        ComplianceFixAction::ReplaceText { replacement } => {
+            format!("Replace text: \"{replacement}\"")
+        }
+        ComplianceFixAction::SetRunFormat {
+            font_family,
+            font_size_half_pt,
+            bold,
+            italic,
+            underline,
+            all_caps,
+            small_caps,
+            superscript,
+            subscript,
+            color_rgb,
+        } => {
+            let mut parts = Vec::new();
+            if let Some(fam) = font_family {
+                parts.push(format!("Font: {fam}"));
+            }
+            if let Some(b) = bold {
+                parts.push(if *b { "Bold" } else { "Not bold" }.to_owned());
+            }
+            if let Some(i) = italic {
+                parts.push(if *i { "Italic" } else { "Not italic" }.to_owned());
+            }
+            if let Some(u) = underline {
+                parts.push(if *u { "Underline" } else { "No underline" }.to_owned());
+            }
+            if *all_caps == Some(true) {
+                parts.push("All caps".to_owned());
+            }
+            if *small_caps == Some(true) {
+                parts.push("Small caps".to_owned());
+            }
+            if *superscript == Some(true) {
+                parts.push("Superscript".to_owned());
+            }
+            if *subscript == Some(true) {
+                parts.push("Subscript".to_owned());
+            }
+            if let Some(hp) = font_size_half_pt {
+                parts.push(format!("{:.1} pt", f32::from(*hp) / 2.0));
+            }
+            if let Some([r, g, b]) = color_rgb {
+                parts.push(format!("#{r:02X}{g:02X}{b:02X}"));
+            }
+            parts.join(" · ")
+        }
+        ComplianceFixAction::SetParagraphFormat {
+            alignment,
+            line_spacing,
+            indent_left_twips,
+            indent_first_line_twips,
+            indent_hanging_twips,
+            space_after_twips,
+            ..
+        } => {
+            let mut parts = Vec::new();
+            if let Some(a) = alignment {
+                parts.push(format!("Align: {a:?}"));
+            }
+            if let Some(ls) = line_spacing {
+                parts.push(format!("Spacing: {ls:?}"));
+            }
+            if let Some(l) = indent_left_twips {
+                parts.push(format!("Left indent: {:.1} pt", *l as f32 / 20.0));
+            }
+            if let Some(fl) = indent_first_line_twips {
+                parts.push(format!("First line: {:.1} pt", *fl as f32 / 20.0));
+            }
+            if let Some(hg) = indent_hanging_twips {
+                parts.push(format!("Hanging: {:.1} pt", *hg as f32 / 20.0));
+            }
+            if let Some(sa) = space_after_twips {
+                parts.push(format!("Space after: {:.1} pt", *sa as f32 / 20.0));
+            }
+            parts.join(" · ")
+        }
+        ComplianceFixAction::SetSectionPageSetup {
+            paper_width_twips,
+            paper_height_twips,
+            margin_top_twips,
+            margin_bottom_twips,
+            margin_left_twips,
+            margin_right_twips,
+            mirror_margins,
+            ..
+        } => {
+            let mut parts = Vec::new();
+            if let (Some(w), Some(h)) = (paper_width_twips, paper_height_twips) {
+                parts.push(format!(
+                    "Paper: {:.1} × {:.1} pt",
+                    *w as f32 / 20.0,
+                    *h as f32 / 20.0
+                ));
+            }
+            if margin_top_twips.is_some()
+                || margin_bottom_twips.is_some()
+                || margin_left_twips.is_some()
+                || margin_right_twips.is_some()
+            {
+                let t = margin_top_twips.map_or("—".to_owned(), |v| {
+                    format!("{:.2} cm", v as f32 / 566.929)
+                });
+                let b = margin_bottom_twips.map_or("—".to_owned(), |v| {
+                    format!("{:.2} cm", v as f32 / 566.929)
+                });
+                let l = margin_left_twips.map_or("—".to_owned(), |v| {
+                    format!("{:.2} cm", v as f32 / 566.929)
+                });
+                let r = margin_right_twips.map_or("—".to_owned(), |v| {
+                    format!("{:.2} cm", v as f32 / 566.929)
+                });
+                parts.push(format!("Margins: {t} / {b} / {l} / {r}"));
+            }
+            if let Some(mm) = mirror_margins {
+                parts.push(format!("Mirror margins: {mm}"));
+            }
+            parts.join(" · ")
+        }
+        ComplianceFixAction::Composite { actions } => actions
+            .iter()
+            .map(format_fix_action_summary)
+            .collect::<Vec<_>>()
+            .join(" + "),
+    }
 }
 
 /// Applies a picked `.json` compliance rule package from the native OS file picker.
@@ -66,12 +256,82 @@ pub(crate) fn apply_picked_compliance_pack_file(
     cx.notify();
 }
 
+/// Exports a compliance pack to the destination path picked from the native save dialog.
+pub(crate) fn apply_exported_compliance_pack_file(
+    ws: &mut AppWorkspaceView,
+    pack_id: &str,
+    path: &Path,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    let profile = ws.state.profile.clone();
+    let cat = rocx_i18n::catalog(ws.state.session.locale());
+    match ws
+        .dialog_host
+        .compliance
+        .export_pack_to_file(&profile, pack_id, path, &ws.state.session)
+    {
+        Ok(written) => {
+            let display = written.display().to_string();
+            ws.dialog_host.compliance.status_message = Some(fmt_key(
+                cat,
+                "compliance.exportedPackStatus",
+                &[("path", &display)],
+            ));
+        }
+        Err(err) => {
+            ws.dialog_host.compliance.error_message = Some(err);
+        }
+    }
+    cx.notify();
+}
+
 pub(super) fn domain_label(domain: ComplianceDomain, cat: &Catalog) -> String {
     match domain {
         ComplianceDomain::Writing => cat.translate("compliance.domainWriting"),
         ComplianceDomain::Orthography => cat.translate("compliance.domainOrthography"),
         ComplianceDomain::Typography => cat.translate("compliance.domainTypography"),
+        ComplianceDomain::Layout => cat.translate("compliance.domainLayout"),
+        ComplianceDomain::Structure => cat.translate("compliance.domainStructure"),
     }
+}
+
+fn is_academic_pack(pack: &CompliancePackInfo) -> bool {
+    rocx_proof::BUNDLED_ACADEMIC_PACK_IDS.contains(&pack.id.as_str())
+}
+
+fn pack_source_badges(pack: &CompliancePackInfo, cat: &Catalog, cx: &App) -> AnyElement {
+    let mut row = h_flex().flex_row_dir(cx).items_center().flex_wrap().gap_1();
+    let chip = |label: String, highlight: bool| {
+        div()
+            .px_1p5()
+            .py_0p5()
+            .rounded_sm()
+            .bg(if highlight {
+                cx.theme().primary.opacity(0.18)
+            } else {
+                cx.theme().secondary
+            })
+            .text_xs()
+            .line_height(gpui_kit::relative(1.3))
+            .text_color(cx.theme().foreground)
+            .child(label)
+    };
+    match pack.source {
+        DictionaryPackSource::Managed => {
+            row = row.child(chip(cat.translate("compliance.badgeManaged"), true));
+        }
+        DictionaryPackSource::User => {
+            row = row.child(chip(cat.translate("compliance.badgeUser"), false));
+        }
+        DictionaryPackSource::Bundled if is_academic_pack(pack) => {
+            row = row.child(chip(cat.translate("compliance.badgeAcademic"), false));
+        }
+        DictionaryPackSource::Bundled => {}
+    }
+    if pack.locked {
+        row = row.child(chip(cat.translate("compliance.badgeLocked"), true));
+    }
+    row.into_any_element()
 }
 
 pub(super) fn domain_badge(domain: ComplianceDomain, cat: &Catalog, cx: &App) -> AnyElement {
@@ -223,13 +483,36 @@ pub(in super::super) fn build_compliance_correct_dialog(
         cx,
     ));
 
-    body.push(form_row(
-        cat.translate("compliance.correctDialog.correctedText"),
-        input_control_full_width(&ws.dialog_host, "compliance.replacement"),
-        cx,
-    ));
+    let is_structured_non_text = st
+        .fix_action
+        .as_ref()
+        .is_some_and(|a| !matches!(a, ComplianceFixAction::ReplaceText { .. }));
+    if is_structured_non_text && let Some(ref action) = st.fix_action {
+        let summary_card = div()
+            .w_full()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .text_sm()
+            .line_height(gpui_kit::relative(1.45))
+            .text_color(cx.theme().foreground)
+            .child(format_fix_action_summary(action));
+        body.push(form_row(
+            cat.translate("compliance.correctDialog.correctedText"),
+            summary_card,
+            cx,
+        ));
+    } else {
+        body.push(form_row(
+            cat.translate("compliance.correctDialog.correctedText"),
+            input_control_full_width(&ws.dialog_host, "compliance.replacement"),
+            cx,
+        ));
+    }
 
-    if st.suggestions.len() > 1 {
+    if !is_structured_non_text && st.suggestions.len() > 1 {
         let mut chips = h_flex().flex_row_dir(cx).flex_wrap().gap_1p5();
         for (idx, sug) in st.suggestions.iter().enumerate() {
             let selected = sug == &st.replacement_text;
@@ -548,10 +831,17 @@ pub(super) fn build_overview_tab(
                         .text_xs()
                         .line_height(gpui_kit::relative(1.4))
                         .text_color(cx.theme().foreground)
-                        .child(format!(
-                            "\"{}\"{} — {}",
-                            issue.current_text, sug_preview, issue.message
-                        )),
+                        .child(match issue.fix_action.as_ref() {
+                            Some(action)
+                                if !matches!(action, ComplianceFixAction::ReplaceText { .. }) =>
+                            {
+                                format!("{} — {}", format_fix_action_summary(action), issue.message)
+                            }
+                            _ => format!(
+                                "\"{}\"{} — {}",
+                                issue.current_text, sug_preview, issue.message
+                            ),
+                        }),
                 )
                 .child(
                     h_flex()
@@ -662,6 +952,15 @@ pub(super) fn build_settings_tab(
     let st = &ws.dialog_host.compliance;
     let mut items = Vec::new();
 
+    if st.managed_locked {
+        let msg = cat.translate("compliance.policyLockedBanner");
+        items.extend(info_banner(Some(msg.as_str()), cx));
+    }
+    if st.user_packs_blocked {
+        let msg = cat.translate("compliance.policyBlockedBanner");
+        items.extend(info_banner(Some(msg.as_str()), cx));
+    }
+
     let w_en = weak.clone();
     items.push(render_checkbox_line(
         "comp-set-enabled",
@@ -678,6 +977,8 @@ pub(super) fn build_settings_tab(
     let w_wr = weak.clone();
     let w_or = weak.clone();
     let w_ty = weak.clone();
+    let w_la = weak.clone();
+    let w_st = weak.clone();
     items.push(
         h_flex()
             .flex_row_dir(cx)
@@ -716,24 +1017,46 @@ pub(super) fn build_settings_tab(
                     });
                 },
             ))
+            .child(render_checkbox_line(
+                "comp-set-layout",
+                cat.translate("compliance.domainLayout"),
+                st.config.check_layout,
+                move |checked, _, app| {
+                    let _ = w_la.update(app, |view, cx| {
+                        view.dialog_host.compliance.config.check_layout = *checked;
+                        cx.notify();
+                    });
+                },
+            ))
+            .child(render_checkbox_line(
+                "comp-set-structure",
+                cat.translate("compliance.domainStructure"),
+                st.config.check_structure,
+                move |checked, _, app| {
+                    let _ = w_st.update(app, |view, cx| {
+                        view.dialog_host.compliance.config.check_structure = *checked;
+                        cx.notify();
+                    });
+                },
+            ))
             .into_any_element(),
     );
 
     items.push(section_heading(cat.translate("compliance.rulePacks"), cx));
 
     let (pack_labels, pack_selected_idx) =
-        compliance_rule_pack_dropdown_options(&st.packs, st.selected_pack_language.as_deref());
-    let pack_langs: Vec<String> = st.packs.iter().map(|p| p.language.clone()).collect();
+        compliance_rule_pack_dropdown_options(&st.packs, st.selected_pack_id.as_deref());
+    let pack_ids: Vec<String> = st.packs.iter().map(|p| p.id.clone()).collect();
     let w_pk = weak.clone();
     items.push(render_dropdown_index_selector(
         "comp-pack-dd",
         &pack_labels,
         pack_selected_idx,
-        220.0,
+        320.0,
         move |idx, _, app| {
-            if let Some(lang) = pack_langs.get(idx).cloned() {
+            if let Some(id) = pack_ids.get(idx).cloned() {
                 let _ = w_pk.update(app, |view, cx| {
-                    view.dialog_host.compliance.selected_pack_language = Some(lang);
+                    view.dialog_host.compliance.selected_pack_id = Some(id);
                     cx.notify();
                 });
             }
@@ -742,9 +1065,9 @@ pub(super) fn build_settings_tab(
     ));
 
     let selected_pack = st
-        .selected_pack_language
+        .selected_pack_id
         .as_deref()
-        .and_then(|lang| st.packs.iter().find(|p| p.language == lang));
+        .and_then(|id| st.packs.iter().find(|p| p.id == id));
     if let Some(pack) = selected_pack {
         let meta_line = format!(
             "{} (v{}, {} rules) — {}",
@@ -753,14 +1076,42 @@ pub(super) fn build_settings_tab(
             pack.rule_count,
             pack.sources.join("; ")
         );
+        let pack_checked = st.effective_pack_checked(pack);
+        let pack_clone = pack.clone();
+        let w_pt = weak.clone();
+        items.push(
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap_2()
+                .child(render_checkbox_line_disabled(
+                    "comp-pack-enabled",
+                    cat.translate("compliance.enablePack"),
+                    pack_checked,
+                    pack.locked,
+                    move |checked, _, app| {
+                        let _ = w_pt.update(app, |view, cx| {
+                            view.dialog_host
+                                .compliance
+                                .toggle_pack(&pack_clone, *checked);
+                            cx.notify();
+                        });
+                    },
+                ))
+                .child(pack_source_badges(pack, cat, cx))
+                .into_any_element(),
+        );
         items.extend(info_banner(Some(meta_line.as_str()), cx));
     }
 
-    let sel_lang = st.selected_pack_language.as_deref();
+    let sel_id = st.selected_pack_id.as_deref();
     let mut rules_list = v_flex()
         .w_full()
         .min_w_0()
-        .max_h(px(176.0))
+        .min_h(px(90.0))
+        .max_h(px(196.0))
         .overflow_y_scrollbar()
         .p_2()
         .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
@@ -768,12 +1119,16 @@ pub(super) fn build_settings_tab(
         .gap_1p5();
     let mut shown_rules = 0usize;
     for rule in &st.rules {
-        if sel_lang.is_some_and(|l| rule.language != l) {
+        if let Some(id) = sel_id
+            && rule.pack_id != id
+        {
             continue;
         }
         shown_rules += 1;
-        let enabled = !st.config.disabled_rules.contains(&rule.id);
+        let enabled = st.effective_rule_checked(rule);
         let rule_id = rule.id.clone();
+        let default_on = rule.enabled_by_default;
+        let locked = rule.locked;
         let w_r = weak.clone();
         let label = format!(
             "[{}] {} ({})",
@@ -781,13 +1136,16 @@ pub(super) fn build_settings_tab(
             rule.title,
             rule.source_ref
         );
-        rules_list = rules_list.child(render_checkbox_line(
+        rules_list = rules_list.child(render_checkbox_line_disabled(
             gpui_kit::SharedString::from(format!("comp-rule-{shown_rules}")),
             label,
             enabled,
+            locked,
             move |checked, _, app| {
                 let _ = w_r.update(app, |view, cx| {
-                    view.dialog_host.compliance.toggle_rule(&rule_id, *checked);
+                    view.dialog_host
+                        .compliance
+                        .toggle_rule_with_default(&rule_id, default_on, *checked);
                     cx.notify();
                 });
             },
@@ -797,6 +1155,9 @@ pub(super) fn build_settings_tab(
         div()
             .w_full()
             .min_w_0()
+            .flex_1()
+            .min_h(px(90.0))
+            .max_h(px(196.0))
             .rounded_md()
             .border_1()
             .border_color(cx.theme().border)
@@ -807,35 +1168,89 @@ pub(super) fn build_settings_tab(
     );
 
     let is_user_pack = selected_pack.is_some_and(|p| p.source == DictionaryPackSource::User);
+    let export_pack_id = selected_pack.map(|p| p.id.clone());
     let w_imp = weak.clone();
+    let w_exp = weak.clone();
+    let w_open = weak.clone();
     let w_rem = weak;
     items.push(
         h_flex()
             .flex_row_dir(cx)
+            .flex_shrink_0()
             .justify_between()
             .items_center()
+            .flex_wrap()
             .gap_2()
             .child(
-                Button::new("comp-import-pack")
-                    .small()
-                    .outline()
-                    .label(cat.translate("compliance.importPack"))
-                    .on_click(move |_, window, app| {
-                        let _ = w_imp.update(app, |view, cx| {
-                            view.open_native_file_dialog(
-                                FileDialogKind::InstallCompliancePack,
-                                window,
-                                cx,
-                            );
-                        });
-                    }),
+                h_flex()
+                    .flex_row_dir(cx)
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("comp-import-pack")
+                            .small()
+                            .outline()
+                            .label(cat.translate("compliance.importPack"))
+                            .disabled(st.user_packs_blocked)
+                            .on_click(move |_, window, app| {
+                                let _ = w_imp.update(app, |view, cx| {
+                                    view.open_native_file_dialog(
+                                        FileDialogKind::InstallCompliancePack,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    )
+                    .child(
+                        Button::new("comp-export-pack")
+                            .small()
+                            .outline()
+                            .label(cat.translate("compliance.exportPack"))
+                            .disabled(export_pack_id.is_none())
+                            .on_click(move |_, window, app| {
+                                if let Some(ref id) = export_pack_id {
+                                    let id_owned = id.clone();
+                                    let _ = w_exp.update(app, |view, cx| {
+                                        view.open_native_export_compliance_pack_dialog(
+                                            id_owned, window, cx,
+                                        );
+                                    });
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("comp-open-folder")
+                            .small()
+                            .outline()
+                            .label(cat.translate("compliance.openFolder"))
+                            .on_click(move |_, _, app| {
+                                let _ = w_open.update(app, |view, cx| {
+                                    let dir = view.state.profile.compliance_dir();
+                                    let res = if !dir.exists() {
+                                        std::fs::create_dir_all(&dir)
+                                            .map_err(|e| e.to_string())
+                                            .and_then(|()| {
+                                                open_folder_in_file_manager(&dir)
+                                                    .map_err(|e| e.to_string())
+                                            })
+                                    } else {
+                                        open_folder_in_file_manager(&dir).map_err(|e| e.to_string())
+                                    };
+                                    if let Err(err) = res {
+                                        view.dialog_host.compliance.error_message = Some(err);
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    ),
             )
             .child(
                 Button::new("comp-remove-pack")
                     .small()
                     .outline()
                     .label(cat.translate("compliance.removePack"))
-                    .disabled(!is_user_pack)
+                    .disabled(!is_user_pack || st.user_packs_blocked)
                     .on_click(move |_, _, app| {
                         let _ = w_rem.update(app, |view, cx| {
                             let profile = view.state.profile.clone();

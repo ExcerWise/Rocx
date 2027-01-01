@@ -31,6 +31,9 @@ class ProEnterprisePureTest {
         assertNull(defaults.lockedWatermark)
         assertNull(defaults.mandatoryTemplatePath)
         assertFalse(defaults.requireAuditLogging)
+        assertFalse(defaults.lockManagedCompliancePacks)
+        assertFalse(defaults.blockUserCompliancePacks)
+        assertTrue(defaults.managedCompliancePackPaths.isEmpty())
 
         val airgappedDefaults = MdmRestrictionsParser.parseFromMap(
             mapOf(MdmRestrictionsParser.KEY_BLOCK_EXTERNAL_NETWORK to false),
@@ -46,6 +49,9 @@ class ProEnterprisePureTest {
                 MdmRestrictionsParser.KEY_LOCKED_WATERMARK to "  CONFIDENTIAL  ",
                 MdmRestrictionsParser.KEY_MANDATORY_TEMPLATE_URI to "content://mdm.example/Normal.dotx",
                 MdmRestrictionsParser.KEY_REQUIRE_AUDIT_LOGGING to true,
+                MdmRestrictionsParser.KEY_LOCK_MANAGED_COMPLIANCE_PACKS to "true",
+                MdmRestrictionsParser.KEY_BLOCK_USER_COMPLIANCE_PACKS to true,
+                MdmRestrictionsParser.KEY_MANAGED_COMPLIANCE_PACK_URIS to "content://mdm.example/a.json, /data/b.json",
             ),
             forceAirgapped = false,
         )
@@ -55,6 +61,12 @@ class ProEnterprisePureTest {
         assertEquals("CONFIDENTIAL", populated.lockedWatermark)
         assertEquals("content://mdm.example/Normal.dotx", populated.mandatoryTemplatePath)
         assertTrue(populated.requireAuditLogging)
+        assertTrue(populated.lockManagedCompliancePacks)
+        assertTrue(populated.blockUserCompliancePacks)
+        assertEquals(
+            listOf("content://mdm.example/a.json", "/data/b.json"),
+            populated.managedCompliancePackPaths,
+        )
 
         val commaSeparated = MdmRestrictionsParser.parseStringList("file.print; file.save , , review.redact")
         assertEquals(listOf("file.print", "file.save", "review.redact"), commaSeparated)

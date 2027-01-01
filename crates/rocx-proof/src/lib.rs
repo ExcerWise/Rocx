@@ -26,13 +26,26 @@ pub use catalog::{
     PackFileRole, PackKind, catalog_language_display_name, decode_hunspell_bytes,
     find_catalog_pack, validate_catalog_url,
 };
+pub use compliance::compile::{
+    is_valid_pack_id, parse_and_compile_pack, parse_and_validate_pack, parse_hex_color_rgb,
+    parse_length_to_twips,
+};
+pub use compliance::document::{
+    ComplianceAuditCounts, DocumentComplianceSnapshot, ParagraphComplianceInput, ParagraphRunInput,
+    SectionGeometryInput,
+};
 pub use compliance::evaluator::compute_occurrence_hash;
 pub use compliance::schema::{
-    ComplianceMatcher, ComplianceRuleDef, ComplianceRulePack, ScriptPunctuationReplacement,
-    parse_and_validate_pack,
+    CharReplacement, CompiledCompliancePack, CompiledRuleRegexes, CompiledZoneRegexes,
+    ComplianceMatcher, CompliancePackValidationReport, ComplianceRuleDef, ComplianceRulePack,
+    ComplianceRuleScope, ComplianceScript, ComplianceStory, CrossReferenceMode, DelimiterPair,
+    EmphasisKind, HeadingNumberingSpec, LengthRangeSpec, LengthSpec, LineSpacingConstraint,
+    MarginsSpec, NumberUnitPosition, NumericRangeSpec, PageNumberFormat, PageNumberLocation,
+    PageNumberingSpec, PaperSpec, RequiredZoneSpec, ScriptPunctuationReplacement, TerminologyEntry,
+    ZoneFontStyle, ZoneForbiddenElement, ZoneSelector,
 };
-pub use compliance::{BUNDLED_COMPLIANCE_LOCALES, ComplianceRegistry};
-pub use engine::{ProofEngine, hash_paragraph_runs};
+pub use compliance::{BUNDLED_ACADEMIC_PACK_IDS, BUNDLED_COMPLIANCE_LOCALES, ComplianceRegistry};
+pub use engine::{ProofEngine, hash_paragraph_runs, hash_styled_runs};
 pub use grammar::{
     ArticleAnRule, ConfusedWordsRule, MixedCaseWordRule, MultilingualPunctuationRule,
     PassiveVoiceRule, PunctuationSpacingRule, RepeatedPunctuationRule, SentenceCapitalizationRule,
@@ -46,19 +59,25 @@ pub use hunspell::{
 pub use hyphenation::{
     BUNDLED_HYPHEN_LOCALES, HyphenationWordOptions, HyphenatorRegistry, LiangHyphenator,
 };
-pub use language::{LanguageTag, ProofRunInput};
+pub use language::{
+    LanguageTag, OwnedRunFormat, ProofRunInput, RunFormatSnapshot, StyledProofRunInput,
+};
 pub use languagetool::{
     LanguageToolCheckReport, LanguageToolTransport, LoopbackHttpTransport, ParsedEndpoint,
     check_paragraph_with_languagetool, validate_languagetool_endpoint,
 };
 pub use limits::{
-    MAX_COMPLIANCE_PACK_BYTES, MAX_COMPLIANCE_RULES_PER_PACK, MAX_DICTIONARY_BYTES,
+    MAX_COMPLIANCE_EXCLUDE_PATTERNS_PER_RULE, MAX_COMPLIANCE_MATCHES_PER_RULE_PARAGRAPH,
+    MAX_COMPLIANCE_PACK_BYTES, MAX_COMPLIANCE_REGEX_COMPILE_BYTES, MAX_COMPLIANCE_REGEX_DFA_BYTES,
+    MAX_COMPLIANCE_REGEX_PATTERN_BYTES, MAX_COMPLIANCE_REGEX_PER_PACK,
+    MAX_COMPLIANCE_RULES_PER_PACK, MAX_COMPLIANCE_TERMS_PER_PACK, MAX_COMPLIANCE_ZONES_PER_PACK,
+    MAX_DICTIONARY_BYTES, MAX_DOCUMENT_COMPLIANCE_ISSUES, MAX_DOCUMENT_COMPLIANCE_PARAGRAPHS,
     MAX_HYPHEN_PATTERNS_BYTES, MAX_HYPHEN_WORD_CHARS, MAX_IGNORED_COMPLIANCE_OCCURRENCES,
     MAX_INSTALLED_COMPLIANCE_PACKS, MAX_INSTALLED_DICTIONARIES, MAX_LT_MATCHES_PER_PARAGRAPH,
-    MAX_LT_REQUEST_BYTES, MAX_LT_RESPONSE_BYTES, MAX_PROOF_CACHE_ENTRIES,
-    MAX_PROOF_PARAGRAPH_CHARS, MAX_SPANS_PER_PARAGRAPH, MAX_SUGGESTIONS_PER_WORD,
-    MAX_THESAURUS_BYTES, MAX_THESAURUS_RAW_IMPORT_BYTES, MAX_THESAURUS_SENSES,
-    MAX_THESAURUS_SYNONYMS,
+    MAX_LT_REQUEST_BYTES, MAX_LT_RESPONSE_BYTES, MAX_MANAGED_COMPLIANCE_PACKS,
+    MAX_PROOF_CACHE_ENTRIES, MAX_PROOF_PARAGRAPH_CHARS, MAX_SPANS_PER_PARAGRAPH,
+    MAX_SUGGESTIONS_PER_WORD, MAX_THESAURUS_BYTES, MAX_THESAURUS_RAW_IMPORT_BYTES,
+    MAX_THESAURUS_SENSES, MAX_THESAURUS_SYNONYMS,
 };
 pub use ordinals::{OrdinalCheck, check_ordinal_token, ordinal_superscript_suffix_byte_range};
 pub use packs::{BUNDLED_SPELL_LOCALES, DictionaryRegistry, parse_strict_bcp47_tag};

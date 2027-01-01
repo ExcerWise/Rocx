@@ -85,6 +85,9 @@ object MdmRestrictionsParser {
     const val KEY_LOCKED_WATERMARK = "locked_watermark"
     const val KEY_MANDATORY_TEMPLATE_URI = "mandatory_template_uri"
     const val KEY_REQUIRE_AUDIT_LOGGING = "require_audit_logging"
+    const val KEY_LOCK_MANAGED_COMPLIANCE_PACKS = "lock_managed_compliance_packs"
+    const val KEY_BLOCK_USER_COMPLIANCE_PACKS = "block_user_compliance_packs"
+    const val KEY_MANAGED_COMPLIANCE_PACK_URIS = "managed_compliance_pack_uris"
 
     fun defaultPolicy(forceAirgapped: Boolean = false): AndroidPolicyConfig = AndroidPolicyConfig(
         disabledCommands = emptyList(),
@@ -93,17 +96,21 @@ object MdmRestrictionsParser {
         lockedWatermark = null,
         mandatoryTemplatePath = null,
         requireAuditLogging = false,
+        lockManagedCompliancePacks = false,
+        blockUserCompliancePacks = false,
+        managedCompliancePackPaths = emptyList(),
     )
 
     fun parseFromBundle(
         bundle: Bundle?,
         forceAirgapped: Boolean = false,
         resolveTemplateUri: ((String) -> String?)? = null,
+        resolveCompliancePackUri: ((String) -> String?)? = null,
     ): AndroidPolicyConfig {
         if (bundle == null || bundle.isEmpty) {
             return defaultPolicy(forceAirgapped = forceAirgapped)
         }
-        val map = LinkedHashMap<String, Any?>(6)
+        val map = LinkedHashMap<String, Any?>(9)
         @Suppress("DEPRECATION")
         for (key in bundle.keySet()) {
             map[key] = bundle.get(key)
@@ -115,7 +122,17 @@ object MdmRestrictionsParser {
         } else {
             rawTemplate
         }
-        return parsed.copy(mandatoryTemplatePath = resolvedTemplate)
+        val resolvedCompliancePaths = if (resolveCompliancePackUri != null) {
+            parsed.managedCompliancePackPaths.mapNotNull { rawUri ->
+                resolveCompliancePackUri(rawUri)?.takeIf { it.isNotBlank() }
+            }
+        } else {
+            parsed.managedCompliancePackPaths
+        }
+        return parsed.copy(
+            mandatoryTemplatePath = resolvedTemplate,
+            managedCompliancePackPaths = resolvedCompliancePaths,
+        )
     }
 
     fun parseFromMap(
@@ -128,6 +145,9 @@ object MdmRestrictionsParser {
         val lockedWatermark = parseOptionalNonBlank(values[KEY_LOCKED_WATERMARK])
         val mandatoryTemplate = parseOptionalNonBlank(values[KEY_MANDATORY_TEMPLATE_URI])
         val requireAudit = parseBoolean(values[KEY_REQUIRE_AUDIT_LOGGING])
+        val lockManagedCompliance = parseBoolean(values[KEY_LOCK_MANAGED_COMPLIANCE_PACKS])
+        val blockUserCompliance = parseBoolean(values[KEY_BLOCK_USER_COMPLIANCE_PACKS])
+        val managedCompliancePaths = parseStringList(values[KEY_MANAGED_COMPLIANCE_PACK_URIS], lowercase = false)
 
         return AndroidPolicyConfig(
             disabledCommands = disabledCommands,
@@ -136,6 +156,9 @@ object MdmRestrictionsParser {
             lockedWatermark = lockedWatermark,
             mandatoryTemplatePath = mandatoryTemplate,
             requireAuditLogging = requireAudit,
+            lockManagedCompliancePacks = lockManagedCompliance,
+            blockUserCompliancePacks = blockUserCompliance,
+            managedCompliancePackPaths = managedCompliancePaths,
         )
     }
 

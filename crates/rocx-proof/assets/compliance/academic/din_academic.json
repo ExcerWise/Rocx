@@ -1,0 +1,159 @@
+{
+  "schemaVersion": 2,
+  "id": "din.academic",
+  "name": "DIN 5008 / DIN ISO 690 Academic",
+  "description": "German academic thesis baseline aligned with DIN 5008 typography and DIN ISO 690 citations.",
+  "language": "de-DE",
+  "mode": "additive",
+  "enabledByDefault": false,
+  "version": "1.0.0",
+  "sources": [
+    "DIN 5008:2020 (Schreib- und Gestaltungsregeln)",
+    "DIN ISO 690:2013 (Richtlinien für Titelangaben und Zitierung)"
+  ],
+  "zones": {
+    "abstract": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)Zusammenfassung\\s*$"
+    },
+    "references": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)Literaturverzeichnis\\s*$"
+    }
+  },
+  "rules": [
+    {
+      "id": "din.academic.layout.page_a4",
+      "domain": "layout",
+      "title": "DIN A4 page size",
+      "description": "Use ISO A4 paper dimensions.",
+      "sourceRef": "DIN 5008",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pageSetup",
+        "paper": "A4"
+      }
+    },
+    {
+      "id": "din.academic.layout.body_spacing",
+      "domain": "layout",
+      "title": "1.5 body line spacing",
+      "description": "Use 1.5 line spacing in main body paragraphs.",
+      "sourceRef": "DIN Academic Guide",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "footnote", "references", "header", "footer"]
+      },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "lineSpacing": { "multiple": 1.5 }
+      }
+    },
+    {
+      "id": "din.academic.layout.body_typography",
+      "domain": "layout",
+      "title": "DIN body font size (11–12 pt)",
+      "description": "Keep body text at 11–12 pt (allowing short inline emphasis).",
+      "sourceRef": "DIN Academic Guide",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "footnote", "header", "footer"]
+      },
+      "matcher": {
+        "kind": "zoneTypography",
+        "fontSizePt": { "min": 11.0, "max": 12.0 },
+        "allowInlineEmphasis": true
+      }
+    },
+    {
+      "id": "din.academic.layout.footnote_size",
+      "domain": "layout",
+      "title": "Footnote font size (10 pt)",
+      "description": "Use 10 pt font size in footnotes.",
+      "sourceRef": "DIN Academic Guide",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "zoneTypography",
+        "zones": ["footnote"],
+        "fontSizePt": { "exact": 10.0 },
+        "allowInlineEmphasis": true
+      }
+    },
+    {
+      "id": "din.academic.structure.headings",
+      "domain": "structure",
+      "title": "Progressive decimal headings without trailing dot",
+      "description": "Use progressive decimal numbering without a trailing period on section numbers.",
+      "sourceRef": "DIN 1421",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "documentStructure",
+        "headingNumbering": {
+          "progressiveDecimal": true,
+          "forbidTrailingDot": true,
+          "forbidSkippedLevels": true,
+          "unnumberedZones": ["abstract", "references"]
+        }
+      }
+    },
+    {
+      "id": "din.academic.layout.references_hanging",
+      "domain": "layout",
+      "title": "Literaturverzeichnis hanging indent",
+      "description": "Use a 1 cm hanging indent for bibliography entries.",
+      "sourceRef": "DIN ISO 690",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": { "zones": ["references"] },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "indentHanging": { "exact": "1 cm" }
+      }
+    },
+    {
+      "id": "din.academic.typography.page_range_dash",
+      "domain": "typography",
+      "title": "Use en-dash in page ranges (S. 12–15)",
+      "description": "Use an en-dash (–) instead of a hyphen in German page ranges.",
+      "sourceRef": "DIN 5008 §9.2",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pattern",
+        "regex": "(S\\.\\s*\\d+)-(\\d+)",
+        "replacements": ["$1–$2"]
+      }
+    },
+    {
+      "id": "din.academic.structure.citation_crossref",
+      "domain": "structure",
+      "title": "Citations match Literaturverzeichnis",
+      "description": "Ensure cited works appear in Literaturverzeichnis.",
+      "sourceRef": "DIN ISO 690",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "crossReference",
+        "mode": "citationToBibliography",
+        "bibliographyZone": "references",
+        "citationRegex": "\\(([A-Za-zÄÖÜäöüß]+)\\s+\\d{4}",
+        "entryKeyRegex": "^([A-Za-zÄÖÜäöüß]+),"
+      }
+    }
+  ]
+}

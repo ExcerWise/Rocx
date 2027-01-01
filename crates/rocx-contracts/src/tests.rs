@@ -982,37 +982,82 @@ fn assert_m19_languagetool_and_rules() {
 
 fn assert_m19_compliance_contracts() {
     use super::{
-        ComplianceConfig, ComplianceDomain, CompliancePackInfo, ComplianceRuleSummary,
-        DictionaryPackSource, MAX_DISABLED_COMPLIANCE_RULES,
+        ComplianceConfig, ComplianceDomain, CompliancePackMode, MAX_DISABLED_COMPLIANCE_PACKS,
+        MAX_DISABLED_COMPLIANCE_RULES, MAX_ENABLED_COMPLIANCE_PACKS, MAX_ENABLED_COMPLIANCE_RULES,
     };
     assert_eq!(MAX_DISABLED_COMPLIANCE_RULES, 512);
-    assert_eq!(ComplianceDomain::ALL.len(), 3);
+    assert_eq!(MAX_ENABLED_COMPLIANCE_RULES, 512);
+    assert_eq!(MAX_DISABLED_COMPLIANCE_PACKS, 128);
+    assert_eq!(MAX_ENABLED_COMPLIANCE_PACKS, 128);
+    assert_eq!(ComplianceDomain::ALL.len(), 5);
     assert_eq!(ComplianceDomain::Writing.as_str(), "writing");
     assert_eq!(ComplianceDomain::Orthography.as_str(), "orthography");
     assert_eq!(ComplianceDomain::Typography.as_str(), "typography");
+    assert_eq!(ComplianceDomain::Layout.as_str(), "layout");
+    assert_eq!(ComplianceDomain::Structure.as_str(), "structure");
+    assert_eq!(CompliancePackMode::Replace.as_str(), "replace");
+    assert_eq!(CompliancePackMode::Extend.as_str(), "extend");
+    assert_eq!(CompliancePackMode::Additive.as_str(), "additive");
 
     let mut comp_cfg = ComplianceConfig::default();
     assert!(comp_cfg.enabled);
-    assert!(comp_cfg.is_domain_enabled(ComplianceDomain::Writing));
-    assert!(comp_cfg.is_domain_enabled(ComplianceDomain::Orthography));
-    assert!(comp_cfg.is_domain_enabled(ComplianceDomain::Typography));
+    for domain in ComplianceDomain::ALL {
+        assert!(comp_cfg.is_domain_enabled(domain));
+    }
     comp_cfg.check_writing = false;
+    comp_cfg.check_layout = false;
     assert!(!comp_cfg.is_domain_enabled(ComplianceDomain::Writing));
+    assert!(!comp_cfg.is_domain_enabled(ComplianceDomain::Layout));
+    comp_cfg.enabled_rules.insert("r.optin".to_owned());
+    comp_cfg.disabled_packs.insert("p.off".to_owned());
+    comp_cfg.enabled_packs.insert("p.on".to_owned());
     comp_cfg.enabled = false;
     assert!(!comp_cfg.is_domain_enabled(ComplianceDomain::Typography));
+    assert!(!comp_cfg.is_domain_enabled(ComplianceDomain::Structure));
     let comp_round: ComplianceConfig =
         serde_json::from_str(&serde_json::to_string(&comp_cfg).expect("serialize compliance"))
             .expect("deserialize compliance");
     assert_eq!(comp_round, comp_cfg);
 
+    assert_m19_compliance_info_and_fix_roundtrip();
+}
+
+fn assert_m19_compliance_info_and_fix_roundtrip() {
+    use super::{
+        ComplianceAlignment, ComplianceConfig, ComplianceDomain, ComplianceFixAction,
+        ComplianceLineSpacing, CompliancePackInfo, CompliancePackMode, ComplianceRuleSummary,
+        ComplianceSeverity, DictionaryPackSource,
+    };
+
+    // Legacy v1 ComplianceConfig JSON defaults new fields cleanly.
+    let v1_cfg: ComplianceConfig = serde_json::from_str(
+        r#"{"enabled":true,"checkWriting":true,"checkOrthography":false,"checkTypography":true,"disabledRules":["r1"]}"#,
+    )
+    .expect("deserialize v1 compliance config");
+    assert!(v1_cfg.check_layout && v1_cfg.check_structure);
+    assert!(v1_cfg.enabled_rules.is_empty());
+    assert!(v1_cfg.disabled_packs.is_empty());
+    assert!(v1_cfg.enabled_packs.is_empty());
+    assert!(v1_cfg.disabled_rules.contains("r1"));
+
     let pack_info = CompliancePackInfo {
+        id: "compliance.en-US".to_owned(),
+        name: "English (US)".to_owned(),
+        description: "Standard US rules".to_owned(),
         language: "en-US".to_owned(),
+        mode: CompliancePackMode::Replace,
+        extends: None,
         source: DictionaryPackSource::Bundled,
         version: "1.0.0".to_owned(),
         rule_count: 10,
         writing_count: 3,
         orthography_count: 3,
         typography_count: 4,
+        layout_count: 0,
+        structure_count: 0,
+        enabled_by_default: true,
+        enabled: true,
+        locked: false,
         sources: vec!["CMOS".to_owned()],
     };
     let pack_round: CompliancePackInfo =
@@ -1022,18 +1067,66 @@ fn assert_m19_compliance_contracts() {
 
     let rule_summary = ComplianceRuleSummary {
         id: "compliance.en-US.typography.smart_quotes".to_owned(),
+        pack_id: "compliance.en-US".to_owned(),
         domain: ComplianceDomain::Typography,
+        severity: ComplianceSeverity::Warning,
         language: "en-US".to_owned(),
         title: "Typographic Quotes".to_owned(),
         description: "Use curly quotation marks.".to_owned(),
         source_ref: "CMOS 6.115".to_owned(),
+        enabled_by_default: true,
         enabled: true,
+        locked: false,
         auto_fix_safe: true,
     };
     let rule_round: ComplianceRuleSummary =
         serde_json::from_str(&serde_json::to_string(&rule_summary).expect("serialize rule"))
             .expect("deserialize rule");
     assert_eq!(rule_round, rule_summary);
+
+    let fix = ComplianceFixAction::Composite {
+        actions: vec![
+            ComplianceFixAction::SetRunFormat {
+                font_family: Some("Inter".to_owned()),
+                font_size_half_pt: Some(24),
+                bold: Some(true),
+                italic: Some(false),
+                underline: None,
+                all_caps: None,
+                small_caps: None,
+                superscript: None,
+                subscript: None,
+                color_rgb: Some([0x1A, 0x1A, 0x1A]),
+            },
+            ComplianceFixAction::SetParagraphFormat {
+                alignment: Some(ComplianceAlignment::Justify),
+                line_spacing: Some(ComplianceLineSpacing::Multiple { hundredths: 150 }),
+                indent_left_twips: Some(2268),
+                indent_right_twips: None,
+                indent_first_line_twips: None,
+                indent_hanging_twips: None,
+                space_before_twips: None,
+                space_after_twips: None,
+            },
+            ComplianceFixAction::SetSectionPageSetup {
+                section_index: 0,
+                paper_width_twips: Some(11906),
+                paper_height_twips: Some(16838),
+                margin_top_twips: Some(1701),
+                margin_bottom_twips: Some(1134),
+                margin_left_twips: Some(1701),
+                margin_right_twips: Some(1134),
+                mirror_margins: Some(false),
+            },
+            ComplianceFixAction::ReplaceText {
+                replacement: "color".to_owned(),
+            },
+        ],
+    };
+    let fix_round: ComplianceFixAction =
+        serde_json::from_str(&serde_json::to_string(&fix).expect("serialize fix"))
+            .expect("deserialize fix");
+    assert_eq!(fix_round, fix);
 }
 
 fn assert_m19_dictionary_and_thesaurus() {
@@ -1042,6 +1135,7 @@ fn assert_m19_dictionary_and_thesaurus() {
     assert_eq!(std::mem::size_of::<DictionaryPackSource>(), 1);
     assert_eq!(DictionaryPackSource::Bundled as u8, 0);
     assert_eq!(DictionaryPackSource::User as u8, 1);
+    assert_eq!(DictionaryPackSource::Managed as u8, 2);
 
     let pack = DictionaryPackInfo {
         language: "en-US".to_owned(),

@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "id": "abnt.article-2023",
+  "name": "ABNT Scientific Article (NBR 6022 / 6028:2021)",
+  "description": "Journal article profile extending abnt.academic-2023 with NBR 6028:2021 100–250 word abstract limits.",
+  "language": "pt-BR",
+  "mode": "extend",
+  "extends": "abnt.academic-2023",
+  "enabledByDefault": false,
+  "version": "1.0.0",
+  "sources": [
+    "ABNT NBR 6022:2018 (Artigo em publicação periódica técnica e/ou científica)",
+    "ABNT NBR 6028:2021 §3.2 (Resumo de artigos científicos: 100 a 250 palavras)"
+  ],
+  "rules": [
+    {
+      "id": "abnt.academic-2023.structure.abstract_metrics",
+      "domain": "structure",
+      "title": "NBR 6028:2021 article abstract (100–250 words)",
+      "description": "Scientific article abstracts should be a single paragraph of 100–250 words without citations, tables, images, or formulas, followed by keywords.",
+      "sourceRef": "ABNT NBR 6028:2021 §3.2",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "zoneMetrics",
+        "zone": "abstract",
+        "maxParagraphs": 1,
+        "minWords": 100,
+        "maxWords": 250,
+        "forbidElements": ["citation", "table", "image", "equation"],
+        "requireFollowedByZone": "keywords"
+      }
+    }
+  ]
+}

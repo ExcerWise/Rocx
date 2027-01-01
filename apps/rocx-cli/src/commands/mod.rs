@@ -1,5 +1,6 @@
 //! Subcommand execution handlers and shared sandbox/client/output helpers.
 
+pub mod compliance;
 pub mod convert;
 pub mod inspect;
 pub mod mail_merge;

@@ -52,5 +52,38 @@ pub const MAX_COMPLIANCE_RULES_PER_PACK: usize = 256;
 /// Maximum number of installed compliance rule packages retained simultaneously.
 pub const MAX_INSTALLED_COMPLIANCE_PACKS: usize = 64;
 
+/// Maximum number of read-only IT-managed compliance rule packages retained simultaneously.
+pub const MAX_MANAGED_COMPLIANCE_PACKS: usize = 64;
+
+/// Maximum number of custom declarative zones allowed in a single compliance rule package.
+pub const MAX_COMPLIANCE_ZONES_PER_PACK: usize = 32;
+
+/// Maximum aggregate term count across `terminology` and `capitalization` entries per pack.
+pub const MAX_COMPLIANCE_TERMS_PER_PACK: usize = 2_000;
+
+/// Maximum UTF-8 byte length permitted for any compliance regex pattern.
+pub const MAX_COMPLIANCE_REGEX_PATTERN_BYTES: usize = 1_024;
+
+/// Maximum number of compiled regular expressions permitted per compliance pack.
+pub const MAX_COMPLIANCE_REGEX_PER_PACK: usize = 96;
+
+/// Maximum compiled regex NFA size limit (`RegexBuilder::size_limit`, `256 KiB`).
+pub const MAX_COMPLIANCE_REGEX_COMPILE_BYTES: usize = 256 * 1024;
+
+/// Maximum compiled regex DFA size limit (`RegexBuilder::dfa_size_limit`, `256 KiB`).
+pub const MAX_COMPLIANCE_REGEX_DFA_BYTES: usize = 256 * 1024;
+
+/// Maximum number of diagnostics emitted by a single compliance rule on one paragraph.
+pub const MAX_COMPLIANCE_MATCHES_PER_RULE_PARAGRAPH: usize = 128;
+
+/// Maximum number of `excludePatterns` entries permitted on a single compliance rule.
+pub const MAX_COMPLIANCE_EXCLUDE_PATTERNS_PER_RULE: usize = 16;
+
+/// Maximum number of paragraphs scanned during a document-level compliance audit.
+pub const MAX_DOCUMENT_COMPLIANCE_PARAGRAPHS: usize = 50_000;
+
+/// Maximum total diagnostics returned by a document-level compliance audit.
+pub const MAX_DOCUMENT_COMPLIANCE_ISSUES: usize = 5_000;
+
 /// Maximum number of session-scoped ignored compliance occurrences.
 pub const MAX_IGNORED_COMPLIANCE_OCCURRENCES: usize = 4_096;

@@ -7023,6 +7023,7 @@ version = "0.5.1"
 dependencies = [
  "encoding_rs",
  "flate2",
+ "regex",
  "rocx-contracts",
  "serde",
  "serde_json",

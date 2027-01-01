@@ -137,3 +137,114 @@ pub struct ProofRunInput<'a> {
     /// True when OOXML `w:noProof` suppresses proofing for this run.
     pub no_proof: bool,
 }
+
+/// Borrowed resolved character formatting attached to a proof run for live Scope 2 rules.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunFormatSnapshot<'a> {
+    /// Effective font family name, when resolved.
+    pub font_family: Option<&'a str>,
+    /// Effective font size in points.
+    pub font_size_pt: f32,
+    /// True when bold formatting is active.
+    pub bold: bool,
+    /// True when italic formatting is active.
+    pub italic: bool,
+    /// True when underline formatting is active.
+    pub underline: bool,
+    /// True when all-caps (`w:caps`) formatting is active.
+    pub all_caps: bool,
+    /// True when small-caps (`w:smallCaps`) formatting is active.
+    pub small_caps: bool,
+    /// True when superscript formatting is active.
+    pub superscript: bool,
+    /// True when subscript formatting is active.
+    pub subscript: bool,
+    /// Optional resolved sRGB text color `[r, g, b]`.
+    pub color_rgb: Option<[u8; 3]>,
+}
+
+impl Default for RunFormatSnapshot<'_> {
+    fn default() -> Self {
+        Self {
+            font_family: None,
+            font_size_pt: 10.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            all_caps: false,
+            small_caps: false,
+            superscript: false,
+            subscript: false,
+            color_rgb: None,
+        }
+    }
+}
+
+/// Owned resolved character formatting stored alongside layout `ProofChunkSpec`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnedRunFormat {
+    /// Effective font family name, when resolved.
+    pub font_family: Option<std::sync::Arc<str>>,
+    /// Effective font size in points.
+    pub font_size_pt: f32,
+    /// True when bold formatting is active.
+    pub bold: bool,
+    /// True when italic formatting is active.
+    pub italic: bool,
+    /// True when underline formatting is active.
+    pub underline: bool,
+    /// True when all-caps (`w:caps`) formatting is active.
+    pub all_caps: bool,
+    /// True when small-caps (`w:smallCaps`) formatting is active.
+    pub small_caps: bool,
+    /// True when superscript formatting is active.
+    pub superscript: bool,
+    /// True when subscript formatting is active.
+    pub subscript: bool,
+    /// Optional resolved sRGB text color `[r, g, b]`.
+    pub color_rgb: Option<[u8; 3]>,
+}
+
+impl OwnedRunFormat {
+    /// Returns a borrowed [`RunFormatSnapshot`] referencing this owned format.
+    #[must_use]
+    pub fn as_snapshot(&self) -> RunFormatSnapshot<'_> {
+        RunFormatSnapshot {
+            font_family: self.font_family.as_deref(),
+            font_size_pt: self.font_size_pt,
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            all_caps: self.all_caps,
+            small_caps: self.small_caps,
+            superscript: self.superscript,
+            subscript: self.subscript,
+            color_rgb: self.color_rgb,
+        }
+    }
+}
+
+/// Borrowed paragraph run input with optional resolved formatting for live Scope 2 compliance rules.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StyledProofRunInput<'a> {
+    /// Run text content.
+    pub text: &'a str,
+    /// Optional OOXML `w:lang` attribute for this run.
+    pub lang: Option<&'a str>,
+    /// True when OOXML `w:noProof` suppresses proofing for this run.
+    pub no_proof: bool,
+    /// Optional resolved character formatting snapshot for this run.
+    pub format: Option<RunFormatSnapshot<'a>>,
+}
+
+impl<'a> StyledProofRunInput<'a> {
+    /// Projects this styled run input into a text-only [`ProofRunInput`].
+    #[must_use]
+    pub const fn as_plain(self) -> ProofRunInput<'a> {
+        ProofRunInput {
+            text: self.text,
+            lang: self.lang,
+            no_proof: self.no_proof,
+        }
+    }
+}

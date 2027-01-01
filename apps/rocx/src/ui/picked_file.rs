@@ -629,6 +629,53 @@ impl AppWorkspaceView {
         .detach();
     }
 
+    pub(crate) fn open_native_export_compliance_pack_dialog(
+        &mut self,
+        pack_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.async_file_dialog_active {
+            return;
+        }
+        self.async_file_dialog_active = true;
+        let dir = self.state.profile.compliance_dir();
+        let start_dir = dir.is_dir().then_some(dir);
+        let default_name = format!("{pack_id}.json");
+        let cat = rocx_i18n::catalog(self.state.session.locale());
+        let title = cat.translate("compliance.exportPack");
+        let dialog = build_async_file_dialog(
+            self.state.session.locale(),
+            FileDialogKind::ExportCompliancePack,
+            &title,
+            start_dir.as_deref(),
+            Some(&default_name),
+            Some(window),
+        );
+        let fut = dialog.save_file();
+        let weak = cx.entity().downgrade();
+
+        cx.spawn(async move |_, cx| {
+            let picked = fut.await;
+            cx.update(|app| {
+                let _ = weak.update(app, |view, cx| {
+                    view.async_file_dialog_active = false;
+                    if let Some(handle) = picked {
+                        dialogs::compliance_dialog::apply_exported_compliance_pack_file(
+                            view,
+                            &pack_id,
+                            handle.path(),
+                            cx,
+                        );
+                    } else {
+                        cx.notify();
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn open_native_extract_media_dialog(
         &mut self,
         node_id: u64,

@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 encoding_rs = { workspace = true }
 flate2 = { workspace = true }
+regex = { workspace = true }
 rocx-contracts = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

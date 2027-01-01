@@ -14,11 +14,21 @@ pub enum ComplianceDomain {
     /// Typographic punctuation, spacing, quotes, dashes, and script rules.
     #[default]
     Typography = 2,
+    /// Paragraph, zone, typography, and page layout rules.
+    Layout = 3,
+    /// Document structure, heading numbering, and cross-reference rules.
+    Structure = 4,
 }
 
 impl ComplianceDomain {
     /// Every compliance domain in deterministic enum order.
-    pub const ALL: [Self; 3] = [Self::Writing, Self::Orthography, Self::Typography];
+    pub const ALL: [Self; 5] = [
+        Self::Writing,
+        Self::Orthography,
+        Self::Typography,
+        Self::Layout,
+        Self::Structure,
+    ];
 
     /// Returns the canonical camelCase identifier for this domain.
     #[must_use]
@@ -27,11 +37,198 @@ impl ComplianceDomain {
             Self::Writing => "writing",
             Self::Orthography => "orthography",
             Self::Typography => "typography",
+            Self::Layout => "layout",
+            Self::Structure => "structure",
         }
     }
 }
 
-/// Document compliance monitoring toggles and per-rule disable list.
+/// Severity level for a compliance rule (`1` byte).
+#[repr(u8)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum ComplianceSeverity {
+    /// Hard compliance violation requiring correction.
+    Error = 0,
+    /// Standard compliance warning.
+    #[default]
+    Warning = 1,
+    /// Optional style suggestion.
+    Suggestion = 2,
+}
+
+/// Combination semantics for a compliance rule package (`1` byte).
+#[repr(u8)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum CompliancePackMode {
+    /// Overrides the bundled package for the same BCP-47 language.
+    #[default]
+    Replace = 0,
+    /// Inherits rules and zones from `extends`, overriding matching IDs and appending new ones.
+    Extend = 1,
+    /// Runs alongside bundled and other active packages (required for `language: "*"`).
+    Additive = 2,
+}
+
+impl CompliancePackMode {
+    /// Returns the canonical camelCase identifier for this pack mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Replace => "replace",
+            Self::Extend => "extend",
+            Self::Additive => "additive",
+        }
+    }
+}
+
+/// Paragraph horizontal alignment used in compliance rules and auto-fixes (`1` byte).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ComplianceAlignment {
+    /// Align text to the left margin.
+    Left = 0,
+    /// Center text between margins.
+    Center = 1,
+    /// Align text to the right margin.
+    Right = 2,
+    /// Justify text across the column width.
+    Justify = 3,
+}
+
+/// Exact integer line-spacing specification preserving `Eq` across compliance contracts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ComplianceLineSpacing {
+    /// Multiple of single spacing expressed in hundredths (e.g., `150` = 1.5x, `200` = 2.0x).
+    Multiple {
+        /// Line-spacing multiplier in hundredths (e.g., `100` for single spacing).
+        hundredths: u16,
+    },
+    /// Exact line height in twips (`1 pt = 20 twips`).
+    Exact {
+        /// Exact line height in twips.
+        twips: u32,
+    },
+    /// Minimum line height in twips (`1 pt = 20 twips`).
+    AtLeast {
+        /// Minimum line height in twips.
+        twips: u32,
+    },
+}
+
+/// Typed structured auto-fix action attached to compliance diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ComplianceFixAction {
+    /// Replaces the matched UTF-16 text slice with `replacement`.
+    ReplaceText {
+        /// Replacement text string.
+        replacement: String,
+    },
+    /// Applies run-level character formatting properties to the offending span.
+    #[serde(rename_all = "camelCase")]
+    SetRunFormat {
+        /// Optional target font family name.
+        #[serde(default)]
+        font_family: Option<String>,
+        /// Optional font size in half-points (`12 pt = 24`).
+        #[serde(default)]
+        font_size_half_pt: Option<u16>,
+        /// Optional bold flag.
+        #[serde(default)]
+        bold: Option<bool>,
+        /// Optional italic flag.
+        #[serde(default)]
+        italic: Option<bool>,
+        /// Optional underline flag.
+        #[serde(default)]
+        underline: Option<bool>,
+        /// Optional all-caps flag.
+        #[serde(default)]
+        all_caps: Option<bool>,
+        /// Optional small-caps flag.
+        #[serde(default)]
+        small_caps: Option<bool>,
+        /// Optional superscript flag.
+        #[serde(default)]
+        superscript: Option<bool>,
+        /// Optional subscript flag.
+        #[serde(default)]
+        subscript: Option<bool>,
+        /// Optional sRGB text color `[r, g, b]`.
+        #[serde(default)]
+        color_rgb: Option<[u8; 3]>,
+    },
+    /// Applies paragraph-level layout formatting properties to the target paragraph.
+    #[serde(rename_all = "camelCase")]
+    SetParagraphFormat {
+        /// Optional horizontal alignment.
+        #[serde(default)]
+        alignment: Option<ComplianceAlignment>,
+        /// Optional line spacing specification.
+        #[serde(default)]
+        line_spacing: Option<ComplianceLineSpacing>,
+        /// Optional left indentation in twips.
+        #[serde(default)]
+        indent_left_twips: Option<i32>,
+        /// Optional right indentation in twips.
+        #[serde(default)]
+        indent_right_twips: Option<i32>,
+        /// Optional first-line indentation in twips.
+        #[serde(default)]
+        indent_first_line_twips: Option<i32>,
+        /// Optional hanging indentation in twips.
+        #[serde(default)]
+        indent_hanging_twips: Option<i32>,
+        /// Optional space before paragraph in twips.
+        #[serde(default)]
+        space_before_twips: Option<u32>,
+        /// Optional space after paragraph in twips.
+        #[serde(default)]
+        space_after_twips: Option<u32>,
+    },
+    /// Applies section-level paper size, margin, and mirror-margin settings.
+    #[serde(rename_all = "camelCase")]
+    SetSectionPageSetup {
+        /// Zero-based section index.
+        section_index: usize,
+        /// Optional paper width in twips.
+        #[serde(default)]
+        paper_width_twips: Option<u32>,
+        /// Optional paper height in twips.
+        #[serde(default)]
+        paper_height_twips: Option<u32>,
+        /// Optional top margin in twips.
+        #[serde(default)]
+        margin_top_twips: Option<u32>,
+        /// Optional bottom margin in twips.
+        #[serde(default)]
+        margin_bottom_twips: Option<u32>,
+        /// Optional left (or inside) margin in twips.
+        #[serde(default)]
+        margin_left_twips: Option<u32>,
+        /// Optional right (or outside) margin in twips.
+        #[serde(default)]
+        margin_right_twips: Option<u32>,
+        /// Optional mirror-margins toggle.
+        #[serde(default)]
+        mirror_margins: Option<bool>,
+    },
+    /// Executes multiple sub-actions atomically inside a single undo transaction (depth 1).
+    Composite {
+        /// Ordered sub-actions to execute atomically.
+        actions: Vec<ComplianceFixAction>,
+    },
+}
+
+/// Document compliance monitoring toggles and per-rule / per-pack override lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ComplianceConfig {
@@ -43,8 +240,18 @@ pub struct ComplianceConfig {
     pub check_orthography: bool,
     /// Enable typography rules.
     pub check_typography: bool,
+    /// Enable paragraph, zone, and page layout rules.
+    pub check_layout: bool,
+    /// Enable document structure, heading, and cross-reference rules.
+    pub check_structure: bool,
     /// Deterministically ordered set of disabled compliance rule IDs.
     pub disabled_rules: BTreeSet<String>,
+    /// Deterministically ordered set of explicitly enabled opt-in rule IDs.
+    pub enabled_rules: BTreeSet<String>,
+    /// Deterministically ordered set of disabled compliance pack IDs.
+    pub disabled_packs: BTreeSet<String>,
+    /// Deterministically ordered set of explicitly enabled opt-in compliance pack IDs.
+    pub enabled_packs: BTreeSet<String>,
 }
 
 impl ComplianceConfig {
@@ -58,6 +265,8 @@ impl ComplianceConfig {
             ComplianceDomain::Writing => self.check_writing,
             ComplianceDomain::Orthography => self.check_orthography,
             ComplianceDomain::Typography => self.check_typography,
+            ComplianceDomain::Layout => self.check_layout,
+            ComplianceDomain::Structure => self.check_structure,
         }
     }
 }
@@ -69,18 +278,33 @@ impl Default for ComplianceConfig {
             check_writing: true,
             check_orthography: true,
             check_typography: true,
+            check_layout: true,
+            check_structure: true,
             disabled_rules: BTreeSet::new(),
+            enabled_rules: BTreeSet::new(),
+            disabled_packs: BTreeSet::new(),
+            enabled_packs: BTreeSet::new(),
         }
     }
 }
 
 /// Metadata summary for an installed compliance rule package.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct CompliancePackInfo {
-    /// Normalized BCP-47 language tag (e.g. `"en-US"`).
+    /// Stable pack identifier (e.g. `"compliance.en-US"` or `"abnt.academic-2023"`).
+    pub id: String,
+    /// Human-readable display name for this pack (falls back to `id`).
+    pub name: String,
+    /// Optional description of the pack's scope and purpose.
+    pub description: String,
+    /// Normalized BCP-47 language tag (e.g. `"en-US"`) or `"*"` for all languages.
     pub language: String,
-    /// Whether the active pack is bundled or user-installed.
+    /// Combination mode (`replace`, `extend`, or `additive`).
+    pub mode: CompliancePackMode,
+    /// Base pack identifier inherited from when `mode == CompliancePackMode::Extend`.
+    pub extends: Option<String>,
+    /// Whether the active pack is bundled, user-installed, or IT-managed.
     pub source: DictionaryPackSource,
     /// Semantic version string for the rule package.
     pub version: String,
@@ -92,19 +316,33 @@ pub struct CompliancePackInfo {
     pub orthography_count: usize,
     /// Number of typography rules in this package.
     pub typography_count: usize,
+    /// Number of layout rules in this package.
+    pub layout_count: usize,
+    /// Number of structure rules in this package.
+    pub structure_count: usize,
+    /// Whether this package is enabled by default before user overrides.
+    pub enabled_by_default: bool,
+    /// Whether this package is currently active under the evaluated config.
+    pub enabled: bool,
+    /// Whether this package is locked by enterprise policy and cannot be disabled or removed.
+    pub locked: bool,
     /// Public style guides, W3C specs, or standards cited by this package.
     pub sources: Vec<String>,
 }
 
 /// Summary descriptor for an individual compliance rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ComplianceRuleSummary {
     /// Stable rule identifier.
     pub id: String,
-    /// Compliance domain (`writing`, `orthography`, or `typography`).
+    /// Identifier of the owning compliance pack.
+    pub pack_id: String,
+    /// Compliance domain (`writing`, `orthography`, `typography`, `layout`, or `structure`).
     pub domain: ComplianceDomain,
-    /// Normalized BCP-47 language tag of the owning package.
+    /// Rule severity (`error`, `warning`, or `suggestion`).
+    pub severity: ComplianceSeverity,
+    /// Normalized BCP-47 language tag of the owning package (or `"*"`).
     pub language: String,
     /// Concise human-readable rule title.
     pub title: String,
@@ -112,8 +350,12 @@ pub struct ComplianceRuleSummary {
     pub description: String,
     /// Public style guide or standard reference.
     pub source_ref: String,
+    /// Whether the rule is enabled by default before user overrides.
+    pub enabled_by_default: bool,
     /// Whether the rule is currently enabled under the active [`ComplianceConfig`].
     pub enabled: bool,
+    /// Whether the rule is locked by enterprise policy and cannot be toggled off.
+    pub locked: bool,
     /// Whether batch "Correct All Safe" may apply this rule automatically.
     pub auto_fix_safe: bool,
 }
@@ -231,6 +473,8 @@ pub enum DictionaryPackSource {
     Bundled = 0,
     /// User-installed pack or override from `<profile>/dictionaries/` or `proof.installDictionary`.
     User = 1,
+    /// Read-only IT-managed pack deployed via enterprise policy or MDM.
+    Managed = 2,
 }
 
 /// Metadata summary for an installed language pack.

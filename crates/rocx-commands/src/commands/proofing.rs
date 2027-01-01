@@ -5,8 +5,9 @@ use std::path::Path;
 
 use rocx_contracts::{
     ComplianceConfig, ComplianceDomain, EngineError, HyphenationAcrossPageRule,
-    HyphenationSettings, LanguageToolConfig, MAX_DISABLED_COMPLIANCE_RULES, NodeId,
-    ProofRuleConfig, WordSpacingControl,
+    HyphenationSettings, LanguageToolConfig, MAX_DISABLED_COMPLIANCE_PACKS,
+    MAX_DISABLED_COMPLIANCE_RULES, MAX_ENABLED_COMPLIANCE_PACKS, MAX_ENABLED_COMPLIANCE_RULES,
+    NodeId, ProofRuleConfig, WordSpacingControl,
 };
 use rocx_layout::{
     BlockBox, CaretPosition, MarkupWalkOptions, PageLayout, ParagraphProofRun,
@@ -38,7 +39,7 @@ use super::{
 };
 use crate::error::CommandError;
 use crate::markup_map::block_del_context_in_part;
-use crate::sandbox::read_sandboxed_regular_file;
+use crate::sandbox::{read_sandboxed_regular_file, write_atomic_bytes};
 use crate::selection::DocumentSelection;
 use crate::session::EditorSession;
 
@@ -234,7 +235,7 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
         entries,
         "proof.applyComplianceFix",
         true,
-        true,
+        false,
         can_replace,
         exec_apply_compliance_fix,
     );
@@ -278,6 +279,22 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
         can_always,
         exec_remove_compliance_pack,
     );
+    register_cmd(
+        entries,
+        "proof.exportCompliancePack",
+        false,
+        false,
+        can_always,
+        exec_export_compliance_pack,
+    );
+    register_cmd(
+        entries,
+        "proof.validateCompliancePack",
+        false,
+        false,
+        can_always,
+        exec_validate_compliance_pack,
+    );
 }
 
 mod replace_misspelling;
@@ -292,19 +309,26 @@ use self::replace_synonym::{
     exec_check_languagetool, exec_get_grammar_config, exec_get_hyphenation, exec_ignore_rule,
     exec_list_custom_words, exec_remove_custom_word, exec_remove_dictionary,
     exec_replace_with_synonym, exec_set_grammar_config, exec_set_hyphenation,
-    exec_thesaurus_lookup, extract_paragraph_proof_runs, parse_disabled_rules_array,
-    read_sandboxed_utf8_dict,
+    exec_thesaurus_lookup, extract_paragraph_proof_runs, read_sandboxed_utf8_dict,
 };
+
+mod compliance_apply;
+use self::compliance_apply::apply_structured_compliance_fix;
+pub use self::compliance_apply::compliance_fix_batch_phase;
+
+mod compliance_snapshot;
+use self::compliance_snapshot::build_document_compliance_snapshot;
 
 mod compliance_fix;
 pub use self::compliance_fix::validate_loopback_languagetool_endpoint;
 use self::compliance_fix::{
     collect_all_proof_spans, exec_apply_compliance_fix, exec_check_compliance,
-    exec_clear_ignored_compliance_occurrences, exec_get_compliance_config,
-    exec_ignore_compliance_occurrence, exec_install_compliance_pack, exec_list_compliance_packs,
-    exec_remove_compliance_pack, exec_set_compliance_config, parse_strict_language_tag,
-    resolve_caret_run_language, resolve_target_word, serialize_proof_span, slice_utf16,
-    validate_non_empty_proof_text, validate_opt_lang_tag,
+    exec_clear_ignored_compliance_occurrences, exec_export_compliance_pack,
+    exec_get_compliance_config, exec_ignore_compliance_occurrence, exec_install_compliance_pack,
+    exec_list_compliance_packs, exec_remove_compliance_pack, exec_set_compliance_config,
+    exec_validate_compliance_pack, parse_strict_language_tag, resolve_caret_run_language,
+    resolve_target_word, serialize_proof_span, slice_utf16, validate_non_empty_proof_text,
+    validate_opt_lang_tag,
 };
 
 struct RunLanguagePatch {

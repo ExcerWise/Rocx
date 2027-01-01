@@ -4,8 +4,7 @@ use super::{
     CollectedTocEntry, FieldSettlementState, InlineSpacerKind, LayoutError, LineBox,
     MAX_BOOKMARK_TEXT_BYTES, NodeId, OoxmlElement, OoxmlNode, PageLayout, ParagraphBox,
     ParagraphPageInfo, PositionedProofSpan, PositionedRunKind, ProofChunkSpec, ProofEngine,
-    ProofRunInput, ProofSpan, Rect, ResolvedBorderEdge, ResolvedInlinePiece, RgbColor, Twips,
-    XmlNamespace,
+    ProofSpan, Rect, ResolvedBorderEdge, ResolvedInlinePiece, RgbColor, Twips, XmlNamespace,
 };
 
 pub(crate) fn border_group_matches(a: &BuiltParagraphLines, b: &BuiltParagraphLines) -> bool {
@@ -302,16 +301,20 @@ pub(crate) fn attach_proofing_results(
         if chunks.is_empty() {
             continue;
         }
-        let inputs: Vec<ProofRunInput<'_>> = chunks
+        let inputs: Vec<rocx_proof::StyledProofRunInput<'_>> = chunks
             .iter()
-            .map(|c| ProofRunInput {
+            .map(|c| rocx_proof::StyledProofRunInput {
                 text: &c.text,
                 lang: c.lang.as_deref(),
                 no_proof: c.no_proof,
+                format: c
+                    .format
+                    .as_ref()
+                    .map(rocx_proof::OwnedRunFormat::as_snapshot),
             })
             .collect();
         let raw_spans = engine
-            .check_paragraph_squiggles(*para_id, &inputs)
+            .check_paragraph_squiggles_styled(*para_id, &inputs)
             .map_err(|e| LayoutError::InvalidDefinition(e.to_string()))?;
         if raw_spans.is_empty() {
             continue;

@@ -4749,6 +4749,21 @@ data class AndroidPolicyConfig (
      * When `true`, compliance-relevant actions emit records to [`AndroidAuditSink`].
      */
     var `requireAuditLogging`: kotlin.Boolean
+    , 
+    /**
+     * When `true`, IT-managed compliance packs cannot be disabled or bypassed by users.
+     */
+    var `lockManagedCompliancePacks`: kotlin.Boolean
+    , 
+    /**
+     * When `true`, user-installed compliance pack mutations are blocked.
+     */
+    var `blockUserCompliancePacks`: kotlin.Boolean
+    , 
+    /**
+     * Optional absolute paths to staged IT-managed compliance pack JSON files.
+     */
+    var `managedCompliancePackPaths`: List<kotlin.String>
     
 ){
     
@@ -4771,6 +4786,9 @@ public object FfiConverterTypeAndroidPolicyConfig: FfiConverterRustBuffer<Androi
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
         )
     }
 
@@ -4780,7 +4798,10 @@ public object FfiConverterTypeAndroidPolicyConfig: FfiConverterRustBuffer<Androi
             FfiConverterBoolean.allocationSize(value.`blockExternalNetwork`) +
             FfiConverterOptionalString.allocationSize(value.`lockedWatermark`) +
             FfiConverterOptionalString.allocationSize(value.`mandatoryTemplatePath`) +
-            FfiConverterBoolean.allocationSize(value.`requireAuditLogging`)
+            FfiConverterBoolean.allocationSize(value.`requireAuditLogging`) +
+            FfiConverterBoolean.allocationSize(value.`lockManagedCompliancePacks`) +
+            FfiConverterBoolean.allocationSize(value.`blockUserCompliancePacks`) +
+            FfiConverterSequenceString.allocationSize(value.`managedCompliancePackPaths`)
     )
 
     override fun write(value: AndroidPolicyConfig, buf: ByteBuffer) {
@@ -4790,6 +4811,9 @@ public object FfiConverterTypeAndroidPolicyConfig: FfiConverterRustBuffer<Androi
             FfiConverterOptionalString.write(value.`lockedWatermark`, buf)
             FfiConverterOptionalString.write(value.`mandatoryTemplatePath`, buf)
             FfiConverterBoolean.write(value.`requireAuditLogging`, buf)
+            FfiConverterBoolean.write(value.`lockManagedCompliancePacks`, buf)
+            FfiConverterBoolean.write(value.`blockUserCompliancePacks`, buf)
+            FfiConverterSequenceString.write(value.`managedCompliancePackPaths`, buf)
     }
 }
 

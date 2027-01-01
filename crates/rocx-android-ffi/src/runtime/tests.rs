@@ -98,6 +98,7 @@ fn execute_ui_action_reloads_updated_docx_and_logs_runtime_audit() {
         ))),
         state: Mutex::new(RuntimeMutableState {
             policy: SessionPolicy::default(),
+            managed_compliance_pack_paths: Vec::new(),
             audit_sink: Some(adapted_sink),
         }),
     };
@@ -287,6 +288,79 @@ fn runtime_startup_invokes_configure_security_providers_and_propagates_to_sessio
         .execute_ui_action(&doc, "check.security".to_owned(), String::new())
         .expect("action");
     assert_eq!(outcome.status_message, "true");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apply_policy_loads_locked_managed_compliance_pack_and_blocks_user_install() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "rocx-android-rt-compliance-{}-{nanos}",
+        std::process::id()
+    ));
+    let managed_path = dir.join("staged_corp.json");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    std::fs::write(
+        &managed_path,
+        r#"{
+            "schemaVersion": 2,
+            "id": "corp.mobile-locked",
+            "language": "*",
+            "mode": "additive",
+            "version": "1.0.0",
+            "rules": [{
+                "id": "corp.mobile.ban",
+                "domain": "writing",
+                "title": "Ban foobar",
+                "description": "Managed mobile ban.",
+                "sourceRef": "Corp",
+                "matcher": { "kind": "literal", "pattern": "foobar", "replacement": "baz" }
+            }]
+        }"#,
+    )
+    .expect("write managed pack");
+
+    let runtime = AndroidAppRuntime::new_with_hooks(
+        dir.to_string_lossy().into_owned(),
+        Box::new(InProcessTransport),
+        None,
+        Arc::new(ReloadMockHooks),
+    )
+    .expect("runtime");
+    runtime
+        .apply_policy(AndroidPolicyConfig {
+            lock_managed_compliance_packs: true,
+            block_user_compliance_packs: true,
+            managed_compliance_pack_paths: vec![managed_path.to_string_lossy().into_owned()],
+            ..AndroidPolicyConfig::default()
+        })
+        .expect("apply policy");
+
+    let doc = runtime.new_blank_document().expect("blank doc");
+    assert!(
+        doc.execute_command(
+            "proof.installCompliancePack".to_owned(),
+            serde_json::json!({ "path": managed_path.to_string_lossy() }).to_string(),
+        )
+        .is_err()
+    );
+    doc.execute_command(
+        "proof.setComplianceConfig".to_owned(),
+        r#"{"enabled":false}"#.to_owned(),
+    )
+    .expect("disable user compliance");
+    doc.execute_command(
+        "edit.insertText".to_owned(),
+        r#"{"text":"Avoid foobar here."}"#.to_owned(),
+    )
+    .expect("insert text");
+    let raw = doc
+        .execute_command("proof.checkCompliance".to_owned(), "{}".to_owned())
+        .expect("checkCompliance");
+    assert!(raw.contains("corp.mobile.ban"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

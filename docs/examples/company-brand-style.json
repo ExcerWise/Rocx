@@ -1,0 +1,197 @@
+{
+  "schemaVersion": 2,
+  "id": "acme.company-brand-style",
+  "name": "Acme Corporate Brand Style (Starter Example)",
+  "description": "Language-agnostic corporate style pack enforcing per-zone typography, page setup, brand terminology, and whitespace hygiene.",
+  "language": "*",
+  "mode": "additive",
+  "enabledByDefault": true,
+  "version": "1.0.0",
+  "sources": [
+    "Acme Brand & Editorial Style Guide v3.0"
+  ],
+  "rules": [
+    {
+      "id": "acme.brand.layout.heading1",
+      "domain": "layout",
+      "title": "Heading 1 typography",
+      "description": "Heading 1 must use Inter Bold 18 pt in brand charcoal (#1A1A1A).",
+      "sourceRef": "Brand Guide §2.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "zoneTypography",
+        "zones": ["heading1"],
+        "allowedFontFamilies": ["Inter", "Arial"],
+        "requiredStyle": "bold",
+        "fontSizePt": { "exact": 18.0 },
+        "allowedColorsHex": ["#1A1A1A"]
+      }
+    },
+    {
+      "id": "acme.brand.layout.heading2",
+      "domain": "layout",
+      "title": "Heading 2 typography",
+      "description": "Heading 2 must use Inter Bold 14 pt.",
+      "sourceRef": "Brand Guide §2.2",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "zoneTypography",
+        "zones": ["heading2"],
+        "allowedFontFamilies": ["Inter", "Arial"],
+        "requiredStyle": "bold",
+        "fontSizePt": { "exact": 14.0 }
+      }
+    },
+    {
+      "id": "acme.brand.layout.heading3",
+      "domain": "layout",
+      "title": "Heading 3 typography",
+      "description": "Heading 3 must use Inter Bold Italic 12 pt.",
+      "sourceRef": "Brand Guide §2.3",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "zoneTypography",
+        "zones": ["heading3"],
+        "allowedFontFamilies": ["Inter", "Arial"],
+        "requiredStyle": "boldItalic",
+        "fontSizePt": { "exact": 12.0 }
+      }
+    },
+    {
+      "id": "acme.brand.layout.body",
+      "domain": "layout",
+      "title": "Body typography",
+      "description": "Body text uses Inter 10.5 pt regular, allowing short inline bold/italic emphasis.",
+      "sourceRef": "Brand Guide §2.4",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "subtitle", "header", "footer", "tableHeader", "caption"]
+      },
+      "matcher": {
+        "kind": "zoneTypography",
+        "allowedFontFamilies": ["Inter", "Arial"],
+        "requiredStyle": "regular",
+        "allowInlineEmphasis": true,
+        "fontSizePt": { "exact": 10.5 }
+      }
+    },
+    {
+      "id": "acme.brand.layout.header_footer",
+      "domain": "layout",
+      "title": "Header and footer typography",
+      "description": "Headers and footers use Inter 8.5 pt muted gray (#555555).",
+      "sourceRef": "Brand Guide §2.5",
+      "severity": "suggestion",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "zoneTypography",
+        "zones": ["header", "footer"],
+        "allowedFontFamilies": ["Inter", "Arial"],
+        "requiredStyle": "regular",
+        "fontSizePt": { "exact": 8.5 },
+        "allowedColorsHex": ["#555555"]
+      }
+    },
+    {
+      "id": "acme.brand.layout.table_header",
+      "domain": "layout",
+      "title": "Table header typography",
+      "description": "Table header rows use bold 10 pt text.",
+      "sourceRef": "Brand Guide §2.6",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "zoneTypography",
+        "zones": ["tableHeader"],
+        "allowedFontFamilies": ["Inter", "Arial"],
+        "requiredStyle": "bold",
+        "fontSizePt": { "exact": 10.0 }
+      }
+    },
+    {
+      "id": "acme.brand.layout.caption",
+      "domain": "layout",
+      "title": "Caption typography",
+      "description": "Captions use italic 9 pt text.",
+      "sourceRef": "Brand Guide §2.7",
+      "severity": "suggestion",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "zoneTypography",
+        "zones": ["caption"],
+        "allowedFontFamilies": ["Inter", "Arial"],
+        "requiredStyle": "italic",
+        "allowInlineEmphasis": true,
+        "fontSizePt": { "exact": 9.0 }
+      }
+    },
+    {
+      "id": "acme.brand.layout.page_setup",
+      "domain": "layout",
+      "title": "Standard A4 margins",
+      "description": "Corporate reports use A4 paper with 2 cm margins.",
+      "sourceRef": "Brand Guide §1.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pageSetup",
+        "paper": "A4",
+        "margins": {
+          "top": "2 cm",
+          "bottom": "2 cm",
+          "left": "2 cm",
+          "right": "2 cm"
+        }
+      }
+    },
+    {
+      "id": "acme.brand.orthography.terminology",
+      "domain": "orthography",
+      "title": "Brand terminology and casing",
+      "description": "Use canonical product names and avoid banned jargon.",
+      "sourceRef": "Editorial Guide §4",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "terminology",
+        "exactCasing": ["AcmeCloud", "GitHub", "TypeScript"],
+        "entries": [
+          {
+            "patterns": ["utilize", "leverage"],
+            "replacements": ["use"],
+            "message": "Prefer plain term \"{suggestion}\" instead of \"{match}\"."
+          }
+        ]
+      }
+    },
+    {
+      "id": "acme.brand.typography.whitespace",
+      "domain": "typography",
+      "title": "Whitespace hygiene",
+      "description": "Remove multiple consecutive spaces and trailing spaces.",
+      "sourceRef": "Editorial Guide §5",
+      "severity": "suggestion",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "whitespace",
+        "forbidMultipleSpaces": true,
+        "forbidTrailingSpaces": true
+      }
+    }
+  ]
+}

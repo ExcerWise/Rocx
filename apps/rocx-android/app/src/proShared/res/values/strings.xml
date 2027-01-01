@@ -19,4 +19,13 @@
 
     <string name="mdm_require_audit_logging_title">Require Tamper-Evident Audit Logging</string>
     <string name="mdm_require_audit_logging_description">Record compliance-relevant actions to the SHA-256 hash-chained JSONL audit log.</string>
+
+    <string name="mdm_lock_managed_compliance_packs_title">Lock Managed Compliance Packs</string>
+    <string name="mdm_lock_managed_compliance_packs_description">Prevent users from disabling or bypassing IT-managed compliance rule packs.</string>
+
+    <string name="mdm_block_user_compliance_packs_title">Block User Compliance Packs</string>
+    <string name="mdm_block_user_compliance_packs_description">Prevent users from installing or removing custom compliance rule packs.</string>
+
+    <string name="mdm_managed_compliance_pack_uris_title">Managed Compliance Pack URIs</string>
+    <string name="mdm_managed_compliance_pack_uris_description">Comma-separated or JSON array of content URIs or local paths to corporate compliance pack JSON files.</string>
 </resources>

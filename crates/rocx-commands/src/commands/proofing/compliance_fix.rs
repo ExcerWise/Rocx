@@ -1,15 +1,16 @@
 use super::{
     BTreeMap, BTreeSet, BlockBox, CaretPosition, CommandError, ComplianceConfig, ComplianceDomain,
     DocumentSelection, EditorSession, InlineToken, LanguageTag, LanguageToolConfig,
-    MAX_COMPLIANCE_PACK_BYTES, MAX_DISABLED_COMPLIANCE_RULES, MAX_PROOF_TEXT_ARG_CHARS,
+    MAX_COMPLIANCE_PACK_BYTES, MAX_DISABLED_COMPLIANCE_PACKS, MAX_DISABLED_COMPLIANCE_RULES,
+    MAX_ENABLED_COMPLIANCE_PACKS, MAX_ENABLED_COMPLIANCE_RULES, MAX_PROOF_TEXT_ARG_CHARS,
     MarkupWalkOptions, NodeId, PageLayout, Path, ProofCategory, ProofSpan, SelectionMark,
     StoryScope, TrackedAuthoringEngine, TransactionOptions, TreeDocOp, Value,
-    block_del_context_in_part, build_cascade, check_paragraphs_unprotected,
-    extract_paragraph_proof_runs, find_element_in_part, is_xml_safe, json, obj_or_empty, opt_bool,
-    opt_node_id, opt_str, opt_u64, opt_usize, parse_disabled_rules_array, parse_strict_bcp47_tag,
-    read_sandboxed_regular_file, reject_unknown_keys, req_str, resolve_para_with_cascade,
-    story_part, story_part_and_id, u32_to_usize, validate_languagetool_endpoint,
-    walk_paragraph_inlines_for_mode,
+    apply_structured_compliance_fix, block_del_context_in_part, build_cascade,
+    build_document_compliance_snapshot, check_paragraphs_unprotected, extract_paragraph_proof_runs,
+    find_element_in_part, is_xml_safe, json, obj_or_empty, opt_bool, opt_node_id, opt_str, opt_u64,
+    opt_usize, parse_strict_bcp47_tag, read_sandboxed_regular_file, reject_unknown_keys, req_str,
+    resolve_para_with_cascade, story_part, story_part_and_id, u32_to_usize,
+    validate_languagetool_endpoint, walk_paragraph_inlines_for_mode, write_atomic_bytes,
 };
 
 pub(super) fn resolve_caret_run_language(
@@ -174,7 +175,34 @@ pub(super) fn resolve_target_word(
     let para = find_element_in_part(part, ordered.start.paragraph_id)
         .ok_or_else(|| CommandError::BadRequest("caret paragraph missing".to_owned()))?;
     let text = session.project_paragraph_text(para);
-    let spans = collect_all_proof_spans(session)?;
+    let mut spans = collect_all_proof_spans(session)?;
+    let snapshot = build_document_compliance_snapshot(session)?;
+    let doc_spans = session.proof().check_document_compliance(&snapshot);
+    let mut seen_compliance: BTreeSet<(u64, u32, u32, String, String)> = spans
+        .iter()
+        .filter(|s| s.category == ProofCategory::Compliance)
+        .map(|s| {
+            (
+                s.paragraph_id.0,
+                s.utf16_start,
+                s.utf16_end,
+                s.code.clone(),
+                s.message.clone(),
+            )
+        })
+        .collect();
+    for dsp in doc_spans {
+        let key = (
+            dsp.paragraph_id.0,
+            dsp.utf16_start,
+            dsp.utf16_end,
+            dsp.code.clone(),
+            dsp.message.clone(),
+        );
+        if seen_compliance.insert(key) {
+            spans.push(dsp);
+        }
+    }
     if let Some(sp) = spans.into_iter().find(|s| {
         s.paragraph_id == ordered.start.paragraph_id
             && ordered.start.utf16_offset >= s.utf16_start
@@ -283,6 +311,8 @@ pub(super) fn parse_compliance_domain_str(raw: &str) -> Result<ComplianceDomain,
         "writing" => Ok(ComplianceDomain::Writing),
         "orthography" => Ok(ComplianceDomain::Orthography),
         "typography" => Ok(ComplianceDomain::Typography),
+        "layout" => Ok(ComplianceDomain::Layout),
+        "structure" => Ok(ComplianceDomain::Structure),
         other => Err(CommandError::BadRequest(format!(
             "unsupported compliance domain `{other}`"
         ))),
@@ -378,6 +408,43 @@ pub(super) fn exec_get_compliance_config(
     ))
 }
 
+fn parse_bounded_id_set(
+    raw: &Value,
+    field: &str,
+    max_len: usize,
+) -> Result<BTreeSet<String>, CommandError> {
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| CommandError::BadRequest(format!("`{field}` must be an array")))?;
+    if arr.len() > max_len {
+        return Err(CommandError::BadRequest(format!(
+            "`{field}` exceeds {max_len} entries"
+        )));
+    }
+    let mut out = BTreeSet::new();
+    for item in arr {
+        let s = item.as_str().ok_or_else(|| {
+            CommandError::BadRequest(format!("each entry in `{field}` must be a string"))
+        })?;
+        out.insert(validate_non_empty_proof_text(s, field)?);
+    }
+    Ok(out)
+}
+
+fn assign_id_set_field(
+    map: &serde_json::Map<String, Value>,
+    field: &str,
+    max_len: usize,
+    dest: &mut BTreeSet<String>,
+) -> Result<(), CommandError> {
+    if let Some(raw) = map.get(field)
+        && !raw.is_null()
+    {
+        *dest = parse_bounded_id_set(raw, field, max_len)?;
+    }
+    Ok(())
+}
+
 pub(super) fn exec_set_compliance_config(
     session: &mut EditorSession,
     params: &Value,
@@ -390,7 +457,12 @@ pub(super) fn exec_set_compliance_config(
             "checkWriting",
             "checkOrthography",
             "checkTypography",
+            "checkLayout",
+            "checkStructure",
             "disabledRules",
+            "enabledRules",
+            "disabledPacks",
+            "enabledPacks",
         ],
     )?;
     if map.is_empty() {
@@ -411,17 +483,36 @@ pub(super) fn exec_set_compliance_config(
     if let Some(v) = opt_bool(map, "checkTypography")? {
         next.check_typography = v;
     }
-    if let Some(raw_rules) = map.get("disabledRules")
-        && !raw_rules.is_null()
-    {
-        let parsed = parse_disabled_rules_array(raw_rules)?;
-        if parsed.len() > MAX_DISABLED_COMPLIANCE_RULES {
-            return Err(CommandError::BadRequest(format!(
-                "`disabledRules` exceeds {MAX_DISABLED_COMPLIANCE_RULES} entries"
-            )));
-        }
-        next.disabled_rules = parsed;
+    if let Some(v) = opt_bool(map, "checkLayout")? {
+        next.check_layout = v;
     }
+    if let Some(v) = opt_bool(map, "checkStructure")? {
+        next.check_structure = v;
+    }
+    assign_id_set_field(
+        map,
+        "disabledRules",
+        MAX_DISABLED_COMPLIANCE_RULES,
+        &mut next.disabled_rules,
+    )?;
+    assign_id_set_field(
+        map,
+        "enabledRules",
+        MAX_ENABLED_COMPLIANCE_RULES,
+        &mut next.enabled_rules,
+    )?;
+    assign_id_set_field(
+        map,
+        "disabledPacks",
+        MAX_DISABLED_COMPLIANCE_PACKS,
+        &mut next.disabled_packs,
+    )?;
+    assign_id_set_field(
+        map,
+        "enabledPacks",
+        MAX_ENABLED_COMPLIANCE_PACKS,
+        &mut next.enabled_packs,
+    )?;
     let changed = *session.proof().compliance_config() != next;
     session.proof_mut().set_compliance_config(next);
     Ok((
@@ -446,7 +537,34 @@ pub(super) fn exec_check_compliance(
         .map(parse_strict_language_tag)
         .transpose()?;
 
-    let spans = collect_all_proof_spans(session)?;
+    let mut spans = collect_all_proof_spans(session)?;
+    let snapshot = build_document_compliance_snapshot(session)?;
+    let doc_spans = session.proof().check_document_compliance(&snapshot);
+    let mut seen_compliance: BTreeSet<(u64, u32, u32, String, String)> = spans
+        .iter()
+        .filter(|s| s.category == ProofCategory::Compliance)
+        .map(|s| {
+            (
+                s.paragraph_id.0,
+                s.utf16_start,
+                s.utf16_end,
+                s.code.clone(),
+                s.message.clone(),
+            )
+        })
+        .collect();
+    for dsp in doc_spans {
+        let key = (
+            dsp.paragraph_id.0,
+            dsp.utf16_start,
+            dsp.utf16_end,
+            dsp.code.clone(),
+            dsp.message.clone(),
+        );
+        if seen_compliance.insert(key) {
+            spans.push(dsp);
+        }
+    }
     let mut detected_languages: BTreeMap<String, usize> = BTreeMap::new();
     for pid in session.store().body().index().paragraphs() {
         if let Ok(runs) = extract_paragraph_proof_runs(session, &StoryScope::Body, *pid) {
@@ -473,6 +591,8 @@ pub(super) fn exec_check_compliance(
     let mut writing_count = 0usize;
     let mut orthography_count = 0usize;
     let mut typography_count = 0usize;
+    let mut layout_count = 0usize;
+    let mut structure_count = 0usize;
 
     for sp in spans {
         if sp.category != ProofCategory::Compliance {
@@ -499,6 +619,8 @@ pub(super) fn exec_check_compliance(
             ComplianceDomain::Writing => writing_count += 1,
             ComplianceDomain::Orthography => orthography_count += 1,
             ComplianceDomain::Typography => typography_count += 1,
+            ComplianceDomain::Layout => layout_count += 1,
+            ComplianceDomain::Structure => structure_count += 1,
         }
         let text = para_texts
             .entry(sp.paragraph_id.0)
@@ -507,13 +629,15 @@ pub(super) fn exec_check_compliance(
         let end = u32_to_usize(sp.utf16_end);
         let current_text = slice_utf16(text, start, end).unwrap_or_default();
         let (context_before, context_after) = extract_context_windows(text, start, end);
-        issues.push(json!({
+        let mut issue_obj = json!({
             "paragraphId": sp.paragraph_id.0,
             "utf16Start": sp.utf16_start,
             "utf16End": sp.utf16_end,
+            "packId": meta.pack_id,
             "ruleId": sp.code,
             "ruleTitle": meta.rule_title,
             "domain": meta.domain,
+            "severity": sp.severity,
             "language": meta.language,
             "message": sp.message,
             "sourceRef": meta.source_ref,
@@ -523,7 +647,13 @@ pub(super) fn exec_check_compliance(
             "contextBefore": context_before,
             "contextAfter": context_after,
             "suggestions": sp.suggestions,
-        }));
+        });
+        if let Some(ref fix_action) = meta.fix_action
+            && let Some(map) = issue_obj.as_object_mut()
+        {
+            map.insert("fixAction".to_owned(), json!(fix_action));
+        }
+        issues.push(issue_obj);
     }
 
     let total = issues.len();
@@ -537,6 +667,8 @@ pub(super) fn exec_check_compliance(
                 "writing": writing_count,
                 "orthography": orthography_count,
                 "typography": typography_count,
+                "layout": layout_count,
+                "structure": structure_count,
                 "ignoredCount": session.proof().ignored_compliance_occurrence_count(),
             },
         }),
@@ -550,8 +682,42 @@ pub(super) fn exec_apply_compliance_fix(
     let map = obj_or_empty(params)?;
     reject_unknown_keys(
         map,
-        &["paragraphId", "start", "end", "replacement", "expectedText"],
+        &[
+            "paragraphId",
+            "start",
+            "end",
+            "replacement",
+            "expectedText",
+            "fixAction",
+            "sectionIndex",
+        ],
     )?;
+    if let Some(raw_action) = map.get("fixAction") {
+        let mut action: rocx_contracts::ComplianceFixAction =
+            serde_json::from_value(raw_action.clone()).map_err(|err| {
+                CommandError::BadRequest(format!("invalid `fixAction` payload: {err}"))
+            })?;
+        if let Some(sec_idx) = opt_usize(map, "sectionIndex")?
+            && let rocx_contracts::ComplianceFixAction::SetSectionPageSetup {
+                ref mut section_index,
+                ..
+            } = action
+        {
+            *section_index = sec_idx;
+        }
+        let paragraph_id = opt_node_id(map, "paragraphId")?.unwrap_or(NodeId(0));
+        let start_proj = opt_usize(map, "start")?;
+        let end_proj = opt_usize(map, "end")?;
+        let expected_text = opt_str(map, "expectedText")?;
+        return apply_structured_compliance_fix(
+            session,
+            paragraph_id,
+            start_proj,
+            end_proj,
+            expected_text,
+            &action,
+        );
+    }
     let paragraph_id = opt_node_id(map, "paragraphId")?.ok_or_else(|| {
         CommandError::BadRequest(
             "`paragraphId` is required for proof.applyComplianceFix".to_owned(),
@@ -753,6 +919,10 @@ pub(super) fn exec_install_compliance_pack(
     let pack = session
         .proof_mut()
         .install_user_compliance_pack_json(&raw_json)?;
+    session.record_compliance_audit_event(format!(
+        "action=install,id={},language={}",
+        pack.id, pack.language
+    ))?;
     Ok((true, json!({ "pack": pack })))
 }
 
@@ -761,11 +931,143 @@ pub(super) fn exec_remove_compliance_pack(
     params: &Value,
 ) -> Result<(bool, Value), CommandError> {
     let map = obj_or_empty(params)?;
-    reject_unknown_keys(map, &["language"])?;
-    let lang = parse_strict_language_tag(req_str(map, "language")?)?;
+    reject_unknown_keys(map, &["packId", "language"])?;
+    let pack_id = opt_str(map, "packId")?;
+    let raw_lang = opt_str(map, "language")?;
+    if let Some(id) = pack_id {
+        let trimmed = validate_non_empty_proof_text(id, "packId")?;
+        let removed = session
+            .proof_mut()
+            .remove_user_compliance_pack_by_id(&trimmed)?;
+        if removed {
+            session.record_compliance_audit_event(format!("action=remove,id={trimmed}"))?;
+        }
+        return Ok((removed, json!({ "packId": trimmed, "removed": removed })));
+    }
+    let lang = parse_strict_language_tag(raw_lang.ok_or_else(|| {
+        CommandError::BadRequest(
+            "proof.removeCompliancePack requires `packId` or `language`".to_owned(),
+        )
+    })?)?;
     let removed = session.proof_mut().remove_user_compliance_pack(&lang)?;
+    if removed {
+        session
+            .record_compliance_audit_event(format!("action=remove,language={}", lang.as_str()))?;
+    }
     Ok((
         removed,
         json!({ "language": lang.as_str(), "removed": removed }),
+    ))
+}
+
+pub(super) fn exec_export_compliance_pack(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(map, &["packId", "language", "path"])?;
+    let pack_id = opt_str(map, "packId")?;
+    let raw_lang = opt_str(map, "language")?;
+    let key = if let Some(id) = pack_id {
+        validate_non_empty_proof_text(id, "packId")?
+    } else if let Some(lang) = raw_lang {
+        parse_strict_language_tag(lang)?.as_str().to_owned()
+    } else {
+        return Err(CommandError::BadRequest(
+            "proof.exportCompliancePack requires `packId` or `language`".to_owned(),
+        ));
+    };
+    let json_text = session.proof().export_compliance_pack_json(&key)?;
+    let resolved_id = session
+        .proof()
+        .list_compliance_packs()
+        .into_iter()
+        .find(|p| p.id == key)
+        .or_else(|| {
+            session
+                .proof()
+                .list_compliance_packs()
+                .into_iter()
+                .find(|p| p.language == key)
+        })
+        .map_or_else(|| key.clone(), |p| p.id);
+    let written_path = if let Some(raw_path) = opt_str(map, "path")? {
+        let target = raw_path.trim();
+        if target.is_empty() {
+            return Err(CommandError::BadRequest(
+                "`path` must be non-empty".to_owned(),
+            ));
+        }
+        let written =
+            write_atomic_bytes(session.sandbox(), Path::new(target), json_text.as_bytes())?;
+        Some(written.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    Ok((
+        false,
+        json!({
+            "packId": resolved_id,
+            "json": json_text,
+            "writtenPath": written_path,
+        }),
+    ))
+}
+
+pub(super) fn exec_validate_compliance_pack(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(map, &["json", "path", "sampleText", "sampleLanguage"])?;
+    let inline_json = opt_str(map, "json")?;
+    let raw_path = opt_str(map, "path")?;
+    let raw_json = match (inline_json, raw_path) {
+        (Some(text), None) => {
+            if text.len() > MAX_COMPLIANCE_PACK_BYTES {
+                return Err(CommandError::BadRequest(format!(
+                    "`json` exceeds {MAX_COMPLIANCE_PACK_BYTES} bytes"
+                )));
+            }
+            text.to_owned()
+        }
+        (None, Some(path_str)) => {
+            let (_, bytes) = read_sandboxed_regular_file(
+                session.sandbox(),
+                Path::new(path_str.trim()),
+                MAX_COMPLIANCE_PACK_BYTES,
+            )?;
+            String::from_utf8(bytes).map_err(|_| {
+                CommandError::BadRequest(format!("compliance pack `{path_str}` is not valid UTF-8"))
+            })?
+        }
+        _ => {
+            return Err(CommandError::BadRequest(
+                "proof.validateCompliancePack requires exactly one of `json` or `path`".to_owned(),
+            ));
+        }
+    };
+    let sample_text = opt_str(map, "sampleText")?;
+    let sample_lang = opt_str(map, "sampleLanguage")?
+        .map(parse_strict_language_tag)
+        .transpose()?;
+    let report = session.proof().validate_compliance_pack_json(
+        &raw_json,
+        sample_text,
+        sample_lang.as_ref(),
+    )?;
+    let sample_spans: Vec<Value> = report
+        .sample_spans
+        .iter()
+        .map(serialize_proof_span)
+        .collect();
+    Ok((
+        false,
+        json!({
+            "valid": true,
+            "pack": report.pack,
+            "warnings": report.warnings,
+            "sampleSpans": sample_spans,
+        }),
     ))
 }

@@ -438,7 +438,9 @@ pub fn file_filters_for_kind(kind: FileDialogKind) -> &'static [FileFilterSpec] 
         FileDialogKind::ExtractMedia => EXTRACT_MEDIA_FILTERS,
         FileDialogKind::InstallDictionary => DICTIONARY_FILTERS,
         FileDialogKind::InstallDictionaryDic => DICTIONARY_DIC_FILTERS,
-        FileDialogKind::InstallCompliancePack => COMPLIANCE_PACK_FILTERS,
+        FileDialogKind::InstallCompliancePack | FileDialogKind::ExportCompliancePack => {
+            COMPLIANCE_PACK_FILTERS
+        }
         FileDialogKind::ImportEditionLicense => EDITION_LICENSE_FILTERS,
     }
 }

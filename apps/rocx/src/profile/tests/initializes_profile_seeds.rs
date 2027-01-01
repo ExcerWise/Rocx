@@ -624,6 +624,7 @@ fn profile_loads_user_dictionaries_and_persists_proofing_settings() {
         ]
         .into_iter()
         .collect(),
+        ..Default::default()
     };
     settings.languagetool = LanguageToolConfig {
         enabled: false,

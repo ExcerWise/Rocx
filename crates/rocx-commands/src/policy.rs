@@ -18,6 +18,10 @@ pub struct SessionPolicy {
     pub mandatory_template_path: Option<PathBuf>,
     /// When `true`, compliance-relevant actions must emit events to the active [`AuditSink`].
     pub require_audit_logging: bool,
+    /// When `true`, IT-managed compliance packs cannot be disabled by user toggles.
+    pub lock_managed_compliance: bool,
+    /// When `true`, installing or removing user compliance packs is blocked by policy.
+    pub block_user_compliance_packs: bool,
 }
 
 impl SessionPolicy {
@@ -26,6 +30,12 @@ impl SessionPolicy {
     pub fn is_command_blocked(&self, command_id: &str) -> bool {
         let candidate = command_id.trim();
         if self.locked_watermark.is_some() && candidate.eq_ignore_ascii_case("insert.watermark") {
+            return true;
+        }
+        if self.block_user_compliance_packs
+            && (candidate.eq_ignore_ascii_case("proof.installCompliancePack")
+                || candidate.eq_ignore_ascii_case("proof.removeCompliancePack"))
+        {
             return true;
         }
         !candidate.is_empty()
@@ -55,6 +65,8 @@ impl SessionPolicy {
             || self.locked_watermark.is_some()
             || self.mandatory_template_path.is_some()
             || self.require_audit_logging
+            || self.lock_managed_compliance
+            || self.block_user_compliance_packs
     }
 }
 

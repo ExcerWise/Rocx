@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 2,
+  "id": "abnt.university-override",
+  "name": "University ABNT Override (Starter Example)",
+  "description": "Example institutional pack extending abnt.academic-2023 to pin Arial 12 pt / 10 pt, require 1.25 cm first-line indents, and elevate long-quote indent to error.",
+  "language": "pt-BR",
+  "mode": "extend",
+  "extends": "abnt.academic-2023",
+  "enabledByDefault": true,
+  "version": "1.0.0",
+  "sources": [
+    "University Thesis Guidelines (Extension of ABNT NBR 14724 / 10520:2023)"
+  ],
+  "rules": [
+    {
+      "id": "abnt.academic-2023.layout.body_typography",
+      "domain": "layout",
+      "title": "University body font (Arial 12 pt)",
+      "description": "Institution mandates Arial 12 pt across all body paragraphs.",
+      "sourceRef": "University Guide §2.1",
+      "severity": "error",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "subtitle", "longQuote", "footnote", "references", "caption", "header", "footer"]
+      },
+      "matcher": {
+        "kind": "zoneTypography",
+        "allowedFontFamilies": ["Arial"],
+        "fontSizePt": { "exact": 12.0 },
+        "allowInlineEmphasis": true
+      }
+    },
+    {
+      "id": "abnt.academic-2023.layout.secondary_typography",
+      "domain": "layout",
+      "title": "University footnotes and long quotes (Arial 10 pt)",
+      "description": "Institution mandates Arial 10 pt for footnotes and long direct quotes.",
+      "sourceRef": "University Guide §2.2",
+      "severity": "error",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "zoneTypography",
+        "zones": ["footnote", "longQuote"],
+        "allowedFontFamilies": ["Arial"],
+        "fontSizePt": { "exact": 10.0 },
+        "allowInlineEmphasis": true
+      }
+    },
+    {
+      "id": "abnt.academic-2023.layout.body_paragraph",
+      "domain": "layout",
+      "title": "University body indent (1.25 cm)",
+      "description": "Justify body paragraphs with 1.5 spacing and 1.25 cm first-line indent.",
+      "sourceRef": "University Guide §3.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "subtitle", "longQuote", "footnote", "references", "abstract", "keywords", "caption", "tableHeader", "tableCell", "header", "footer"]
+      },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "allowedAlignments": ["justify"],
+        "lineSpacing": { "multiple": 1.5 },
+        "indentFirstLine": { "exact": "1.25 cm" }
+      }
+    },
+    {
+      "id": "abnt.academic-2023.layout.long_quote",
+      "domain": "layout",
+      "title": "University long quote indent (error)",
+      "description": "Direct quotations longer than three lines must use 4 cm left indent, single spacing, and no outer quotes.",
+      "sourceRef": "University Guide §4.2",
+      "severity": "error",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": { "zones": ["longQuote"] },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "indentLeft": { "exact": "4 cm" },
+        "lineSpacing": { "multiple": 1.0 },
+        "forbidOuterQuotes": true
+      }
+    }
+  ]
+}

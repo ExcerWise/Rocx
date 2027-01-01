@@ -107,6 +107,9 @@ class ProFlavorIntegrationTest {
             lockedWatermark = "INTERNAL",
             mandatoryTemplatePath = null,
             requireAuditLogging = true,
+            lockManagedCompliancePacks = true,
+            blockUserCompliancePacks = true,
+            managedCompliancePackPaths = listOf("/data/managed/corp.json"),
         )
         var registerCount = 0
         var unregisterCount = 0

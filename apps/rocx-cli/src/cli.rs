@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use rocx_api::{
-    AuthorIdentity, ConnectOptions, ConvertFormat, Locale, MailMergeOutputMode, MarkupViewMode,
-    PageSize, PathSandbox, RetryTier, TemplateOpenMode, WordCountMethod,
+    AuthorIdentity, ComplianceDomain, ConnectOptions, ConvertFormat, Locale, MailMergeOutputMode,
+    MarkupViewMode, PageSize, PathSandbox, RetryTier, TemplateOpenMode, WordCountMethod,
 };
 use thiserror::Error;
 
@@ -25,10 +25,37 @@ USAGE:
   rocx-cli --version | -V
 
 SUBCOMMANDS:
+  compliance  List, export, validate, or check compliance rule packs
   convert     Convert between .docx, .dotx, .md, .odt, .fodt, .hwpx, .rtf, .txt, .html, .epub, and .pdf
   inspect     Inspect document summary, text, paragraphs, tables, outline, or selection
   mail-merge  Execute offline mail merge against a local CSV/JSON dataset
   run         Execute a bounded JSON command script";
+
+const COMPLIANCE_HELP: &str = "\
+USAGE:
+  rocx-cli compliance list [OPTIONS]
+  rocx-cli compliance export <pack-id> [--out <file>] [OPTIONS]
+  rocx-cli compliance validate <pack.json> [--sample-text <text>] [--sample-lang <tag>] [OPTIONS]
+  rocx-cli compliance check [<file> | --from-template [<dotx>] | --connect <host:port|port>] [OPTIONS]
+
+OPTIONS:
+  --out <file>                          Output file path for `export`
+  --sample-text <text>                  Dry-run sample text for `validate`
+  --sample-lang <tag>                   BCP-47 language tag for `--sample-text`
+  --pack <path>                         Install a compliance JSON pack before `check` (repeatable)
+  --enable-pack <id>                    Enable an opt-in compliance pack before `check` (repeatable)
+  --domain <writing|orthography|typography|layout|structure>  Filter `check` by domain
+  --profile-dir <dir>                   Profile root override
+  --instance <id>                       Control instance identifier
+  --key-hex <hex>                       Explicit 64-hex control key
+  --locale <tag>                        UI locale tag
+  --author <name>                       Reviewer author display name
+  --sandbox-tier <standard|elevated>    OS sandbox resource tier (default: standard)
+  --skip-embedded-media                 Skip decoding embedded images, SVGs, and fonts
+  --automation-read-root <dir>          Confined read root (repeatable)
+  --automation-write-root <dir>         Confined write root (repeatable)
+  --automation-confined                 Activate path confinement
+  --json                                Emit JSON output to stdout";
 
 const CONVERT_HELP: &str = "\
 USAGE:
@@ -146,6 +173,8 @@ pub enum CliError {
 pub enum HelpTopic {
     /// Top-level `rocx-cli` usage.
     Global,
+    /// Usage for `rocx-cli compliance`.
+    Compliance,
     /// Usage for `rocx-cli convert`.
     Convert,
     /// Usage for `rocx-cli inspect`.
@@ -349,9 +378,62 @@ pub struct MailMergeArgs {
     pub json: bool,
 }
 
+/// Action requested under `rocx-cli compliance`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComplianceAction {
+    /// List installed compliance packs.
+    List,
+    /// Export a compliance pack JSON definition by pack ID.
+    Export {
+        /// Pack identifier (or BCP-47 language tag).
+        pack_id: String,
+        /// Optional destination file path.
+        out: Option<PathBuf>,
+    },
+    /// Validate a compliance pack JSON file with optional dry-run sample text.
+    Validate {
+        /// Path to the compliance pack JSON file.
+        path: PathBuf,
+        /// Optional sample text for dry-run rule evaluation.
+        sample_text: Option<String>,
+        /// Optional BCP-47 language tag for `sample_text`.
+        sample_lang: Option<String>,
+    },
+    /// Run compliance checks against a document or live window.
+    Check {
+        /// Additional compliance pack JSON files to install before checking.
+        packs: Vec<PathBuf>,
+        /// Opt-in pack IDs to enable before checking.
+        enable_packs: Vec<String>,
+        /// Optional domain filter.
+        domain: Option<ComplianceDomain>,
+    },
+}
+
+/// Parsed arguments for `rocx-cli compliance`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComplianceArgs {
+    /// Requested compliance sub-action.
+    pub action: ComplianceAction,
+    /// Document or live connection target.
+    pub target: TargetSpec,
+    /// Optional per-user profile root override.
+    pub profile_dir: Option<PathBuf>,
+    /// Optional UI localization catalog override.
+    pub locale: Option<Locale>,
+    /// Optional reviewer identity override.
+    pub author: Option<AuthorIdentity>,
+    /// Path confinement configuration.
+    pub sandbox: SandboxFlags,
+    /// Emit machine-readable JSON output on stdout.
+    pub json: bool,
+}
+
 /// Top-level parsed `rocx-cli` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
+    /// List, export, validate, or check compliance rule packs.
+    Compliance(Box<ComplianceArgs>),
     /// Convert a document across supported formats.
     Convert(Box<ConvertArgs>),
     /// Inspect document structure, text, or live selection.
@@ -366,6 +448,7 @@ pub enum CliCommand {
     Version,
 }
 
+mod compliance_flag;
 mod mail_merge_flag;
 pub use self::mail_merge_flag::{
     help_text, parse_cli_args, parse_connect_target, validate_control_instance_id, version_text,

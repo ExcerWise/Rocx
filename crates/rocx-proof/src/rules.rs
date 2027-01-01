@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use rocx_contracts::{ComplianceDomain, NodeId};
+use rocx_contracts::{ComplianceDomain, ComplianceFixAction, ComplianceSeverity, NodeId};
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -33,13 +33,26 @@ pub enum ProofSeverity {
     Suggestion = 2,
 }
 
+impl From<ComplianceSeverity> for ProofSeverity {
+    fn from(value: ComplianceSeverity) -> Self {
+        match value {
+            ComplianceSeverity::Error => Self::Error,
+            ComplianceSeverity::Warning => Self::Warning,
+            ComplianceSeverity::Suggestion => Self::Suggestion,
+        }
+    }
+}
+
 /// Metadata attached to [`ProofSpan`] when emitted by a compliance rule package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComplianceSpanMeta {
-    /// Compliance rule domain (`writing`, `orthography`, or `typography`).
+    /// Identifier of the compliance pack that emitted this diagnostic.
+    #[serde(default)]
+    pub pack_id: String,
+    /// Compliance rule domain (`writing`, `orthography`, `typography`, `layout`, or `structure`).
     pub domain: ComplianceDomain,
-    /// Canonical BCP-47 language tag of the rule package that matched.
+    /// Canonical BCP-47 language tag of the rule package that matched (or `"*"`).
     pub language: String,
     /// Human-readable rule title (e.g. `"Typographic Quotation Marks"`).
     pub rule_title: String,
@@ -49,6 +62,9 @@ pub struct ComplianceSpanMeta {
     pub occurrence_hash: u64,
     /// Whether batch "Correct All Safe" may apply this rule automatically.
     pub auto_fix_safe: bool,
+    /// Optional structured auto-fix action for text, formatting, paragraph, or page-setup fixes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_action: Option<ComplianceFixAction>,
 }
 
 /// Diagnostic span anchored to paragraph UTF-16 code-unit coordinates.

@@ -13,6 +13,11 @@ on:
         required: false
         default: false
         type: boolean
+      draft:
+        description: 'Create release as a draft instead of publishing immediately'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -156,6 +161,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ steps.resolve.outputs.version }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
         run: |
           set -euo pipefail
           TAG="v${RELEASE_VERSION}-windows"
@@ -187,14 +193,22 @@ jobs:
               ;;
             draft)
               gh release upload "$TAG" release-assets/* --clobber
+              edit_args=(--title "$TITLE" --notes-file release-notes.md)
               if [ "$INPUT_PRERELEASE" = "true" ]; then
-                gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --prerelease
+                edit_args+=(--prerelease)
               else
-                gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --prerelease=false
+                edit_args+=(--prerelease=false)
               fi
+              if [ "$INPUT_DRAFT" != "true" ]; then
+                edit_args+=(--draft=false)
+              fi
+              gh release edit "$TAG" "${edit_args[@]}"
               ;;
             none)
-              create_args=(--draft --target "$GITHUB_SHA" --title "$TITLE" --notes-file release-notes.md)
+              create_args=(--target "$GITHUB_SHA" --title "$TITLE" --notes-file release-notes.md)
+              if [ "$INPUT_DRAFT" = "true" ]; then
+                create_args+=(--draft)
+              fi
               if [ "$INPUT_PRERELEASE" = "true" ]; then
                 create_args+=(--prerelease)
               fi

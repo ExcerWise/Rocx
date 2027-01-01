@@ -439,7 +439,7 @@ pub(super) fn default_open_dir_for_kind(
             let dir = state.profile.dictionaries_dir();
             dir.is_dir().then_some(dir)
         }
-        FileDialogKind::InstallCompliancePack => {
+        FileDialogKind::InstallCompliancePack | FileDialogKind::ExportCompliancePack => {
             let dir = state.profile.compliance_dir();
             dir.is_dir().then_some(dir)
         }
@@ -481,6 +481,7 @@ pub(super) fn open_dialog_title(kind: FileDialogKind, cat: &rocx_i18n::Catalog) 
         FileDialogKind::InstallCompliancePack => {
             "Select Compliance Rule Package (.json)".to_owned()
         }
+        FileDialogKind::ExportCompliancePack => cat.translate("compliance.exportPack"),
         FileDialogKind::ImportEditionLicense => "Select License File (.rocxlic)".to_owned(),
         _ => "Choose File".to_owned(),
     }

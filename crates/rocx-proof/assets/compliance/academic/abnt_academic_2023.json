@@ -1,0 +1,307 @@
+{
+  "schemaVersion": 2,
+  "id": "abnt.academic-2023",
+  "name": "ABNT Academic (NBR 14724 / 10520:2023)",
+  "description": "Brazilian academic thesis and monograph formatting, citation, reference, heading, and abstract rules (ABNT NBR 14724, NBR 10520:2023, NBR 6023:2018, NBR 6024, NBR 6028:2021).",
+  "language": "pt-BR",
+  "mode": "additive",
+  "enabledByDefault": false,
+  "version": "1.0.0",
+  "sources": [
+    "ABNT NBR 14724:2011 (Informação e documentação — Trabalhos acadêmicos)",
+    "ABNT NBR 10520:2023 (Informação e documentação — Citações em documentos)",
+    "ABNT NBR 6023:2018 (Informação e documentação — Referências)",
+    "ABNT NBR 6024:2012 (Numeração progressiva das seções)",
+    "ABNT NBR 6028:2021 (Resumo, resenha e recensão)"
+  ],
+  "zones": {
+    "abstract": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)RESUMO\\s*$",
+      "endParagraphRegex": "^(?i)Palavras-chave:"
+    },
+    "keywords": {
+      "kind": "paragraphPredicate",
+      "textRegex": "^(?i)Palavras-chave:"
+    },
+    "references": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)REFER[ÊE]NCIAS\\s*$"
+    },
+    "longQuote": {
+      "kind": "paragraphPredicate",
+      "stories": ["body"],
+      "styleIds": ["Quote", "IntenseQuote", "Citação", "CitacaoLonga"],
+      "minLines": 4
+    }
+  },
+  "rules": [
+    {
+      "id": "abnt.academic-2023.layout.page_setup",
+      "domain": "layout",
+      "title": "ABNT page setup and margins",
+      "description": "Use A4 paper with 3 cm top/left and 2 cm bottom/right margins, and right-aligned header pagination.",
+      "sourceRef": "ABNT NBR 14724 §5.1–§5.3",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pageSetup",
+        "paper": "A4",
+        "margins": {
+          "top": "3 cm",
+          "left": "3 cm",
+          "bottom": "2 cm",
+          "right": "2 cm"
+        },
+        "pageNumbering": {
+          "location": "header",
+          "alignment": "right"
+        }
+      }
+    },
+    {
+      "id": "abnt.academic-2023.layout.body_paragraph",
+      "domain": "layout",
+      "title": "ABNT body alignment and spacing",
+      "description": "Body text should be justified with 1.5 line spacing.",
+      "sourceRef": "ABNT NBR 14724 §5.2",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "subtitle", "longQuote", "footnote", "references", "abstract", "keywords", "caption", "tableHeader", "tableCell", "header", "footer"]
+      },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "allowedAlignments": ["justify"],
+        "lineSpacing": { "multiple": 1.5 }
+      }
+    },
+    {
+      "id": "abnt.academic-2023.layout.body_typography",
+      "domain": "layout",
+      "title": "ABNT body font and size",
+      "description": "Use Arial or Times New Roman at 12 pt for body text (allowing short inline emphasis).",
+      "sourceRef": "ABNT NBR 14724 §5.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "subtitle", "longQuote", "footnote", "references", "caption", "header", "footer"]
+      },
+      "matcher": {
+        "kind": "zoneTypography",
+        "allowedFontFamilies": ["Arial", "Times New Roman"],
+        "fontSizePt": { "exact": 12.0 },
+        "allowInlineEmphasis": true
+      }
+    },
+    {
+      "id": "abnt.academic-2023.layout.secondary_typography",
+      "domain": "layout",
+      "title": "ABNT smaller font for footnotes and long quotes",
+      "description": "Use 10 pt font size in footnotes and direct quotations longer than three lines.",
+      "sourceRef": "ABNT NBR 14724 §5.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "zoneTypography",
+        "zones": ["footnote", "longQuote"],
+        "fontSizePt": { "exact": 10.0 },
+        "allowInlineEmphasis": true
+      }
+    },
+    {
+      "id": "abnt.academic-2023.orthography.citation_title_case",
+      "domain": "orthography",
+      "title": "NBR 10520:2023 author surname casing",
+      "description": "In parenthetical citations, person surnames use initial capitalization (e.g. (Silva, 2023)) instead of ALL CAPS.",
+      "sourceRef": "ABNT NBR 10520:2023 §6.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "scope": { "excludeZones": ["references"] },
+      "excludePatterns": [
+        "\\((ABNT|IBGE|ONU|OMS|MEC|CNPq|CAPES|UNESCO|ISO|INMETRO),"
+      ],
+      "matcher": {
+        "kind": "pattern",
+        "regex": "\\(([A-ZÀ-Ý]{3,}),\\s*(\\d{4})"
+      }
+    },
+    {
+      "id": "abnt.academic-2023.typography.italic_latin",
+      "domain": "typography",
+      "title": "Italicize Latin expressions (et al., apud, sic)",
+      "description": "Foreign Latin citation abbreviations should be formatted in italics.",
+      "sourceRef": "ABNT NBR 10520:2023 §6.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "runFormat",
+        "pattern": "\\b(?:et\\s+al\\.|apud|sic)\\b",
+        "isRegex": true,
+        "caseInsensitive": true,
+        "requireItalic": true
+      }
+    },
+    {
+      "id": "abnt.academic-2023.typography.page_locator",
+      "domain": "typography",
+      "title": "Use p. locator instead of pág.",
+      "description": "ABNT NBR 10520:2023 prescribes 'p.' for page citations.",
+      "sourceRef": "ABNT NBR 10520:2023 §6.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pattern",
+        "regex": "\\bpág\\.\\s*(\\d+)",
+        "replacements": ["p. $1"],
+        "caseInsensitive": true
+      }
+    },
+    {
+      "id": "abnt.academic-2023.layout.long_quote",
+      "domain": "layout",
+      "title": "ABNT long direct quotation (> 3 lines)",
+      "description": "Direct quotations longer than three lines require 4 cm left indent, single line spacing, and no outer quotation marks.",
+      "sourceRef": "ABNT NBR 10520:2023 §7.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": { "zones": ["longQuote"] },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "indentLeft": { "exact": "4 cm" },
+        "lineSpacing": { "multiple": 1.0 },
+        "forbidOuterQuotes": true
+      }
+    },
+    {
+      "id": "abnt.academic-2023.layout.references_format",
+      "domain": "layout",
+      "title": "NBR 6023 reference alignment and spacing",
+      "description": "References must be left-aligned, single-spaced, and separated by one blank line (or equivalent spacing).",
+      "sourceRef": "ABNT NBR 6023:2018 §6",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": { "zones": ["references"] },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "allowedAlignments": ["left"],
+        "lineSpacing": { "multiple": 1.0 },
+        "requireBlankLineBetweenEntries": true
+      }
+    },
+    {
+      "id": "abnt.academic-2023.orthography.month_maio",
+      "domain": "orthography",
+      "title": "Do not abbreviate maio in access dates",
+      "description": "In Portuguese bibliographic references, 'maio' is written in full without a period.",
+      "sourceRef": "ABNT NBR 6023:2018 §8.11",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pattern",
+        "regex": "(?i)(Acesso\\s+em:\\s*\\d{1,2}\\s+)maio\\.",
+        "replacements": ["${1}maio"]
+      }
+    },
+    {
+      "id": "abnt.academic-2023.typography.url_angle_brackets",
+      "domain": "typography",
+      "title": "Remove angle brackets around URLs",
+      "description": "NBR 6023:2018 removed angle brackets (<...>) around electronic addresses.",
+      "sourceRef": "ABNT NBR 6023:2018 §8.11",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pattern",
+        "regex": "<(https?://[^>]+)>",
+        "replacements": ["$1"]
+      }
+    },
+    {
+      "id": "abnt.academic-2023.structure.reference_emphasis",
+      "domain": "structure",
+      "title": "Consistent title emphasis in references",
+      "description": "Use one consistent emphasis style (bold, italic, or underline) across all reference entries.",
+      "sourceRef": "ABNT NBR 6023:2018 §6",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "crossReference",
+        "mode": "consistentEmphasisInZone",
+        "zone": "references"
+      }
+    },
+    {
+      "id": "abnt.academic-2023.structure.citation_crossref",
+      "domain": "structure",
+      "title": "Citations match reference list",
+      "description": "Every cited author should appear in REFERÊNCIAS and every listed reference should be cited.",
+      "sourceRef": "ABNT NBR 6023:2018 / NBR 10520:2023",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "crossReference",
+        "mode": "citationToBibliography",
+        "bibliographyZone": "references",
+        "citationRegex": "\\(([A-Za-zÀ-ÿ]+),\\s*\\d{4}\\)",
+        "entryKeyRegex": "^([A-Za-zÀ-ÿ]+),"
+      }
+    },
+    {
+      "id": "abnt.academic-2023.structure.headings",
+      "domain": "structure",
+      "title": "NBR 6024 progressive headings",
+      "description": "Use progressive decimal section numbering without trailing dots or skipped levels, and include REFERÊNCIAS.",
+      "sourceRef": "ABNT NBR 6024:2012",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "documentStructure",
+        "requiredZones": [
+          { "zone": "references", "required": true, "ordered": true }
+        ],
+        "headingNumbering": {
+          "progressiveDecimal": true,
+          "forbidTrailingDot": true,
+          "forbidSkippedLevels": true,
+          "unnumberedZones": ["abstract", "references"]
+        }
+      }
+    },
+    {
+      "id": "abnt.academic-2023.structure.abstract_metrics",
+      "domain": "structure",
+      "title": "NBR 6028:2021 abstract requirements",
+      "description": "Academic abstracts should be a single paragraph of 150–500 words without citations, tables, images, or formulas, followed by keywords.",
+      "sourceRef": "ABNT NBR 6028:2021 §3.1–§3.2",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "zoneMetrics",
+        "zone": "abstract",
+        "maxParagraphs": 1,
+        "minWords": 150,
+        "maxWords": 500,
+        "forbidElements": ["citation", "table", "image", "equation"],
+        "requireFollowedByZone": "keywords"
+      }
+    }
+  ]
+}

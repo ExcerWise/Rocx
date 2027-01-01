@@ -113,6 +113,32 @@ Direct Zotero integration supports both the Zotero 7/8 Local Desktop HTTP API (`
 - API keys are stored only in owner-only `<profile>/zotero.key` on desktop (`0600` on Unix) or Android Keystore (`AES-256-GCM`) on Android 13+ tablets, or supplied via `ROCX_ZOTERO_API_KEY` for `rocx-cli`. Keys are never written to `settings.json`, `.workspace`, `.docx`, `.odt`, session snapshots, or audit logs.
 - `SessionPolicy::block_external_network` blocks Zotero Web API v3 traffic and non-loopback local endpoints (`BlockedByPolicy`), while embedded `itemData` refreshes remain available offline.
 
+## Compliance Rule Packs & Auditing
+
+Compliance packs (v1/v2 JSON) and document-level auditing enforce strict bounded linear-time execution and memory limits across desktop, CLI, and Android:
+
+| Scope | Limit | Constant |
+| --- | --- | --- |
+| Single compliance pack JSON payload | `512 KiB` | `MAX_COMPLIANCE_PACK_BYTES` |
+| Rules per compliance pack | `256` | `MAX_COMPLIANCE_RULES_PER_PACK` |
+| Installed user compliance packs | `64` | `MAX_INSTALLED_COMPLIANCE_PACKS` |
+| Read-only IT-managed compliance packs | `64` | `MAX_MANAGED_COMPLIANCE_PACKS` |
+| Custom declarative zones per pack | `32` | `MAX_COMPLIANCE_ZONES_PER_PACK` |
+| Aggregate `terminology` + `capitalization` terms per pack | `2,000` | `MAX_COMPLIANCE_TERMS_PER_PACK` |
+| Regex pattern UTF-8 byte length | `1,024` bytes | `MAX_COMPLIANCE_REGEX_PATTERN_BYTES` |
+| Compiled regular expressions per pack | `96` | `MAX_COMPLIANCE_REGEX_PER_PACK` |
+| Compiled regex NFA / DFA size | `256 KiB` each | `MAX_COMPLIANCE_REGEX_COMPILE_BYTES` / `MAX_COMPLIANCE_REGEX_DFA_BYTES` |
+| Matches per rule per paragraph | `128` | `MAX_COMPLIANCE_MATCHES_PER_RULE_PARAGRAPH` |
+| `excludePatterns` entries per rule | `16` | `MAX_COMPLIANCE_EXCLUDE_PATTERNS_PER_RULE` |
+| Paragraphs scanned in document-level audit | `50,000` | `MAX_DOCUMENT_COMPLIANCE_PARAGRAPHS` |
+| Total diagnostics returned by document-level audit | `5,000` | `MAX_DOCUMENT_COMPLIANCE_ISSUES` |
+| Session-ignored compliance occurrences | `4,096` | `MAX_IGNORED_COMPLIANCE_OCCURRENCES` |
+| Disabled / enabled compliance rule IDs | `512` each | `MAX_DISABLED_COMPLIANCE_RULES` / `MAX_ENABLED_COMPLIANCE_RULES` |
+| Disabled / enabled compliance pack IDs | `128` each | `MAX_DISABLED_COMPLIANCE_PACKS` / `MAX_ENABLED_COMPLIANCE_PACKS` |
+
+- Regexes execute via a linear-time finite automaton with zero backtracking.
+- Android MDM URI staging caps incoming downloads at `1 MiB` before the `512 KiB` compile-time check.
+
 ## Sandboxed Loader Resource Tiers
 
 All untrusted files are parsed inside an isolated `rocx-sandbox-worker` process before loading into memory:

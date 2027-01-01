@@ -148,6 +148,7 @@ pub(crate) struct ProofChunkSpec {
     pub(crate) text: String,
     pub(crate) lang: Option<Arc<str>>,
     pub(crate) no_proof: bool,
+    pub(crate) format: Option<rocx_proof::OwnedRunFormat>,
     pub(crate) logical_utf16_start: u32,
     pub(crate) logical_utf16_len: u32,
 }

@@ -325,8 +325,8 @@ fn verify_breaks_links_tables_and_save_sandbox(
 fn m19_api_client_proofing_hyphenation_and_thesaurus_facades() {
     use rocx_commands::{CommandRequest, EditorSession, SessionConfig};
     use rocx_contracts::{
-        CommandId, ComplianceConfig, ComplianceDomain, HyphenationAcrossPageRule,
-        HyphenationSettings, LanguageToolConfig, ProofRuleConfig, WordSpacingControl,
+        CommandId, HyphenationAcrossPageRule, HyphenationSettings, LanguageToolConfig,
+        ProofRuleConfig, WordSpacingControl,
     };
 
     let mut client = DocxClient::new_blank(ApiConfig::default()).expect("blank client");
@@ -497,6 +497,11 @@ fn m19_api_client_proofing_hyphenation_and_thesaurus_facades() {
             .text
             .starts_with("Joyful")
     );
+}
+
+#[test]
+fn m19_api_client_compliance_facades() {
+    use rocx_contracts::{ComplianceConfig, ComplianceDomain};
 
     let mut comp_client = DocxClient::new_blank(ApiConfig::default()).expect("blank");
     comp_client
@@ -508,7 +513,7 @@ fn m19_api_client_proofing_hyphenation_and_thesaurus_facades() {
     assert!(comp_report.summary.total >= 3);
     assert_eq!(
         comp_client.list_compliance_packs().expect("packs").len(),
-        18
+        26
     );
     let cfg_info = comp_client
         .get_compliance_config(Some("en-US"))
@@ -566,6 +571,37 @@ fn m19_api_client_proofing_hyphenation_and_thesaurus_facades() {
             .iter()
             .any(|i| i.rule_id == writing.rule_id)
     );
+
+    let mut next_cfg = cfg_info.config.clone();
+    next_cfg.check_layout = false;
+    next_cfg.check_structure = false;
+    next_cfg
+        .enabled_packs
+        .insert("abnt.academic-2023".to_owned());
+    comp_client
+        .set_compliance_config(&next_cfg)
+        .expect("set extended compliance config");
+    let updated_cfg = comp_client
+        .get_compliance_config(None)
+        .expect("updated config");
+    assert!(!updated_cfg.config.check_layout);
+    assert!(!updated_cfg.config.check_structure);
+    assert!(
+        updated_cfg
+            .config
+            .enabled_packs
+            .contains("abnt.academic-2023")
+    );
+
+    let exported = comp_client
+        .export_compliance_pack("abnt.academic-2023", None)
+        .expect("export_compliance_pack");
+    assert_eq!(exported.data["packId"], "abnt.academic-2023");
+    let exported_json = exported.data["json"].as_str().expect("exported json");
+    let validated = comp_client
+        .validate_compliance_pack_json(exported_json, None, None)
+        .expect("validate_compliance_pack_json");
+    assert_eq!(validated.data["valid"], true);
 
     let mut next_comp_cfg = cfg_info.config.clone();
     next_comp_cfg.check_writing = false;

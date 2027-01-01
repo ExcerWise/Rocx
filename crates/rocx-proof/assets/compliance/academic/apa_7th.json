@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 2,
+  "id": "apa.7th",
+  "name": "APA 7th Edition",
+  "description": "American Psychological Association 7th edition student and manuscript baseline.",
+  "language": "en-US",
+  "mode": "additive",
+  "enabledByDefault": false,
+  "version": "1.0.0",
+  "sources": [
+    "Publication Manual of the American Psychological Association (7th ed., 2020)"
+  ],
+  "zones": {
+    "abstract": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)Abstract\\s*$"
+    },
+    "references": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)References\\s*$"
+    },
+    "blockQuote": {
+      "kind": "paragraphPredicate",
+      "stories": ["body"],
+      "styleIds": ["Quote", "IntenseQuote", "BlockQuote"],
+      "minWords": 40
+    }
+  },
+  "rules": [
+    {
+      "id": "apa.7th.layout.margins",
+      "domain": "layout",
+      "title": "APA 1-inch margins",
+      "description": "Use 1 inch margins on all four sides.",
+      "sourceRef": "APA 7th §2.22",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pageSetup",
+        "margins": {
+          "top": "1 in",
+          "bottom": "1 in",
+          "left": "1 in",
+          "right": "1 in"
+        }
+      }
+    },
+    {
+      "id": "apa.7th.layout.body_paragraph",
+      "domain": "layout",
+      "title": "APA body spacing, alignment, and first-line indent",
+      "description": "Left-align body text, double-space lines, and indent first lines 0.5 in.",
+      "sourceRef": "APA 7th §2.21, §2.23–§2.24",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "subtitle", "references", "abstract", "blockQuote", "header", "footer", "footnote", "tableHeader", "tableCell"]
+      },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "allowedAlignments": ["left"],
+        "lineSpacing": { "multiple": 2.0 },
+        "indentFirstLine": { "exact": "0.5 in" }
+      }
+    },
+    {
+      "id": "apa.7th.layout.body_typography",
+      "domain": "layout",
+      "title": "APA approved font families and size",
+      "description": "Use Times New Roman, Calibri, Arial, or Georgia at 11–12 pt.",
+      "sourceRef": "APA 7th §2.19",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["footnote", "header", "footer"]
+      },
+      "matcher": {
+        "kind": "zoneTypography",
+        "allowedFontFamilies": ["Times New Roman", "Calibri", "Arial", "Georgia"],
+        "fontSizePt": { "min": 11.0, "max": 12.0 },
+        "allowInlineEmphasis": true
+      }
+    },
+    {
+      "id": "apa.7th.typography.et_al_italic",
+      "domain": "typography",
+      "title": "Italicize et al. only when required by style",
+      "description": "Check consistent inline styling for Latin scholarly abbreviations.",
+      "sourceRef": "APA 7th §6.22",
+      "severity": "suggestion",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "runFormat",
+        "pattern": "\\bet\\s+al\\.",
+        "isRegex": true,
+        "requireItalic": true
+      }
+    },
+    {
+      "id": "apa.7th.layout.block_quote",
+      "domain": "layout",
+      "title": "APA block quotation (≥ 40 words)",
+      "description": "Indent block quotations 0.5 in from the left margin without outer quotation marks.",
+      "sourceRef": "APA 7th §8.27",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": { "zones": ["blockQuote"] },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "indentLeft": { "exact": "0.5 in" },
+        "forbidOuterQuotes": true
+      }
+    },
+    {
+      "id": "apa.7th.layout.references_hanging",
+      "domain": "layout",
+      "title": "APA references hanging indent",
+      "description": "Format reference entries with a 0.5 in hanging indent.",
+      "sourceRef": "APA 7th §2.24",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": { "zones": ["references"] },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "indentHanging": { "exact": "0.5 in" }
+      }
+    },
+    {
+      "id": "apa.7th.structure.abstract_metrics",
+      "domain": "structure",
+      "title": "APA abstract length (150–250 words)",
+      "description": "Keep the abstract concise between 150 and 250 words.",
+      "sourceRef": "APA 7th §2.9",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "zoneMetrics",
+        "zone": "abstract",
+        "minWords": 150,
+        "maxWords": 250
+      }
+    },
+    {
+      "id": "apa.7th.structure.citation_crossref",
+      "domain": "structure",
+      "title": "APA citation and reference correspondence",
+      "description": "Ensure every in-text citation matches a References entry and vice versa.",
+      "sourceRef": "APA 7th §8.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "crossReference",
+        "mode": "citationToBibliography",
+        "bibliographyZone": "references",
+        "citationRegex": "\\(([A-Za-z]+),\\s*\\d{4}\\)",
+        "entryKeyRegex": "^([A-Za-z]+),"
+      }
+    }
+  ]
+}

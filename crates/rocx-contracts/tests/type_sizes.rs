@@ -3,7 +3,8 @@
 use std::mem::size_of;
 
 use rocx_contracts::{
-    AuthorColorIndex, DictionaryPackSource, DocumentViewMode, DuplexMode, GridConfig,
+    AuthorColorIndex, ComplianceAlignment, ComplianceDomain, CompliancePackMode,
+    ComplianceSeverity, DictionaryPackSource, DocumentViewMode, DuplexMode, GridConfig,
     HyphenationAcrossPageRule, MarkupViewMode, MergeConflictPolicy, PageSpreadMode, PrintColorMode,
     PrintCommentsMode, PrintPreviewGrid, RedactionStyle, RevisionDecoration, RevisionKind,
     RulerTabAlignment, UiThemePreference, VisualAidFlags, WordSpacingControl,
@@ -46,6 +47,10 @@ fn review_contract_type_size_budgets_hold_on_64_bit() {
     assert!(size_of::<VisualAidFlags>() <= 8);
     assert!(size_of::<HyphenationAcrossPageRule>() <= 1);
     assert!(size_of::<DictionaryPackSource>() <= 1);
+    assert!(size_of::<ComplianceDomain>() <= 1);
+    assert!(size_of::<ComplianceSeverity>() <= 1);
+    assert!(size_of::<CompliancePackMode>() <= 1);
+    assert!(size_of::<ComplianceAlignment>() <= 1);
     assert!(size_of::<WordSpacingControl>() <= 8);
     assert!(size_of::<MergeConflictPolicy>() <= 1);
     assert!(size_of::<RedactionStyle>() <= 1);

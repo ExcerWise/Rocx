@@ -19,7 +19,7 @@ use crate::grammar::{
 };
 use crate::hunspell::{CustomDictionary, DictionaryProvider, should_skip_token};
 use crate::hyphenation::{HyphenatorRegistry, LiangHyphenator};
-use crate::language::{LanguageTag, ProofRunInput};
+use crate::language::{LanguageTag, ProofRunInput, RunFormatSnapshot, StyledProofRunInput};
 use crate::languagetool::validate_languagetool_endpoint;
 use crate::limits::{
     MAX_IGNORED_COMPLIANCE_OCCURRENCES, MAX_PROOF_CACHE_ENTRIES, MAX_PROOF_PARAGRAPH_CHARS,
@@ -238,13 +238,15 @@ impl ProofEngine {
         &mut self,
         paragraph_id: NodeId,
         runs: &[ProofRunInput<'_>],
+        run_formats: &[Option<RunFormatSnapshot<'_>>],
+        cache_hash: u64,
+        overlay_hash: u64,
         include_suggestions: bool,
     ) -> Result<Arc<[ProofSpan]>, ProofError> {
         validate_paragraph_char_budget(runs)?;
 
-        let content_hash = hash_runs(runs);
         if let Some(cached_spans) =
-            self.get_cached_spans(paragraph_id, content_hash, include_suggestions)
+            self.get_cached_spans(paragraph_id, cache_hash, include_suggestions)
         {
             return Ok(cached_spans);
         }
@@ -256,10 +258,11 @@ impl ProofEngine {
         }
         self.run_rules(paragraph_id, runs, &flattened, &mut spans);
         let mut compliance_spans = Vec::new();
-        if self.compliance_config.enabled {
+        if self.compliance_config.enabled || self.compliance_registry.is_managed_locked() {
             self.compliance_registry.check_flattened_paragraph(
                 paragraph_id,
                 &flattened,
+                run_formats,
                 &self.compliance_config,
                 &self.ignored_compliance_occurrences,
                 &mut compliance_spans,
@@ -267,7 +270,7 @@ impl ProofEngine {
         }
         deduplicate_overlapped_legacy_spans(&mut spans, &compliance_spans);
         spans.extend(compliance_spans);
-        self.merge_languagetool_overlay(paragraph_id, content_hash, &mut spans);
+        self.merge_languagetool_overlay(paragraph_id, overlay_hash, &mut spans);
 
         spans.sort_by_key(|span| {
             (
@@ -282,7 +285,7 @@ impl ProofEngine {
         let result: Arc<[ProofSpan]> = Arc::from(spans);
         self.store_cache_entry(
             paragraph_id,
-            content_hash,
+            cache_hash,
             Arc::clone(&result),
             include_suggestions,
         );
@@ -527,6 +530,55 @@ fn check_with_unbalanced_leading_glottal(
 #[must_use]
 pub fn hash_paragraph_runs(runs: &[ProofRunInput<'_>]) -> u64 {
     hash_runs(runs)
+}
+
+/// Computes a deterministic content hash incorporating optional [`RunFormatSnapshot`] metadata.
+#[must_use]
+pub fn hash_styled_runs(runs: &[StyledProofRunInput<'_>]) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+    let mut hash = FNV_OFFSET;
+    let feed_bytes = |h: &mut u64, bytes: &[u8]| {
+        for &byte in bytes {
+            *h ^= u64::from(byte);
+            *h = h.wrapping_mul(FNV_PRIME);
+        }
+    };
+
+    feed_bytes(&mut hash, &(runs.len() as u64).to_le_bytes());
+    for run in runs {
+        feed_bytes(&mut hash, &(run.text.len() as u64).to_le_bytes());
+        feed_bytes(&mut hash, run.text.as_bytes());
+        let tag = LanguageTag::from_ooxml(run.lang);
+        feed_bytes(&mut hash, &(tag.as_str().len() as u64).to_le_bytes());
+        feed_bytes(&mut hash, tag.as_str().as_bytes());
+        feed_bytes(&mut hash, &[u8::from(run.no_proof)]);
+        if let Some(fmt) = run.format {
+            feed_bytes(&mut hash, &[1]);
+            let family = fmt.font_family.unwrap_or("");
+            feed_bytes(&mut hash, &(family.len() as u64).to_le_bytes());
+            feed_bytes(&mut hash, family.as_bytes());
+            feed_bytes(&mut hash, &fmt.font_size_pt.to_bits().to_le_bytes());
+            let flags = u8::from(fmt.bold)
+                | (u8::from(fmt.italic) << 1)
+                | (u8::from(fmt.underline) << 2)
+                | (u8::from(fmt.all_caps) << 3)
+                | (u8::from(fmt.small_caps) << 4)
+                | (u8::from(fmt.superscript) << 5)
+                | (u8::from(fmt.subscript) << 6);
+            feed_bytes(&mut hash, &[flags]);
+            if let Some(rgb) = fmt.color_rgb {
+                feed_bytes(&mut hash, &[1, rgb[0], rgb[1], rgb[2]]);
+            } else {
+                feed_bytes(&mut hash, &[0]);
+            }
+        } else {
+            feed_bytes(&mut hash, &[0]);
+        }
+    }
+
+    hash
 }
 
 fn hash_runs(runs: &[ProofRunInput<'_>]) -> u64 {

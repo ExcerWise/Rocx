@@ -822,12 +822,17 @@ pub fn remove_and_delete_user_thesaurus(
     }
 }
 
-/// Installs a user JSON compliance rule package into `session` and persists it into `<profile>/compliance/`.
+/// Installs a user JSON compliance rule package into `session` and persists it into `<profile>/compliance/<id>.json`.
 pub fn install_and_persist_user_compliance_pack(
     profile: &ProfilePaths,
     json_path: &Path,
     session: &mut EditorSession,
 ) -> Result<CompliancePackInfo, ProfileError> {
+    if session.policy().block_user_compliance_packs {
+        return Err(ProfileError::InvalidData(
+            "user compliance packs are blocked by enterprise policy".to_owned(),
+        ));
+    }
     let read_path = resolve_sandboxed_read_path(session.sandbox(), json_path)?;
     let bytes = read_bounded_required(&read_path, MAX_COMPLIANCE_PACK_BYTES)?;
     let raw_json = String::from_utf8(bytes).map_err(|_| {
@@ -836,11 +841,11 @@ pub fn install_and_persist_user_compliance_pack(
             json_path.display()
         ))
     })?;
-    let parsed = rocx_proof::parse_and_validate_pack(&raw_json)
+    let compiled = rocx_proof::parse_and_compile_pack(&raw_json)
         .map_err(|e| ProfileError::InvalidData(e.to_string()))?;
 
     let comp_dir = profile.compliance_dir();
-    let target_json = comp_dir.join(format!("{}.json", parsed.0.as_str()));
+    let target_json = comp_dir.join(format!("{}.json", compiled.pack.id));
     let write_json = resolve_sandboxed_write_path(session.sandbox(), &target_json)?;
     ensure_dir_no_symlink(&comp_dir)?;
     let backup = FileBackup::capture(&write_json, MAX_COMPLIANCE_PACK_BYTES)?;
@@ -858,42 +863,123 @@ pub fn install_and_persist_user_compliance_pack(
     }
 }
 
-/// Removes a user compliance rule package override from `session` and deletes `<profile>/compliance/<lang>.json` if present.
+/// Removes a user compliance rule package override from `session` and deletes its `<profile>/compliance/<id>.json`
+/// (or legacy `<lang>.json`) file if present.
+pub fn remove_and_delete_user_compliance_pack_by_id(
+    profile: &ProfilePaths,
+    pack_id: &str,
+    session: &mut EditorSession,
+) -> Result<bool, ProfileError> {
+    if session.policy().block_user_compliance_packs {
+        return Err(ProfileError::InvalidData(
+            "user compliance packs are blocked by enterprise policy".to_owned(),
+        ));
+    }
+    let pack = session
+        .proof()
+        .list_compliance_packs()
+        .into_iter()
+        .find(|p| p.id == pack_id);
+    let info = match pack {
+        None => return Ok(false),
+        Some(info) if info.source == DictionaryPackSource::Bundled => {
+            return Err(ProfileError::InvalidData(format!(
+                "cannot remove bundled compliance package '{}'",
+                info.id
+            )));
+        }
+        Some(info) if info.source == DictionaryPackSource::Managed || info.locked => {
+            return Err(ProfileError::InvalidData(format!(
+                "cannot remove managed compliance package '{}'",
+                info.id
+            )));
+        }
+        Some(info) => info,
+    };
+
+    let comp_dir = profile.compliance_dir();
+    reject_if_symlink(&comp_dir)?;
+    let cand_by_id = comp_dir.join(format!("{}.json", info.id));
+    let resolved_by_id = resolve_sandboxed_write_path(session.sandbox(), &cand_by_id)?;
+    let backup_id = FileBackup::capture(&resolved_by_id, MAX_COMPLIANCE_PACK_BYTES)?;
+    if backup_id.prev_bytes.is_some() {
+        std::fs::remove_file(&backup_id.path)?;
+    }
+
+    let mut backup_legacy = None;
+    if info.id != info.language {
+        let cand_legacy = comp_dir.join(format!("{}.json", info.language));
+        let resolved_legacy = resolve_sandboxed_write_path(session.sandbox(), &cand_legacy)?;
+        let cap = FileBackup::capture(&resolved_legacy, MAX_COMPLIANCE_PACK_BYTES)?;
+        let matches_id = cap.prev_bytes.as_deref().is_some_and(|bytes| {
+            std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|s| rocx_proof::parse_and_compile_pack(s).ok())
+                .is_some_and(|c| c.pack.id == info.id)
+        });
+        if matches_id {
+            std::fs::remove_file(&cap.path)?;
+            backup_legacy = Some(cap);
+        }
+    }
+
+    match session
+        .proof_mut()
+        .remove_user_compliance_pack_by_id(&info.id)
+    {
+        Ok(removed) => Ok(removed),
+        Err(err) => {
+            backup_id.rollback();
+            if let Some(b) = backup_legacy {
+                b.rollback();
+            }
+            Err(ProfileError::InvalidData(err.to_string()))
+        }
+    }
+}
+
+/// Removes a user compliance rule package override from `session` by language tag (legacy compatibility).
 pub fn remove_and_delete_user_compliance_pack(
     profile: &ProfilePaths,
     language: &LanguageTag,
     session: &mut EditorSession,
 ) -> Result<bool, ProfileError> {
-    let pack = session
+    let matching_id = session
         .proof()
         .list_compliance_packs()
         .into_iter()
-        .find(|p| p.language == language.as_str());
-    match pack {
-        None => return Ok(false),
-        Some(info) if info.source == DictionaryPackSource::Bundled => {
-            return Err(ProfileError::InvalidData(format!(
-                "cannot remove bundled compliance package '{}'",
-                language.as_str()
-            )));
-        }
-        Some(_) => {}
-    }
+        .find(|p| p.language == language.as_str() && p.source == DictionaryPackSource::User)
+        .or_else(|| {
+            session
+                .proof()
+                .list_compliance_packs()
+                .into_iter()
+                .find(|p| p.language == language.as_str())
+        })
+        .map(|p| p.id);
+    let Some(pack_id) = matching_id else {
+        return Ok(false);
+    };
+    remove_and_delete_user_compliance_pack_by_id(profile, &pack_id, session)
+}
 
-    let comp_dir = profile.compliance_dir();
-    reject_if_symlink(&comp_dir)?;
-    let cand_json = comp_dir.join(format!("{}.json", language.as_str()));
-    let resolved_json = resolve_sandboxed_write_path(session.sandbox(), &cand_json)?;
-    let backup = FileBackup::capture(&resolved_json, MAX_COMPLIANCE_PACK_BYTES)?;
-    if backup.prev_bytes.is_some() {
-        std::fs::remove_file(&backup.path)?;
+/// Exports an installed compliance rule package as pretty-printed JSON to `dest_path`.
+pub fn export_compliance_pack_to_file(
+    _profile: &ProfilePaths,
+    pack_id: &str,
+    dest_path: &Path,
+    session: &EditorSession,
+) -> Result<PathBuf, ProfileError> {
+    let raw_json = session
+        .proof()
+        .export_compliance_pack_json(pack_id)
+        .map_err(|e| ProfileError::InvalidData(e.to_string()))?;
+    let write_path = resolve_sandboxed_write_path(session.sandbox(), dest_path)?;
+    if let Some(parent) = write_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_dir_no_symlink(parent)?;
     }
-
-    match session.proof_mut().remove_user_compliance_pack(language) {
-        Ok(removed) => Ok(removed),
-        Err(err) => {
-            backup.rollback();
-            Err(ProfileError::InvalidData(err.to_string()))
-        }
-    }
+    write_atomic_via_sibling_temp(&write_path, raw_json.as_bytes())?;
+    Ok(write_path)
 }

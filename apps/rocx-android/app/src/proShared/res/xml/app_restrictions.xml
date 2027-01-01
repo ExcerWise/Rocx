@@ -38,4 +38,24 @@
         android:description="@string/mdm_require_audit_logging_description"
         android:restrictionType="bool"
         android:defaultValue="false" />
+
+    <restriction
+        android:key="lock_managed_compliance_packs"
+        android:title="@string/mdm_lock_managed_compliance_packs_title"
+        android:description="@string/mdm_lock_managed_compliance_packs_description"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+
+    <restriction
+        android:key="block_user_compliance_packs"
+        android:title="@string/mdm_block_user_compliance_packs_title"
+        android:description="@string/mdm_block_user_compliance_packs_description"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+
+    <restriction
+        android:key="managed_compliance_pack_uris"
+        android:title="@string/mdm_managed_compliance_pack_uris_title"
+        android:description="@string/mdm_managed_compliance_pack_uris_description"
+        android:restrictionType="string" />
 </restrictions>

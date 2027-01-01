@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 2,
+  "id": "nf.academic",
+  "name": "NF Z 44-005 French Academic",
+  "description": "French academic thesis and article baseline following NF Z 44-005 citation and layout conventions.",
+  "language": "fr-FR",
+  "mode": "additive",
+  "enabledByDefault": false,
+  "version": "1.0.0",
+  "sources": [
+    "AFNOR NF Z 44-005 (Références bibliographiques)"
+  ],
+  "zones": {
+    "abstract": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)R[ée]sum[ée]\\s*$",
+      "endParagraphRegex": "^(?i)Mots-cl[ée]s\\s*:"
+    },
+    "keywords": {
+      "kind": "paragraphPredicate",
+      "textRegex": "^(?i)Mots-cl[ée]s\\s*:"
+    },
+    "references": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)Bibliographie\\s*$"
+    }
+  },
+  "rules": [
+    {
+      "id": "nf.academic.layout.page_a4",
+      "domain": "layout",
+      "title": "ISO A4 page size",
+      "description": "Use ISO A4 paper dimensions.",
+      "sourceRef": "French Academic Guide",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pageSetup",
+        "paper": "A4"
+      }
+    },
+    {
+      "id": "nf.academic.layout.body_spacing",
+      "domain": "layout",
+      "title": "1.5 body line spacing",
+      "description": "Use 1.5 line spacing across main body text.",
+      "sourceRef": "French Academic Guide",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "footnote", "references", "header", "footer"]
+      },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "lineSpacing": { "multiple": 1.5 }
+      }
+    },
+    {
+      "id": "nf.academic.typography.italic_latin",
+      "domain": "typography",
+      "title": "Italicize Latin abbreviations (et al., op. cit., ibid.)",
+      "description": "Latin scholarly expressions should appear in italics.",
+      "sourceRef": "NF Z 44-005 / Lexique des règles typographiques",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "runFormat",
+        "pattern": "\\b(?:et\\s+al\\.|op\\.\\s*cit\\.|ibid\\.)",
+        "isRegex": true,
+        "caseInsensitive": true,
+        "requireItalic": true
+      }
+    },
+    {
+      "id": "nf.academic.structure.abstract_metrics",
+      "domain": "structure",
+      "title": "Résumé length and keywords",
+      "description": "Keep Résumé concise (1 paragraph, 100–300 words) followed by Mots-clés.",
+      "sourceRef": "French Academic Guide",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "zoneMetrics",
+        "zone": "abstract",
+        "maxParagraphs": 1,
+        "minWords": 100,
+        "maxWords": 300,
+        "requireFollowedByZone": "keywords"
+      }
+    },
+    {
+      "id": "nf.academic.structure.citation_crossref",
+      "domain": "structure",
+      "title": "Citations match Bibliographie",
+      "description": "Verify cited authors match entries inside Bibliographie.",
+      "sourceRef": "NF Z 44-005",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "crossReference",
+        "mode": "citationToBibliography",
+        "bibliographyZone": "references",
+        "citationRegex": "\\(([A-Za-zÀ-ÿ]+),\\s*\\d{4}\\)",
+        "entryKeyRegex": "^([A-Za-zÀ-ÿ]+),"
+      }
+    }
+  ]
+}

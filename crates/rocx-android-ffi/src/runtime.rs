@@ -1,7 +1,7 @@
 //! UniFFI application runtime entrypoint managing profile, codecs, fonts, sandbox, and policies.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rocx_app_core::edition::{EditionActionContext, EditionHooks};
@@ -12,6 +12,10 @@ use rocx_commands::{
 use rocx_fonts::{DiscoveryMode, FontRegistry};
 use rocx_i18n::Locale;
 use rocx_io::FormatRegistry;
+use rocx_proof::{
+    CompiledCompliancePack, MAX_COMPLIANCE_PACK_BYTES, MAX_MANAGED_COMPLIANCE_PACKS,
+    parse_and_compile_pack,
+};
 use rocx_sandbox::{SandboxPolicy, SandboxedDocumentLoader};
 
 use crate::document::AndroidDocumentHandle;
@@ -57,6 +61,7 @@ pub struct AndroidEditionBadge {
 
 struct RuntimeMutableState {
     policy: SessionPolicy,
+    managed_compliance_pack_paths: Vec<PathBuf>,
     audit_sink: Option<Arc<dyn AuditSink>>,
 }
 
@@ -102,6 +107,7 @@ impl AndroidAppRuntime {
             .lock()
             .map_err(|_| AndroidFfiError::internal("runtime state mutex poisoned"))?;
         guard.policy = policy.to_session_policy();
+        guard.managed_compliance_pack_paths = policy.normalized_managed_compliance_paths();
         Ok(())
     }
 
@@ -376,6 +382,7 @@ impl AndroidAppRuntime {
             loader: Arc::new(loader),
             state: Mutex::new(RuntimeMutableState {
                 policy: SessionPolicy::default(),
+                managed_compliance_pack_paths: Vec::new(),
                 audit_sink: adapted_sink,
             }),
         })
@@ -414,12 +421,29 @@ impl AndroidAppRuntime {
             .extend(guard.policy.disabled_export_formats.iter().cloned());
         effective.block_external_network |= guard.policy.block_external_network;
         effective.require_audit_logging |= guard.policy.require_audit_logging;
+        effective.lock_managed_compliance |= guard.policy.lock_managed_compliance;
+        effective.block_user_compliance_packs |= guard.policy.block_user_compliance_packs;
         effective.locked_watermark = effective
             .locked_watermark
             .or_else(|| guard.policy.locked_watermark.clone());
         effective.mandatory_template_path = effective
             .mandatory_template_path
             .or_else(|| guard.policy.mandatory_template_path.clone());
+        let managed_paths = guard.managed_compliance_pack_paths.clone();
+        drop(guard);
+
+        if !effective.block_user_compliance_packs {
+            let _ = session
+                .proof_mut()
+                .load_user_compliance_packs_from_dir(&self.profile.compliance_dir());
+        }
+        let managed_dir = self.profile.root().join("managed").join("compliance");
+        let managed_packs = collect_managed_compliance_packs(&managed_dir, &managed_paths);
+        if !managed_packs.is_empty() {
+            let _ = session
+                .proof_mut()
+                .set_managed_compliance_packs(managed_packs);
+        }
         session.set_policy(effective);
         Ok(())
     }
@@ -445,6 +469,61 @@ impl AndroidAppRuntime {
         }
         Ok(())
     }
+}
+
+fn read_and_compile_managed_pack(path: &Path) -> Option<CompiledCompliancePack> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink()
+        || !meta.is_file()
+        || meta.len() > MAX_COMPLIANCE_PACK_BYTES as u64
+    {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() > MAX_COMPLIANCE_PACK_BYTES {
+        return None;
+    }
+    let raw = String::from_utf8(bytes).ok()?;
+    parse_and_compile_pack(&raw).ok()
+}
+
+fn collect_managed_compliance_packs(
+    managed_dir: &Path,
+    explicit_paths: &[PathBuf],
+) -> Vec<CompiledCompliancePack> {
+    let mut by_id: BTreeMap<String, CompiledCompliancePack> = BTreeMap::new();
+    if let Ok(meta) = std::fs::symlink_metadata(managed_dir)
+        && !meta.file_type().is_symlink()
+        && meta.is_dir()
+        && let Ok(entries) = std::fs::read_dir(managed_dir)
+    {
+        let mut json_files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            })
+            .collect();
+        json_files.sort();
+        for path in json_files {
+            if by_id.len() >= MAX_MANAGED_COMPLIANCE_PACKS {
+                break;
+            }
+            if let Some(compiled) = read_and_compile_managed_pack(&path) {
+                by_id.insert(compiled.pack.id.clone(), compiled);
+            }
+        }
+    }
+    for path in explicit_paths {
+        if let Some(compiled) = read_and_compile_managed_pack(path)
+            && (by_id.contains_key(&compiled.pack.id) || by_id.len() < MAX_MANAGED_COMPLIANCE_PACKS)
+        {
+            by_id.insert(compiled.pack.id.clone(), compiled);
+        }
+    }
+    by_id.into_values().collect()
 }
 
 fn map_edition_action_error(detail: String) -> AndroidFfiError {

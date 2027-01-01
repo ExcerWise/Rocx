@@ -1,9 +1,10 @@
 use super::{
-    AuthorIdentity, CONTROL_KEY_HEX_LEN, CONVERT_HELP, CliCommand, CliError, ConnectOptions,
-    ConvertArgs, ConvertBuilder, ConvertFormat, GLOBAL_HELP, HelpTopic, INSPECT_HELP, InspectStory,
-    Locale, MAIL_MERGE_HELP, MAX_CLI_ARGS, MAX_CONTROL_INSTANCE_LEN, MailMergeArgs,
-    MailMergeBuilder, MailMergeOutputMode, MarkupViewMode, PageSize, PathBuf, RUN_HELP, RetryTier,
-    RunArgs, RunBuilder, SandboxParseState, TemplateOpenMode, parse_inspect,
+    AuthorIdentity, COMPLIANCE_HELP, CONTROL_KEY_HEX_LEN, CONVERT_HELP, CliCommand, CliError,
+    ConnectOptions, ConvertArgs, ConvertBuilder, ConvertFormat, GLOBAL_HELP, HelpTopic,
+    INSPECT_HELP, InspectStory, Locale, MAIL_MERGE_HELP, MAX_CLI_ARGS, MAX_CONTROL_INSTANCE_LEN,
+    MailMergeArgs, MailMergeBuilder, MailMergeOutputMode, MarkupViewMode, PageSize, PathBuf,
+    RUN_HELP, RetryTier, RunArgs, RunBuilder, SandboxParseState, TemplateOpenMode, compliance_flag,
+    parse_inspect,
 };
 
 /// Validates `--instance` against path-traversal and unsafe characters.
@@ -104,6 +105,7 @@ pub(super) fn parse_nonzero_port(raw_port: &str) -> Result<u16, CliError> {
 pub const fn help_text(topic: HelpTopic) -> &'static str {
     match topic {
         HelpTopic::Global => GLOBAL_HELP,
+        HelpTopic::Compliance => COMPLIANCE_HELP,
         HelpTopic::Convert => CONVERT_HELP,
         HelpTopic::Inspect => INSPECT_HELP,
         HelpTopic::MailMerge => MAIL_MERGE_HELP,
@@ -157,12 +159,13 @@ where
                 )))
             }
         }
+        "compliance" => compliance_flag::parse_compliance(&tokens[1..]),
         "convert" => parse_convert(&tokens[1..]),
         "inspect" => parse_inspect(&tokens[1..]),
         "mail-merge" => parse_mail_merge(&tokens[1..]),
         "run" => parse_run(&tokens[1..]),
         unknown => Err(CliError::InvalidArgument(format!(
-            "unknown subcommand `{unknown}`; expected convert, inspect, mail-merge, or run"
+            "unknown subcommand `{unknown}`; expected compliance, convert, inspect, mail-merge, or run"
         ))),
     }
 }
@@ -171,6 +174,7 @@ pub(super) fn parse_global_help(rest: &[String]) -> Result<CliCommand, CliError>
     match rest {
         [] => Ok(CliCommand::Help(HelpTopic::Global)),
         [sub] => match sub.as_str() {
+            "compliance" => Ok(CliCommand::Help(HelpTopic::Compliance)),
             "convert" => Ok(CliCommand::Help(HelpTopic::Convert)),
             "inspect" => Ok(CliCommand::Help(HelpTopic::Inspect)),
             "mail-merge" => Ok(CliCommand::Help(HelpTopic::MailMerge)),

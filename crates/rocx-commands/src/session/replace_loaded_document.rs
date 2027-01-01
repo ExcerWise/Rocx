@@ -194,9 +194,35 @@ impl EditorSession {
         &self.policy
     }
 
-    /// Replaces the active [`SessionPolicy`] for this session.
+    /// Replaces the active [`SessionPolicy`] for this session and syncs managed compliance locks.
     pub fn set_policy(&mut self, policy: SessionPolicy) {
+        let lock = policy.lock_managed_compliance;
         self.policy = policy;
+        self.proof_mut().set_managed_compliance_locked(lock);
+    }
+
+    /// Records a `compliance_pack_changed` audit event (non-secret pack metadata only).
+    /// Fails closed when [`SessionPolicy::require_audit_logging`] is active and no durable sink confirms it.
+    pub(crate) fn record_compliance_audit_event(&self, detail: String) -> Result<(), CommandError> {
+        let kind = AuditEventKind::Custom("compliance_pack_changed".to_owned());
+        if !self.policy.require_audit_logging {
+            self.emit_audit_event(kind, detail);
+            return Ok(());
+        }
+        let failed = || {
+            CommandError::Engine(EngineError::SecurityViolation(
+                "required compliance audit could not be recorded".to_owned(),
+            ))
+        };
+        self.audit_sink
+            .as_ref()
+            .ok_or_else(failed)?
+            .record_required(&AuditEvent {
+                kind,
+                document_id: self.document_id.as_str().to_owned(),
+                detail,
+            })
+            .map_err(|_| failed())
     }
 
     /// Attaches or clears an [`AuditSink`] for this session.

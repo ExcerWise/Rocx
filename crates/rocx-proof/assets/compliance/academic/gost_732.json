@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 2,
+  "id": "gost.732",
+  "name": "GOST 7.32-2017 / GOST R 7.0.5",
+  "description": "Russian academic research report formatting, structure, and citation standards.",
+  "language": "ru-RU",
+  "mode": "additive",
+  "enabledByDefault": false,
+  "version": "1.0.0",
+  "sources": [
+    "GOST 7.32-2017 (Отчет о научно-исследовательской работе)",
+    "GOST R 7.0.5-2008 (Библиографическая ссылка)"
+  ],
+  "zones": {
+    "introduction": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)ВВЕДЕНИЕ\\s*$"
+    },
+    "conclusion": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)ЗАКЛЮЧЕНИЕ\\s*$"
+    },
+    "references": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)СПИСОК\\s+ИСПОЛЬЗОВАННЫХ\\s+ИСТОЧНИКОВ\\s*$"
+    }
+  },
+  "rules": [
+    {
+      "id": "gost.732.layout.page_setup",
+      "domain": "layout",
+      "title": "GOST A4 paper and margins",
+      "description": "Use A4 paper with 30 mm left, 15 mm right, and 20 mm top/bottom margins.",
+      "sourceRef": "GOST 7.32-2017 §6.1.2",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pageSetup",
+        "paper": "A4",
+        "margins": {
+          "left": "30 mm",
+          "right": "15 mm",
+          "top": "20 mm",
+          "bottom": "20 mm"
+        }
+      }
+    },
+    {
+      "id": "gost.732.layout.body_typography",
+      "domain": "layout",
+      "title": "GOST Times New Roman 12–14 pt body font",
+      "description": "Use Times New Roman at 12–14 pt (allowing inline emphasis).",
+      "sourceRef": "GOST 7.32-2017 §6.1.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["footnote", "tableCell", "tableHeader", "header", "footer"]
+      },
+      "matcher": {
+        "kind": "zoneTypography",
+        "allowedFontFamilies": ["Times New Roman"],
+        "fontSizePt": { "min": 12.0, "max": 14.0 },
+        "allowInlineEmphasis": true
+      }
+    },
+    {
+      "id": "gost.732.layout.body_paragraph",
+      "domain": "layout",
+      "title": "GOST body justification, spacing, and first-line indent",
+      "description": "Justify body text with 1.5 line spacing and 1.25 cm first-line indent.",
+      "sourceRef": "GOST 7.32-2017 §6.1.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "header", "footer", "tableCell", "tableHeader"]
+      },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "allowedAlignments": ["justify"],
+        "lineSpacing": { "multiple": 1.5 },
+        "indentFirstLine": { "exact": "1.25 cm" }
+      }
+    },
+    {
+      "id": "gost.732.structure.required_and_headings",
+      "domain": "structure",
+      "title": "GOST required sections and heading punctuation",
+      "description": "Include ВВЕДЕНИЕ, ЗАКЛЮЧЕНИЕ, and СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ; omit trailing periods on headings.",
+      "sourceRef": "GOST 7.32-2017 §5.1, §6.2",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "documentStructure",
+        "requiredZones": [
+          { "zone": "introduction", "required": true, "ordered": true },
+          { "zone": "conclusion", "required": true, "ordered": true },
+          { "zone": "references", "required": true, "ordered": true }
+        ],
+        "forbidTrailingPunctuationOnHeadings": ["."]
+      }
+    },
+    {
+      "id": "gost.732.structure.citation_crossref",
+      "domain": "structure",
+      "title": "Numeric citations match reference list",
+      "description": "Ensure numeric bracketed citations match numbered source entries.",
+      "sourceRef": "GOST R 7.0.5-2008",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "crossReference",
+        "mode": "citationToBibliography",
+        "bibliographyZone": "references",
+        "citationRegex": "\\[(\\d+)(?:,\\s*с\\.\\s*\\d+)?\\]",
+        "entryKeyRegex": "^(\\d+)\\."
+      }
+    }
+  ]
+}

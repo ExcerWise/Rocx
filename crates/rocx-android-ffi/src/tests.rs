@@ -234,6 +234,7 @@ fn runtime_policy_save_export_recovery_and_reopen_work() {
             locked_watermark: None,
             mandatory_template_path: None,
             require_audit_logging: true,
+            ..AndroidPolicyConfig::default()
         })
         .expect("apply policy");
 

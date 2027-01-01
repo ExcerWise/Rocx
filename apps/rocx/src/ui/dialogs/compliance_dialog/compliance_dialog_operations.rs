@@ -54,7 +54,7 @@ pub(super) fn reveal_selection_in_workspace(
 pub(in super::super) fn compliance_domain_filter_options(
     st: &ComplianceDialogState,
     cat: &Catalog,
-) -> [(Option<ComplianceDomain>, String); 4] {
+) -> [(Option<ComplianceDomain>, String); 6] {
     [
         (
             None,
@@ -88,26 +88,47 @@ pub(in super::super) fn compliance_domain_filter_options(
                 st.summary_typography
             ),
         ),
+        (
+            Some(ComplianceDomain::Layout),
+            format!(
+                "{} ({})",
+                cat.translate("compliance.domainLayout"),
+                st.summary_layout
+            ),
+        ),
+        (
+            Some(ComplianceDomain::Structure),
+            format!(
+                "{} ({})",
+                cat.translate("compliance.domainStructure"),
+                st.summary_structure
+            ),
+        ),
     ]
 }
 
 #[must_use]
 pub(in super::super) fn compliance_rule_pack_dropdown_options(
     packs: &[CompliancePackInfo],
-    selected_language: Option<&str>,
+    selected_pack_id: Option<&str>,
 ) -> (Vec<String>, Option<usize>) {
     let labels: Vec<String> = packs
         .iter()
         .map(|pack| {
-            if pack.source == DictionaryPackSource::Bundled {
-                pack.language.clone()
+            let base = if pack.name.trim().is_empty() {
+                pack.id.as_str()
             } else {
-                format!("{} *", pack.language)
-            }
+                pack.name.as_str()
+            };
+            let suffix = match pack.source {
+                DictionaryPackSource::Bundled => "",
+                DictionaryPackSource::User => " *",
+                DictionaryPackSource::Managed => " [M]",
+            };
+            format!("{base} ({}){suffix}", pack.language)
         })
         .collect();
-    let selected_idx =
-        selected_language.and_then(|lang| packs.iter().position(|p| p.language == lang));
+    let selected_idx = selected_pack_id.and_then(|id| packs.iter().position(|p| p.id == id));
     (labels, selected_idx)
 }
 

@@ -20,7 +20,8 @@ use rocx_commands::{
 };
 use rocx_contracts::{
     AuthorIdentity, ComplianceConfig, CompliancePackInfo, DictionaryPackInfo, DictionaryPackSource,
-    DocumentViewMode, GridConfig, LanguageToolConfig, MAX_DISABLED_COMPLIANCE_RULES,
+    DocumentViewMode, GridConfig, LanguageToolConfig, MAX_DISABLED_COMPLIANCE_PACKS,
+    MAX_DISABLED_COMPLIANCE_RULES, MAX_ENABLED_COMPLIANCE_PACKS, MAX_ENABLED_COMPLIANCE_RULES,
     PageSpreadMode, PaneDockSide, ProofRuleConfig, ResourceLimits, UiScale, UiThemePreference,
     WordCountMethod, ZOTERO_DEFAULT_LOCAL_ENDPOINT, ZOTERO_DEFAULT_LOCALE, ZOTERO_DEFAULT_STYLE_ID,
     ZOTERO_MAX_TIMEOUT_MS, ZOTERO_MIN_TIMEOUT_MS, ZoteroConfig,
@@ -92,10 +93,11 @@ mod dialog_window_bounds;
 pub(crate) use self::dialog_window_bounds::resolve_startup_template_lang_tag;
 pub use self::dialog_window_bounds::{
     add_and_save_custom_word, default_qat_slots, detect_system_locale, detect_system_locale_with,
-    install_and_persist_user_compliance_pack, install_and_persist_user_dictionary,
-    install_and_persist_user_dictionary_bundle, install_and_persist_user_dictionary_bytes,
-    install_and_persist_user_thesaurus_bytes, is_valid_recent_symbol, is_xml10_char,
-    remove_and_delete_user_compliance_pack, remove_and_delete_user_dictionary,
+    export_compliance_pack_to_file, install_and_persist_user_compliance_pack,
+    install_and_persist_user_dictionary, install_and_persist_user_dictionary_bundle,
+    install_and_persist_user_dictionary_bytes, install_and_persist_user_thesaurus_bytes,
+    is_valid_recent_symbol, is_xml10_char, remove_and_delete_user_compliance_pack,
+    remove_and_delete_user_compliance_pack_by_id, remove_and_delete_user_dictionary,
     remove_and_delete_user_dictionary_bundle, remove_and_delete_user_thesaurus,
     remove_and_save_custom_word, resolve_dialog_window_bounds, sanitize_dismissed_update_version,
     sanitize_document_library_settings, sanitize_find_replace_history, sanitize_recent_shapes,
@@ -652,6 +654,14 @@ impl DesktopSettings {
             &self.compliance.disabled_rules,
             MAX_DISABLED_COMPLIANCE_RULES,
         );
+        self.compliance.enabled_rules =
+            sanitize_rule_id_set(&self.compliance.enabled_rules, MAX_ENABLED_COMPLIANCE_RULES);
+        self.compliance.disabled_packs = sanitize_rule_id_set(
+            &self.compliance.disabled_packs,
+            MAX_DISABLED_COMPLIANCE_PACKS,
+        );
+        self.compliance.enabled_packs =
+            sanitize_rule_id_set(&self.compliance.enabled_packs, MAX_ENABLED_COMPLIANCE_PACKS);
 
         self.languagetool.timeout_ms = self.languagetool.timeout_ms.clamp(
             LanguageToolConfig::MIN_TIMEOUT_MS,

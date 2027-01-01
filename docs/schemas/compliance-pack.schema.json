@@ -1,0 +1,755 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rocx.dev/schemas/compliance-pack-v2.schema.json",
+  "title": "Rocx Compliance Rule Pack",
+  "description": "Declarative v1/v2 compliance rule package for Rocx Free, Rocx Pro, rocx-cli, and Android tablets.",
+  "type": "object",
+  "required": ["id", "language", "version"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema reference for editor validation and autocomplete."
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "enum": [1, 2],
+      "default": 1,
+      "description": "Compliance pack schema version (1 or 2)."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "Stable pack identifier matching is_valid_pack_id (e.g. 'compliance.en-US', 'abnt.academic-2023', 'corp.brand-style')."
+    },
+    "name": {
+      "type": "string",
+      "default": "",
+      "description": "Human-readable display name shown in Compliance Settings."
+    },
+    "description": {
+      "type": "string",
+      "default": "",
+      "description": "Summary of the pack's scope, standard, or audience."
+    },
+    "language": {
+      "type": "string",
+      "pattern": "^(\\*|[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*)$",
+      "description": "Canonical BCP-47 language tag (e.g. 'en-US', 'pt-BR', 'zh-CN') or '*' for all languages."
+    },
+    "mode": {
+      "$ref": "#/$defs/CompliancePackMode",
+      "default": "replace"
+    },
+    "extends": {
+      "type": ["string", "null"],
+      "description": "Base pack identifier inherited when mode is 'extend'."
+    },
+    "enabledByDefault": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether this pack is active before user overrides."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Semantic version string for this pack."
+    },
+    "sources": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Public standards, style guides, or W3C references cited by this pack."
+    },
+    "zones": {
+      "type": "object",
+      "maxProperties": 32,
+      "additionalProperties": { "$ref": "#/$defs/ZoneSelector" },
+      "default": {},
+      "description": "Custom declarative document zone selectors referenced by rule scopes and matchers."
+    },
+    "disabledRuleIds": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": [],
+      "description": "Inherited rule IDs suppressed when mode is 'extend'."
+    },
+    "rules": {
+      "type": "array",
+      "maxItems": 256,
+      "items": { "$ref": "#/$defs/ComplianceRuleDef" },
+      "default": [],
+      "description": "Declarative rules evaluated by this package."
+    }
+  },
+  "$defs": {
+    "CompliancePackMode": {
+      "type": "string",
+      "enum": ["replace", "extend", "additive"]
+    },
+    "ComplianceDomain": {
+      "type": "string",
+      "enum": ["writing", "orthography", "typography", "layout", "structure"]
+    },
+    "ComplianceSeverity": {
+      "type": "string",
+      "enum": ["error", "warning", "suggestion"]
+    },
+    "ComplianceAlignment": {
+      "type": "string",
+      "enum": ["left", "center", "right", "justify"]
+    },
+    "ComplianceStory": {
+      "type": "string",
+      "enum": ["body", "header", "footer", "footnote", "endnote"]
+    },
+    "ComplianceScript": {
+      "type": "string",
+      "enum": [
+        "arabic",
+        "hebrew",
+        "devanagari",
+        "cjk",
+        "hangul",
+        "thai",
+        "cyrillic",
+        "greek",
+        "anyNonLatin"
+      ]
+    },
+    "NumberUnitPosition": {
+      "type": "string",
+      "enum": ["after", "before"]
+    },
+    "ZoneFontStyle": {
+      "type": "string",
+      "enum": ["regular", "bold", "italic", "boldItalic"]
+    },
+    "ZoneForbiddenElement": {
+      "type": "string",
+      "enum": ["citation", "table", "image", "equation", "list"]
+    },
+    "PageNumberLocation": {
+      "type": "string",
+      "enum": ["header", "footer"]
+    },
+    "PageNumberFormat": {
+      "type": "string",
+      "enum": ["decimal", "lowerRoman"]
+    },
+    "CrossReferenceMode": {
+      "type": "string",
+      "enum": [
+        "citationToBibliography",
+        "acronymFirstUse",
+        "consistentEmphasisInZone"
+      ]
+    },
+    "EmphasisKind": {
+      "type": "string",
+      "enum": ["bold", "italic", "underline"]
+    },
+    "LengthSpec": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^\\s*[0-9]+(\\.[0-9]+)?\\s*(cm|mm|in|pt)\\s*$"
+        },
+        {
+          "type": "object",
+          "required": ["value", "unit"],
+          "properties": {
+            "value": { "type": "number", "minimum": 0 },
+            "unit": { "type": "string", "enum": ["cm", "mm", "in", "pt"] }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "NumericRangeSpec": {
+      "type": "object",
+      "properties": {
+        "exact": { "type": ["number", "null"] },
+        "min": { "type": ["number", "null"] },
+        "max": { "type": ["number", "null"] },
+        "tolerance": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "LengthRangeSpec": {
+      "type": "object",
+      "properties": {
+        "exact": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+        "min": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+        "max": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+        "tolerance": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] }
+      }
+    },
+    "LineSpacingConstraint": {
+      "type": "object",
+      "properties": {
+        "multiple": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "exact": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+        "atLeast": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+        "tolerance": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "PaperSpec": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["A4", "a4", "Letter", "letter"]
+        },
+        {
+          "type": "object",
+          "required": ["width", "height"],
+          "properties": {
+            "width": { "$ref": "#/$defs/LengthSpec" },
+            "height": { "$ref": "#/$defs/LengthSpec" },
+            "tolerance": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] }
+          }
+        }
+      ]
+    },
+    "MarginsSpec": {
+      "type": "object",
+      "properties": {
+        "top": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+        "bottom": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+        "left": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+        "right": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+        "mirrorMargins": { "type": ["boolean", "null"] },
+        "tolerance": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] }
+      }
+    },
+    "PageNumberingSpec": {
+      "type": "object",
+      "properties": {
+        "requiredFromZone": { "type": ["string", "null"] },
+        "suppressedBeforeZone": { "type": ["string", "null"] },
+        "location": { "oneOf": [{ "$ref": "#/$defs/PageNumberLocation" }, { "type": "null" }] },
+        "alignment": { "oneOf": [{ "$ref": "#/$defs/ComplianceAlignment" }, { "type": "null" }] },
+        "format": { "oneOf": [{ "$ref": "#/$defs/PageNumberFormat" }, { "type": "null" }] }
+      }
+    },
+    "RequiredZoneSpec": {
+      "type": "object",
+      "required": ["zone"],
+      "properties": {
+        "zone": { "type": "string", "minLength": 1 },
+        "required": { "type": "boolean", "default": true },
+        "ordered": { "type": "boolean", "default": false }
+      }
+    },
+    "HeadingNumberingSpec": {
+      "type": "object",
+      "properties": {
+        "progressiveDecimal": { "type": "boolean", "default": false },
+        "forbidTrailingDot": { "type": "boolean", "default": false },
+        "forbidSkippedLevels": { "type": "boolean", "default": false },
+        "maxDepth": { "type": ["integer", "null"], "minimum": 1, "maximum": 9 },
+        "unnumberedZones": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        }
+      }
+    },
+    "TerminologyEntry": {
+      "type": "object",
+      "required": ["patterns"],
+      "properties": {
+        "patterns": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "replacements": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "caseSensitive": { "type": "boolean", "default": false },
+        "wholeWord": { "type": "boolean", "default": true },
+        "message": { "type": ["string", "null"] }
+      }
+    },
+    "DelimiterPair": {
+      "type": "object",
+      "required": ["open", "close"],
+      "properties": {
+        "open": { "type": "string", "minLength": 1 },
+        "close": { "type": "string", "minLength": 1 }
+      }
+    },
+    "CharReplacement": {
+      "type": "object",
+      "required": ["from", "to", "message"],
+      "properties": {
+        "from": { "type": "string", "minLength": 1, "maxLength": 1 },
+        "to": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    },
+    "ScriptPunctuationReplacement": {
+      "type": "object",
+      "required": ["ascii", "replacement", "message"],
+      "properties": {
+        "ascii": { "type": "string", "minLength": 1, "maxLength": 1 },
+        "replacement": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    },
+    "ZoneSelector": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "headingRegex"],
+          "properties": {
+            "kind": { "const": "sectionByHeading" },
+            "headingRegex": { "type": "string", "maxLength": 1024 },
+            "headingOutlineLevels": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 1, "maximum": 9 },
+              "default": []
+            },
+            "headingStyleIds": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "endHeadingRegex": { "type": ["string", "null"], "maxLength": 1024 },
+            "endParagraphRegex": { "type": ["string", "null"], "maxLength": 1024 },
+            "includeHeading": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "paragraphPredicate" },
+            "stories": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/ComplianceStory" },
+              "default": []
+            },
+            "styleIds": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "outlineLevels": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 1, "maximum": 9 },
+              "default": []
+            },
+            "textRegex": { "type": ["string", "null"], "maxLength": 1024 },
+            "minIndentLeft": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+            "maxIndentLeft": { "oneOf": [{ "$ref": "#/$defs/LengthSpec" }, { "type": "null" }] },
+            "minLines": { "type": ["integer", "null"], "minimum": 0 },
+            "maxLines": { "type": ["integer", "null"], "minimum": 0 },
+            "minWords": { "type": ["integer", "null"], "minimum": 0 },
+            "maxWords": { "type": ["integer", "null"], "minimum": 0 },
+            "startsWithQuote": { "type": ["boolean", "null"] },
+            "inTable": { "type": ["boolean", "null"] },
+            "inTableHeaderRow": { "type": ["boolean", "null"] }
+          }
+        }
+      ]
+    },
+    "ComplianceRuleScope": {
+      "type": "object",
+      "properties": {
+        "zones": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "excludeZones": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "stories": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ComplianceStory" },
+          "default": []
+        },
+        "styleIds": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "outlineLevels": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 9 },
+          "default": []
+        },
+        "minLines": { "type": ["integer", "null"], "minimum": 0 },
+        "maxLines": { "type": ["integer", "null"], "minimum": 0 },
+        "minWords": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "ComplianceMatcher": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "pattern"],
+          "properties": {
+            "kind": { "const": "literal" },
+            "pattern": { "type": "string", "minLength": 1 },
+            "replacement": { "type": ["string", "null"] },
+            "replacements": { "type": "array", "items": { "type": "string" }, "default": [] },
+            "caseSensitive": { "type": "boolean", "default": false },
+            "wholeWord": { "type": "boolean", "default": true }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "punctuation"],
+          "properties": {
+            "kind": { "const": "punctuationSpacing" },
+            "punctuation": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 1 }
+            },
+            "requireBefore": { "type": ["string", "null"] },
+            "forbidBefore": { "type": "boolean", "default": false },
+            "requireAfter": { "type": ["string", "null"] },
+            "forbidAfter": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "openDouble", "closeDouble", "openSingle", "closeSingle"],
+          "properties": {
+            "kind": { "const": "straightQuotes" },
+            "openDouble": { "type": "string" },
+            "closeDouble": { "type": "string" },
+            "openSingle": { "type": "string" },
+            "closeSingle": { "type": "string" },
+            "apostrophe": { "type": ["string", "null"] },
+            "innerSpace": { "type": ["string", "null"] }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "dashAndSymbol" },
+            "doubleHyphenTo": { "type": ["string", "null"] },
+            "tripleHyphenTo": { "type": ["string", "null"] },
+            "spacedHyphenTo": { "type": ["string", "null"] },
+            "numericRangeHyphenTo": { "type": ["string", "null"] },
+            "tripleDotTo": { "type": ["string", "null"] },
+            "multiplicationX": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "units", "separator"],
+          "properties": {
+            "kind": { "const": "numberUnitSpace" },
+            "units": { "type": "array", "items": { "type": "string" } },
+            "separator": { "type": "string" },
+            "position": { "$ref": "#/$defs/NumberUnitPosition", "default": "after" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "capitalization" },
+            "forbiddenCapitalizedWords": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "requiredCasing": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "requireSentenceInitial": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "replacements"],
+          "properties": {
+            "kind": { "const": "scriptPunctuation" },
+            "replacements": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/ScriptPunctuationReplacement" }
+            },
+            "scripts": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/ComplianceScript" },
+              "default": []
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "terminology" },
+            "entries": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/TerminologyEntry" },
+              "default": []
+            },
+            "exactCasing": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "regex"],
+          "properties": {
+            "kind": { "const": "pattern" },
+            "regex": { "type": "string", "minLength": 1, "maxLength": 1024 },
+            "replacements": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "caseInsensitive": { "type": "boolean", "default": false },
+            "unicode": { "type": "boolean", "default": true }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "pairs"],
+          "properties": {
+            "kind": { "const": "pairedDelimiter" },
+            "pairs": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/DelimiterPair" }
+            },
+            "requireMatched": { "type": "boolean", "default": true },
+            "forbidSpaceAfterOpen": { "type": "boolean", "default": false },
+            "forbidSpaceBeforeClose": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "whitespace" },
+            "forbidMultipleSpaces": { "type": "boolean", "default": false },
+            "forbidTrailingSpaces": { "type": "boolean", "default": false },
+            "forbidTabs": { "type": "boolean", "default": false },
+            "forbidChars": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 1 },
+              "default": []
+            },
+            "replaceChars": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/CharReplacement" },
+              "default": []
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "paragraphMetrics" },
+            "maxSentenceWords": { "type": ["integer", "null"], "minimum": 1 },
+            "maxParagraphWords": { "type": ["integer", "null"], "minimum": 1 },
+            "maxParagraphSentences": { "type": ["integer", "null"], "minimum": 1 },
+            "maxConsecutiveAllCapsWords": { "type": ["integer", "null"], "minimum": 1 },
+            "maxExclamationMarks": { "type": ["integer", "null"], "minimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "zoneTypography" },
+            "zones": { "type": "array", "items": { "type": "string" }, "default": [] },
+            "allowedFontFamilies": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "forbidFontFamilies": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "requiredStyle": {
+              "oneOf": [{ "$ref": "#/$defs/ZoneFontStyle" }, { "type": "null" }]
+            },
+            "requireBold": { "type": ["boolean", "null"] },
+            "requireItalic": { "type": ["boolean", "null"] },
+            "requireUnderline": { "type": ["boolean", "null"] },
+            "requireAllCaps": { "type": ["boolean", "null"] },
+            "requireSmallCaps": { "type": ["boolean", "null"] },
+            "allowInlineEmphasis": { "type": "boolean", "default": false },
+            "fontSizePt": {
+              "oneOf": [{ "$ref": "#/$defs/NumericRangeSpec" }, { "type": "null" }]
+            },
+            "allowedColorsHex": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+              "default": []
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "pattern"],
+          "properties": {
+            "kind": { "const": "runFormat" },
+            "pattern": { "type": "string", "minLength": 1, "maxLength": 1024 },
+            "isRegex": { "type": "boolean", "default": true },
+            "caseInsensitive": { "type": "boolean", "default": false },
+            "requireItalic": { "type": ["boolean", "null"] },
+            "requireBold": { "type": ["boolean", "null"] },
+            "requireUnderline": { "type": ["boolean", "null"] },
+            "requireSuperscript": { "type": ["boolean", "null"] },
+            "requireSubscript": { "type": ["boolean", "null"] },
+            "allowedFontFamilies": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "fontSizePt": {
+              "oneOf": [{ "$ref": "#/$defs/NumericRangeSpec" }, { "type": "null" }]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "paragraphFormat" },
+            "allowedAlignments": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/ComplianceAlignment" },
+              "default": []
+            },
+            "lineSpacing": {
+              "oneOf": [{ "$ref": "#/$defs/LineSpacingConstraint" }, { "type": "null" }]
+            },
+            "indentLeft": {
+              "oneOf": [{ "$ref": "#/$defs/LengthRangeSpec" }, { "type": "null" }]
+            },
+            "indentRight": {
+              "oneOf": [{ "$ref": "#/$defs/LengthRangeSpec" }, { "type": "null" }]
+            },
+            "indentFirstLine": {
+              "oneOf": [{ "$ref": "#/$defs/LengthRangeSpec" }, { "type": "null" }]
+            },
+            "indentHanging": {
+              "oneOf": [{ "$ref": "#/$defs/LengthRangeSpec" }, { "type": "null" }]
+            },
+            "spaceBefore": {
+              "oneOf": [{ "$ref": "#/$defs/LengthRangeSpec" }, { "type": "null" }]
+            },
+            "spaceAfter": {
+              "oneOf": [{ "$ref": "#/$defs/LengthRangeSpec" }, { "type": "null" }]
+            },
+            "requireBlankLineBetweenEntries": { "type": ["boolean", "null"] },
+            "forbidOuterQuotes": { "type": "boolean", "default": false },
+            "requireOuterQuotes": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "zone"],
+          "properties": {
+            "kind": { "const": "zoneMetrics" },
+            "zone": { "type": "string", "minLength": 1 },
+            "minParagraphs": { "type": ["integer", "null"], "minimum": 0 },
+            "maxParagraphs": { "type": ["integer", "null"], "minimum": 0 },
+            "minWords": { "type": ["integer", "null"], "minimum": 0 },
+            "maxWords": { "type": ["integer", "null"], "minimum": 0 },
+            "forbidElements": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/ZoneForbiddenElement" },
+              "default": []
+            },
+            "requireFollowedByZone": { "type": ["string", "null"] }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "pageSetup" },
+            "paper": {
+              "oneOf": [{ "$ref": "#/$defs/PaperSpec" }, { "type": "null" }]
+            },
+            "margins": {
+              "oneOf": [{ "$ref": "#/$defs/MarginsSpec" }, { "type": "null" }]
+            },
+            "pageNumbering": {
+              "oneOf": [{ "$ref": "#/$defs/PageNumberingSpec" }, { "type": "null" }]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "documentStructure" },
+            "requiredZones": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/RequiredZoneSpec" },
+              "default": []
+            },
+            "headingNumbering": {
+              "oneOf": [{ "$ref": "#/$defs/HeadingNumberingSpec" }, { "type": "null" }]
+            },
+            "forbidTrailingPunctuationOnHeadings": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 1 },
+              "default": []
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "mode"],
+          "properties": {
+            "kind": { "const": "crossReference" },
+            "mode": { "$ref": "#/$defs/CrossReferenceMode" },
+            "zone": { "type": ["string", "null"] },
+            "bibliographyZone": { "type": ["string", "null"] },
+            "citationRegex": { "type": ["string", "null"], "maxLength": 1024 },
+            "entryKeyRegex": { "type": ["string", "null"], "maxLength": 1024 },
+            "includeOoxmlAndZoteroCitations": { "type": "boolean", "default": true },
+            "allowlist": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "emphasisKinds": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/EmphasisKind" },
+              "default": []
+            }
+          }
+        }
+      ]
+    },
+    "ComplianceRuleDef": {
+      "type": "object",
+      "required": ["id", "domain", "title", "description", "sourceRef", "matcher"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "domain": { "$ref": "#/$defs/ComplianceDomain" },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "sourceRef": { "type": "string" },
+        "severity": { "$ref": "#/$defs/ComplianceSeverity", "default": "warning" },
+        "message": { "type": ["string", "null"] },
+        "enabledByDefault": { "type": "boolean", "default": true },
+        "autoFixSafe": { "type": "boolean", "default": true },
+        "scope": {
+          "oneOf": [{ "$ref": "#/$defs/ComplianceRuleScope" }, { "type": "null" }]
+        },
+        "excludePatterns": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "type": "string", "maxLength": 1024 },
+          "default": []
+        },
+        "matcher": { "$ref": "#/$defs/ComplianceMatcher" }
+      }
+    }
+  }
+}

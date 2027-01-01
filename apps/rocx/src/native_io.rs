@@ -71,6 +71,7 @@ pub enum FileDialogKind {
     InstallDictionary,
     InstallDictionaryDic,
     InstallCompliancePack,
+    ExportCompliancePack,
     ImportEditionLicense,
     MailMergeData,
 }

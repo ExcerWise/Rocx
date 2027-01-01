@@ -102,6 +102,7 @@ unicode-bidi = "0.3.18"
 icu_segmenter = "2.4.0"
 icu_properties = "2.4.0"
 unicode-segmentation = "1.14.0"
+regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment"] }
 spellbook = "0.4.2"
 data-encoding = "2.12.0"
 chardetng = "1.0.0"

@@ -356,10 +356,11 @@ impl ProofEngine {
         }
     }
 
-    /// Lists all active compliance rule packages sorted by BCP-47 language tag.
+    /// Lists all active compliance rule packages sorted by `(language, id)`.
     #[must_use]
     pub fn list_compliance_packs(&self) -> Vec<CompliancePackInfo> {
-        self.compliance_registry.list_packs()
+        self.compliance_registry
+            .list_packs_with_config(&self.compliance_config)
     }
 
     /// Lists compliance rules (optionally filtered to `language`) with their active status.
@@ -392,6 +393,67 @@ impl ProofEngine {
             self.clear_cache();
         }
         Ok(removed)
+    }
+
+    /// Removes a user-installed compliance pack by its stable pack ID and clears cached spans.
+    pub fn remove_user_compliance_pack_by_id(&mut self, pack_id: &str) -> Result<bool, ProofError> {
+        let removed = self.compliance_registry.remove_user_pack_by_id(pack_id)?;
+        if removed {
+            self.clear_cache();
+        }
+        Ok(removed)
+    }
+
+    /// Replaces all read-only IT-managed compliance packs and clears cached spans.
+    pub fn set_managed_compliance_packs(
+        &mut self,
+        packs: Vec<crate::compliance::schema::CompiledCompliancePack>,
+    ) -> Result<(), ProofError> {
+        self.compliance_registry.set_managed_packs(packs)?;
+        self.clear_cache();
+        Ok(())
+    }
+
+    /// Atomically loads read-only IT-managed compliance packs from `dir` and clears cached spans if any loaded.
+    pub fn load_managed_compliance_packs_from_dir(
+        &mut self,
+        dir: &Path,
+    ) -> Result<Vec<CompliancePackInfo>, ProofError> {
+        let loaded = self.compliance_registry.load_managed_packs_from_dir(dir)?;
+        if !loaded.is_empty() {
+            self.clear_cache();
+        }
+        Ok(loaded)
+    }
+
+    /// Locks or unlocks read-only IT-managed compliance packs against user disable toggles.
+    pub fn set_managed_compliance_locked(&mut self, locked: bool) {
+        if self.compliance_registry.is_managed_locked() != locked {
+            self.compliance_registry.set_managed_locked(locked);
+            self.clear_cache();
+        }
+    }
+
+    /// Returns whether IT-managed compliance packs are policy-locked.
+    #[must_use]
+    pub const fn is_managed_compliance_locked(&self) -> bool {
+        self.compliance_registry.is_managed_locked()
+    }
+
+    /// Serializes a compliance pack identified by `pack_id` (or BCP-47 language) as pretty JSON.
+    pub fn export_compliance_pack_json(&self, pack_id: &str) -> Result<String, ProofError> {
+        self.compliance_registry.export_pack_json(pack_id)
+    }
+
+    /// Validates `raw_json` without mutating engine state, optionally running against `sample_text`.
+    pub fn validate_compliance_pack_json(
+        &self,
+        raw_json: &str,
+        sample_text: Option<&str>,
+        sample_lang: Option<&LanguageTag>,
+    ) -> Result<crate::compliance::schema::CompliancePackValidationReport, ProofError> {
+        self.compliance_registry
+            .validate_pack_json(raw_json, sample_text, sample_lang)
     }
 
     /// Atomically loads `*.json` compliance packages from `dir` and invalidates cached spans if any loaded.
@@ -575,6 +637,19 @@ impl ProofEngine {
         suggestions
     }
 
+    /// Runs Scope 3/4 document-level compliance auditing over `snapshot`.
+    #[must_use]
+    pub fn check_document_compliance(
+        &self,
+        snapshot: &crate::compliance::document::DocumentComplianceSnapshot,
+    ) -> Vec<ProofSpan> {
+        self.compliance_registry.check_document_compliance(
+            snapshot,
+            &self.compliance_config,
+            &self.ignored_compliance_occurrences,
+        )
+    }
+
     /// Checks a paragraph's runs, returning cached spans (including spelling suggestions)
     /// when `(paragraph_id, content_hash)` is clean.
     pub fn check_paragraph(
@@ -582,7 +657,29 @@ impl ProofEngine {
         paragraph_id: NodeId,
         runs: &[ProofRunInput<'_>],
     ) -> Result<Arc<[ProofSpan]>, ProofError> {
-        self.check_paragraph_with_mode(paragraph_id, runs, true)
+        let plain_hash = super::hash_runs(runs);
+        self.check_paragraph_with_mode(paragraph_id, runs, &[], plain_hash, plain_hash, true)
+    }
+
+    /// Checks a paragraph's runs with resolved formatting snapshots for live Scope 2 rules.
+    pub fn check_paragraph_styled(
+        &mut self,
+        paragraph_id: NodeId,
+        runs: &[crate::language::StyledProofRunInput<'_>],
+    ) -> Result<Arc<[ProofSpan]>, ProofError> {
+        let plain: Vec<ProofRunInput<'_>> = runs.iter().map(|r| r.as_plain()).collect();
+        let formats: Vec<Option<crate::language::RunFormatSnapshot<'_>>> =
+            runs.iter().map(|r| r.format).collect();
+        let cache_hash = super::hash_styled_runs(runs);
+        let overlay_hash = super::hash_runs(&plain);
+        self.check_paragraph_with_mode(
+            paragraph_id,
+            &plain,
+            &formats,
+            cache_hash,
+            overlay_hash,
+            true,
+        )
     }
 
     /// Checks a paragraph's runs for squiggle diagnostics without eagerly computing
@@ -592,7 +689,30 @@ impl ProofEngine {
         paragraph_id: NodeId,
         runs: &[ProofRunInput<'_>],
     ) -> Result<Arc<[ProofSpan]>, ProofError> {
-        self.check_paragraph_with_mode(paragraph_id, runs, false)
+        let plain_hash = super::hash_runs(runs);
+        self.check_paragraph_with_mode(paragraph_id, runs, &[], plain_hash, plain_hash, false)
+    }
+
+    /// Checks a paragraph's styled runs for squiggle diagnostics without eagerly computing
+    /// expensive Hunspell edit-distance suggestions.
+    pub fn check_paragraph_squiggles_styled(
+        &mut self,
+        paragraph_id: NodeId,
+        runs: &[crate::language::StyledProofRunInput<'_>],
+    ) -> Result<Arc<[ProofSpan]>, ProofError> {
+        let plain: Vec<ProofRunInput<'_>> = runs.iter().map(|r| r.as_plain()).collect();
+        let formats: Vec<Option<crate::language::RunFormatSnapshot<'_>>> =
+            runs.iter().map(|r| r.format).collect();
+        let cache_hash = super::hash_styled_runs(runs);
+        let overlay_hash = super::hash_runs(&plain);
+        self.check_paragraph_with_mode(
+            paragraph_id,
+            &plain,
+            &formats,
+            cache_hash,
+            overlay_hash,
+            false,
+        )
     }
 
     pub(super) fn allocate_cache_stamp(&mut self) -> u64 {

@@ -15,9 +15,10 @@ use rocx_api::{FontRegistry, FormatRegistry};
 use rocx_contracts::EditionInfo;
 
 pub use cli::{
-    CliCommand, CliError, ConvertArgs, HelpTopic, InspectArgs, InspectStory, MAX_CLI_ARGS,
-    MAX_CONTROL_INSTANCE_LEN, MailMergeArgs, RunArgs, SandboxFlags, TargetSpec, help_text,
-    parse_cli_args, parse_connect_target, validate_control_instance_id, version_text,
+    CliCommand, CliError, ComplianceAction, ComplianceArgs, ConvertArgs, HelpTopic, InspectArgs,
+    InspectStory, MAX_CLI_ARGS, MAX_CONTROL_INSTANCE_LEN, MailMergeArgs, RunArgs, SandboxFlags,
+    TargetSpec, help_text, parse_cli_args, parse_connect_target, validate_control_instance_id,
+    version_text,
 };
 pub use exit_code::{
     ExitCode, map_api_error, map_cli_error, map_command_error, map_control_key_error,
@@ -108,6 +109,9 @@ pub fn execute_cli_with_edition_and_hooks<W: Write, E: Write>(
                 return ExitCode::IoOrConnection;
             }
             ExitCode::Success
+        }
+        CliCommand::Compliance(args) => {
+            commands::compliance::run_compliance(&args, &mut out, &mut err)
         }
         CliCommand::Convert(args) => {
             commands::convert::run_convert_with_hooks(&args, hooks, &mut out, &mut err)

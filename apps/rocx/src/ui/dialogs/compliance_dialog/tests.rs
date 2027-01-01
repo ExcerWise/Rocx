@@ -36,6 +36,7 @@ fn correct_dialog_state_applies_fix_and_ignores_cleanly() {
             paragraph_id: remaining.paragraph_id,
             utf16_start: remaining.utf16_start,
             utf16_end: remaining.utf16_end,
+            pack_id: remaining.pack_id.clone(),
             rule_id: remaining.rule_id.clone(),
             rule_title: remaining.rule_title.clone(),
             domain: remaining.domain,
@@ -47,6 +48,7 @@ fn correct_dialog_state_applies_fix_and_ignores_cleanly() {
             context_before: remaining.context_before.clone(),
             context_after: remaining.context_after.clone(),
             suggestions: remaining.suggestions.clone(),
+            fix_action: remaining.fix_action.clone(),
         });
     assert!(!ctx_st.return_to_overview);
     ctx_st
@@ -62,11 +64,142 @@ fn correct_dialog_state_applies_fix_and_ignores_cleanly() {
 }
 
 #[test]
+fn select_safe_batch_fixes_orders_phases_and_deduplicates_sections_and_paragraphs() {
+    use rocx_contracts::{ComplianceAlignment, ComplianceFixAction};
+
+    let mk_action =
+        |pid: u64, s: u32, e: u32, action: Option<ComplianceFixAction>| ComplianceIssueItem {
+            paragraph_id: pid,
+            utf16_start: s,
+            utf16_end: e,
+            pack_id: "test.pack".to_owned(),
+            rule_id: format!("r.{pid}.{s}.{e}"),
+            rule_title: "Rule".to_owned(),
+            domain: ComplianceDomain::Layout,
+            language: "*".to_owned(),
+            message: "Msg".to_owned(),
+            source_ref: "Ref".to_owned(),
+            occurrence_hash: pid + u64::from(s),
+            auto_fix_safe: true,
+            current_text: if s < e { "x".to_owned() } else { String::new() },
+            context_before: String::new(),
+            context_after: String::new(),
+            suggestions: if action.is_none() {
+                vec!["y".to_owned()]
+            } else {
+                Vec::new()
+            },
+            fix_action: action,
+            page_number: Some(1),
+        };
+
+    let picked = select_safe_batch_fixes(&[
+        mk_action(1, 0, 1, None),
+        mk_action(1, 5, 6, None),
+        mk_action(
+            2,
+            0,
+            5,
+            Some(ComplianceFixAction::SetRunFormat {
+                font_family: Some("Inter".to_owned()),
+                font_size_half_pt: None,
+                bold: None,
+                italic: Some(true),
+                underline: None,
+                all_caps: None,
+                small_caps: None,
+                superscript: None,
+                subscript: None,
+                color_rgb: None,
+            }),
+        ),
+        mk_action(
+            2,
+            0,
+            0,
+            Some(ComplianceFixAction::SetParagraphFormat {
+                alignment: Some(ComplianceAlignment::Justify),
+                line_spacing: None,
+                indent_left_twips: None,
+                indent_right_twips: None,
+                indent_first_line_twips: None,
+                indent_hanging_twips: None,
+                space_before_twips: None,
+                space_after_twips: None,
+            }),
+        ),
+        // Duplicate paragraph format on same paragraph must be deduplicated.
+        mk_action(
+            2,
+            0,
+            0,
+            Some(ComplianceFixAction::SetParagraphFormat {
+                alignment: Some(ComplianceAlignment::Left),
+                line_spacing: None,
+                indent_left_twips: None,
+                indent_right_twips: None,
+                indent_first_line_twips: None,
+                indent_hanging_twips: None,
+                space_before_twips: None,
+                space_after_twips: None,
+            }),
+        ),
+        mk_action(
+            1,
+            0,
+            0,
+            Some(ComplianceFixAction::SetSectionPageSetup {
+                section_index: 0,
+                paper_width_twips: Some(11906),
+                paper_height_twips: Some(16838),
+                margin_top_twips: None,
+                margin_bottom_twips: None,
+                margin_left_twips: None,
+                margin_right_twips: None,
+                mirror_margins: None,
+            }),
+        ),
+        // Duplicate section setup must be deduplicated.
+        mk_action(
+            3,
+            0,
+            0,
+            Some(ComplianceFixAction::SetSectionPageSetup {
+                section_index: 0,
+                paper_width_twips: Some(12240),
+                paper_height_twips: Some(15840),
+                margin_top_twips: None,
+                margin_bottom_twips: None,
+                margin_left_twips: None,
+                margin_right_twips: None,
+                mirror_margins: None,
+            }),
+        ),
+    ]);
+
+    assert_eq!(picked.len(), 5);
+    assert!(matches!(
+        picked[0].fix_action,
+        Some(ComplianceFixAction::SetSectionPageSetup { .. })
+    ));
+    assert!(matches!(
+        picked[1].fix_action,
+        Some(ComplianceFixAction::SetParagraphFormat { .. })
+    ));
+    assert!(matches!(
+        picked[2].fix_action,
+        Some(ComplianceFixAction::SetRunFormat { .. })
+    ));
+    assert_eq!((picked[3].utf16_start, picked[4].utf16_start), (5, 0));
+}
+
+#[test]
 fn select_safe_batch_fixes_sorts_descending_and_skips_overlaps() {
     let mk = |pid: u64, s: u32, e: u32, safe: bool| ComplianceIssueItem {
         paragraph_id: pid,
         utf16_start: s,
         utf16_end: e,
+        pack_id: "compliance.en-US".to_owned(),
         rule_id: format!("r.{s}.{e}"),
         rule_title: "Rule".to_owned(),
         domain: ComplianceDomain::Typography,
@@ -79,6 +212,7 @@ fn select_safe_batch_fixes_sorts_descending_and_skips_overlaps() {
         context_before: String::new(),
         context_after: String::new(),
         suggestions: vec!["y".to_owned()],
+        fix_action: None,
         page_number: None,
     };
     let picked = select_safe_batch_fixes(&[
@@ -106,7 +240,7 @@ fn overview_and_settings_batch_fix_filter_and_toggle_work() {
         .unwrap();
 
     let mut st = ComplianceDialogState::from_session(&mut session);
-    assert_eq!(st.packs.len(), 18);
+    assert_eq!(st.packs.len(), 26);
     assert!(!st.rules.is_empty());
 
     st.domain_filter = Some(ComplianceDomain::Writing);
@@ -140,25 +274,33 @@ fn compliance_domain_filter_radio_and_rule_pack_dropdown_helpers_work() {
 
     let cat = rocx_i18n::catalog(rocx_i18n::Locale::En);
     let st = ComplianceDialogState {
-        summary_total: 12,
+        summary_total: 15,
         summary_writing: 5,
         summary_orthography: 4,
         summary_typography: 3,
+        summary_layout: 2,
+        summary_structure: 1,
         ..Default::default()
     };
     let opts = super::compliance_domain_filter_options(&st, cat);
-    assert_eq!(opts.len(), 4);
+    assert_eq!(opts.len(), 6);
     assert_eq!(opts[0].0, None);
-    assert!(opts[0].1.contains("(12)"));
+    assert!(opts[0].1.contains("(15)"));
     assert_eq!(opts[1].0, Some(ComplianceDomain::Writing));
     assert!(opts[1].1.contains("(5)"));
     assert_eq!(opts[2].0, Some(ComplianceDomain::Orthography));
     assert!(opts[2].1.contains("(4)"));
     assert_eq!(opts[3].0, Some(ComplianceDomain::Typography));
     assert!(opts[3].1.contains("(3)"));
+    assert_eq!(opts[4].0, Some(ComplianceDomain::Layout));
+    assert!(opts[4].1.contains("(2)"));
+    assert_eq!(opts[5].0, Some(ComplianceDomain::Structure));
+    assert!(opts[5].1.contains("(1)"));
 
     let packs = vec![
         CompliancePackInfo {
+            id: "compliance.en-US".to_owned(),
+            name: "English US".to_owned(),
             language: "en-US".to_owned(),
             version: "1.0".to_owned(),
             rule_count: 10,
@@ -167,8 +309,11 @@ fn compliance_domain_filter_radio_and_rule_pack_dropdown_helpers_work() {
             typography_count: 3,
             sources: Vec::new(),
             source: DictionaryPackSource::Bundled,
+            ..Default::default()
         },
         CompliancePackInfo {
+            id: "user.fr".to_owned(),
+            name: "French Custom".to_owned(),
             language: "fr-FR".to_owned(),
             version: "1.0".to_owned(),
             rule_count: 8,
@@ -177,15 +322,52 @@ fn compliance_domain_filter_radio_and_rule_pack_dropdown_helpers_work() {
             typography_count: 2,
             sources: Vec::new(),
             source: DictionaryPackSource::User,
+            ..Default::default()
         },
     ];
-    let (labels, sel) = super::compliance_rule_pack_dropdown_options(&packs, Some("fr-FR"));
-    assert_eq!(labels, vec!["en-US".to_owned(), "fr-FR *".to_owned()]);
+    let (labels, sel) = super::compliance_rule_pack_dropdown_options(&packs, Some("user.fr"));
+    assert_eq!(
+        labels,
+        vec![
+            "English US (en-US)".to_owned(),
+            "French Custom (fr-FR) *".to_owned()
+        ]
+    );
     assert_eq!(sel, Some(1));
 
     let (empty_labels, empty_sel) = super::compliance_rule_pack_dropdown_options(&[], None);
     assert!(empty_labels.is_empty());
     assert_eq!(empty_sel, None);
+}
+
+#[test]
+fn opt_in_rule_and_pack_toggles_respect_defaults_and_locks() {
+    use rocx_contracts::CompliancePackInfo;
+
+    let mut toggle_st = ComplianceDialogState::default();
+    let opt_in_rule = rocx_contracts::ComplianceRuleSummary {
+        id: "abnt.r1".to_owned(),
+        enabled_by_default: false,
+        ..Default::default()
+    };
+    assert!(!toggle_st.effective_rule_checked(&opt_in_rule));
+    toggle_st.toggle_rule_with_default("abnt.r1", false, true);
+    assert!(toggle_st.config.enabled_rules.contains("abnt.r1"));
+    assert!(toggle_st.effective_rule_checked(&opt_in_rule));
+    toggle_st.toggle_rule_with_default("abnt.r1", false, false);
+    assert!(!toggle_st.config.enabled_rules.contains("abnt.r1"));
+    assert!(!toggle_st.config.disabled_rules.contains("abnt.r1"));
+    assert!(!toggle_st.effective_rule_checked(&opt_in_rule));
+
+    let locked_pack = CompliancePackInfo {
+        id: "corp.locked".to_owned(),
+        locked: true,
+        enabled_by_default: true,
+        ..Default::default()
+    };
+    assert!(toggle_st.effective_pack_checked(&locked_pack));
+    toggle_st.toggle_pack(&locked_pack, false);
+    assert!(!toggle_st.config.disabled_packs.contains("corp.locked"));
 }
 
 #[test]

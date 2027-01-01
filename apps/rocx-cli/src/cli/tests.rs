@@ -659,3 +659,94 @@ fn parses_sandbox_tier_and_skip_embedded_media_flags() {
         Err(CliError::Conflict(_))
     ));
 }
+
+#[test]
+fn compliance_subcommand_parses_all_actions_and_rejects_bad_flags() {
+    assert_eq!(
+        parse_cli_args(args(&["rocx-cli", "compliance", "--help"])).expect("compliance --help"),
+        CliCommand::Help(HelpTopic::Compliance)
+    );
+    assert_eq!(
+        parse_cli_args(args(&["rocx-cli", "--help", "compliance"])).expect("--help compliance"),
+        CliCommand::Help(HelpTopic::Compliance)
+    );
+    assert!(matches!(
+        parse_cli_args(args(&["rocx-cli", "compliance", "list", "--json"])).expect("list"),
+        CliCommand::Compliance(a) if a.json && matches!(a.action, super::ComplianceAction::List)
+    ));
+    assert!(matches!(
+        parse_cli_args(args(&[
+            "rocx-cli",
+            "compliance",
+            "export",
+            "abnt.academic-2023",
+            "--out",
+            "out.json"
+        ]))
+        .expect("export"),
+        CliCommand::Compliance(a) if matches!(
+            &a.action,
+            super::ComplianceAction::Export { pack_id, out: Some(p) }
+                if pack_id == "abnt.academic-2023" && p == &PathBuf::from("out.json")
+        )
+    ));
+    assert!(matches!(
+        parse_cli_args(args(&[
+            "rocx-cli",
+            "compliance",
+            "validate",
+            "pack.json",
+            "--sample-text",
+            "Hello",
+            "--sample-lang",
+            "en-US"
+        ]))
+        .expect("validate"),
+        CliCommand::Compliance(a) if matches!(
+            &a.action,
+            super::ComplianceAction::Validate { path, sample_text: Some(t), sample_lang: Some(l) }
+                if path == &PathBuf::from("pack.json") && t == "Hello" && l == "en-US"
+        )
+    ));
+    assert!(matches!(
+        parse_cli_args(args(&[
+            "rocx-cli",
+            "compliance",
+            "check",
+            "doc.docx",
+            "--pack",
+            "a.json",
+            "--pack",
+            "b.json",
+            "--enable-pack",
+            "abnt.academic-2023",
+            "--domain",
+            "layout",
+            "--json"
+        ]))
+        .expect("check"),
+        CliCommand::Compliance(a) if a.json && matches!(
+            &a.action,
+            super::ComplianceAction::Check { packs, enable_packs, domain: Some(rocx_api::ComplianceDomain::Layout) }
+                if packs.len() == 2 && enable_packs == &["abnt.academic-2023"]
+        )
+    ));
+}
+
+#[test]
+fn compliance_subcommand_rejects_missing_or_invalid_args() {
+    assert!(parse_cli_args(args(&["rocx-cli", "compliance"])).is_err());
+    assert!(parse_cli_args(args(&["rocx-cli", "compliance", "bogus"])).is_err());
+    assert!(parse_cli_args(args(&["rocx-cli", "compliance", "export"])).is_err());
+    assert!(parse_cli_args(args(&["rocx-cli", "compliance", "validate"])).is_err());
+    assert!(
+        parse_cli_args(args(&[
+            "rocx-cli",
+            "compliance",
+            "check",
+            "--domain",
+            "bad"
+        ]))
+        .is_err()
+    );
+}

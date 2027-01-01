@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 2,
+  "id": "mla.9th",
+  "name": "MLA 9th Edition",
+  "description": "Modern Language Association 9th edition formatting and Works Cited rules.",
+  "language": "en-US",
+  "mode": "additive",
+  "enabledByDefault": false,
+  "version": "1.0.0",
+  "sources": [
+    "MLA Handbook (9th ed., 2021)"
+  ],
+  "zones": {
+    "worksCited": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^(?i)Works\\s+Cited\\s*$"
+    },
+    "blockQuote": {
+      "kind": "paragraphPredicate",
+      "stories": ["body"],
+      "styleIds": ["Quote", "IntenseQuote", "BlockQuote"],
+      "minLines": 5
+    }
+  },
+  "rules": [
+    {
+      "id": "mla.9th.layout.margins",
+      "domain": "layout",
+      "title": "MLA 1-inch margins",
+      "description": "Use 1 inch margins on all sides.",
+      "sourceRef": "MLA 9th §1.2",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pageSetup",
+        "margins": {
+          "top": "1 in",
+          "bottom": "1 in",
+          "left": "1 in",
+          "right": "1 in"
+        }
+      }
+    },
+    {
+      "id": "mla.9th.layout.body_paragraph",
+      "domain": "layout",
+      "title": "MLA double spacing and first-line indent",
+      "description": "Double-space prose and indent the first line of each paragraph 0.5 in.",
+      "sourceRef": "MLA 9th §1.2",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": {
+        "zones": ["body"],
+        "excludeZones": ["heading", "title", "worksCited", "blockQuote", "header", "footer", "tableHeader", "tableCell"]
+      },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "lineSpacing": { "multiple": 2.0 },
+        "indentFirstLine": { "exact": "0.5 in" }
+      }
+    },
+    {
+      "id": "mla.9th.layout.body_font_size",
+      "domain": "layout",
+      "title": "MLA 12 pt readable font",
+      "description": "Use 12 pt readable font size across the paper body.",
+      "sourceRef": "MLA 9th §1.2",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": { "zones": ["body"] },
+      "matcher": {
+        "kind": "zoneTypography",
+        "fontSizePt": { "exact": 12.0 },
+        "allowInlineEmphasis": true
+      }
+    },
+    {
+      "id": "mla.9th.layout.block_quote",
+      "domain": "layout",
+      "title": "MLA block quote (> 4 lines)",
+      "description": "Indent long quotations 0.5 in without surrounding quotation marks.",
+      "sourceRef": "MLA 9th §6.37",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": { "zones": ["blockQuote"] },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "indentLeft": { "exact": "0.5 in" },
+        "forbidOuterQuotes": true
+      }
+    },
+    {
+      "id": "mla.9th.layout.works_cited_hanging",
+      "domain": "layout",
+      "title": "MLA Works Cited hanging indent",
+      "description": "Use a 0.5 in hanging indent on Works Cited entries.",
+      "sourceRef": "MLA 9th §1.6",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": { "zones": ["worksCited"] },
+      "matcher": {
+        "kind": "paragraphFormat",
+        "indentHanging": { "exact": "0.5 in" }
+      }
+    },
+    {
+      "id": "mla.9th.typography.et_al_italic",
+      "domain": "typography",
+      "title": "Italicize et al.",
+      "description": "Format 'et al.' consistently in italics.",
+      "sourceRef": "MLA 9th",
+      "severity": "suggestion",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "runFormat",
+        "pattern": "\\bet\\s+al\\.",
+        "isRegex": true,
+        "requireItalic": true
+      }
+    },
+    {
+      "id": "mla.9th.structure.citation_crossref",
+      "domain": "structure",
+      "title": "Citations match Works Cited",
+      "description": "Verify cited authors correspond to Works Cited entries.",
+      "sourceRef": "MLA 9th §6",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "crossReference",
+        "mode": "citationToBibliography",
+        "bibliographyZone": "worksCited",
+        "citationRegex": "\\(([A-Za-z]+)\\s+\\d+\\)",
+        "entryKeyRegex": "^([A-Za-z]+),"
+      }
+    }
+  ]
+}

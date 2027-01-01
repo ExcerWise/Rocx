@@ -326,6 +326,7 @@ pub struct ContextMenuComplianceDiagnostic {
     pub paragraph_id: u64,
     pub utf16_start: u32,
     pub utf16_end: u32,
+    pub pack_id: String,
     pub rule_id: String,
     pub rule_title: String,
     pub domain: rocx_contracts::ComplianceDomain,
@@ -337,6 +338,7 @@ pub struct ContextMenuComplianceDiagnostic {
     pub context_before: String,
     pub context_after: String,
     pub suggestions: Vec<String>,
+    pub fix_action: Option<rocx_contracts::ComplianceFixAction>,
 }
 
 /// Context-menu availability snapshot captured on right-click.

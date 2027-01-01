@@ -541,6 +541,7 @@ pub(super) fn parse_context_menu_compliance_diagnostic(
         paragraph_id,
         utf16_start,
         utf16_end,
+        pack_id: meta.pack_id,
         rule_id,
         rule_title: meta.rule_title,
         domain: meta.domain,
@@ -552,6 +553,7 @@ pub(super) fn parse_context_menu_compliance_diagnostic(
         context_before,
         context_after,
         suggestions,
+        fix_action: meta.fix_action,
     })
 }
 

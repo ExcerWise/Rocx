@@ -796,20 +796,47 @@ private data class ComplianceFindingUi(
     val start: Int,
     val end: Int,
     val ruleId: String,
+    val ruleTitle: String,
     val message: String,
     val replacement: String?,
     val expectedText: String?,
     val occurrenceHash: Long,
+    val fixActionJson: String?,
+    val isNonTextFix: Boolean,
 )
 
+private data class CompliancePackUi(
+    val id: String,
+    val name: String,
+    val language: String,
+    val enabled: Boolean,
+    val enabledByDefault: Boolean,
+    val locked: Boolean,
+    val ruleCount: Int,
+)
+
+private data class ComplianceConfigUi(
+    val checkWriting: Boolean = true,
+    val checkOrthography: Boolean = true,
+    val checkTypography: Boolean = true,
+    val checkLayout: Boolean = true,
+    val checkStructure: Boolean = true,
+    val enabledPacks: Set<String> = emptySet(),
+    val disabledPacks: Set<String> = emptySet(),
+    val packs: List<CompliancePackUi> = emptyList(),
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ComplianceCheckDialog(
     dispatchCommand: CommandDispatcher,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    var activeTab by remember { mutableStateOf("overview") }
     var domain by remember { mutableStateOf("all") }
     var findings by remember { mutableStateOf<List<ComplianceFindingUi>>(emptyList()) }
+    var configUi by remember { mutableStateOf(ComplianceConfigUi()) }
     var status by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
 
@@ -827,85 +854,255 @@ private fun ComplianceCheckDialog(
         }
     }
 
-    LaunchedEffect(domain) { runAudit() }
+    fun loadConfig() {
+        scope.launch {
+            dispatchCommand("proof.getComplianceConfig", "{}").onSuccess { raw ->
+                configUi = parseCompliancePacksAndConfig(raw)
+            }.onFailure { err ->
+                isError = true
+                status = err.message
+            }
+        }
+    }
+
+    fun saveConfig(next: ComplianceConfigUi) {
+        scope.launch {
+            val payload = JsonPayloadBuilder.obj(
+                "checkWriting" to next.checkWriting,
+                "checkOrthography" to next.checkOrthography,
+                "checkTypography" to next.checkTypography,
+                "checkLayout" to next.checkLayout,
+                "checkStructure" to next.checkStructure,
+                "enabledPacks" to next.enabledPacks.toList(),
+                "disabledPacks" to next.disabledPacks.toList(),
+            )
+            dispatchCommand("proof.setComplianceConfig", payload).onSuccess {
+                configUi = next
+                isError = false
+                status = "Compliance settings updated."
+                loadConfig()
+            }.onFailure { err ->
+                isError = true
+                status = err.message
+            }
+        }
+    }
+
+    LaunchedEffect(domain, activeTab) {
+        if (activeTab == "overview") runAudit() else loadConfig()
+    }
 
     TabletDialogFrame(
         title = "Style & Compliance Check",
-        subtitle = "Writing, orthography, and typography audit",
+        subtitle = "Writing, orthography, typography, layout, and structure audit",
         onDismiss = onDismiss,
-        confirmLabel = "Re-scan",
+        confirmLabel = if (activeTab == "overview") "Re-scan" else "Refresh",
         dismissLabel = "Close",
         statusMessage = status,
         isErrorStatus = isError,
-        onConfirm = { runAudit() },
+        onConfirm = { if (activeTab == "overview") runAudit() else loadConfig() },
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("all" to "All", "writing" to "Writing", "orthography" to "Orthography", "typography" to "Typography")
-                .forEach { (id, lbl) ->
+            DialogChipButton("Overview", activeTab == "overview", { activeTab = "overview" })
+            DialogChipButton("Settings", activeTab == "settings", { activeTab = "settings" })
+        }
+
+        if (activeTab == "overview") {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    "all" to "All",
+                    "writing" to "Writing",
+                    "orthography" to "Orthography",
+                    "typography" to "Typography",
+                    "layout" to "Layout",
+                    "structure" to "Structure",
+                ).forEach { (id, lbl) ->
                     DialogChipButton(lbl, domain == id, { domain = id })
                 }
-        }
-        StationaryBorderedLazyList(
-            height = 230.dp,
-            emptyText = "Document passed all enabled compliance rules.",
-            isEmpty = findings.isEmpty(),
-        ) {
-            items(findings, key = { "${it.paragraphId}:${it.start}:${it.ruleId}:${it.occurrenceHash}" }) { item ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = item.ruleId,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = 20.sp,
-                        ),
-                    )
-                    Text(
-                        text = item.message,
-                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!item.replacement.isNullOrEmpty() && item.expectedText != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        val fixPayload = JsonPayloadBuilder.obj(
-                                            "paragraphId" to item.paragraphId,
-                                            "start" to item.start,
-                                            "end" to item.end,
-                                            "replacement" to item.replacement,
-                                            "expectedText" to item.expectedText,
-                                        )
-                                        dispatchCommand("proof.applyComplianceFix", fixPayload).onSuccess {
-                                            runAudit()
+            }
+            StationaryBorderedLazyList(
+                height = 230.dp,
+                emptyText = "Document passed all enabled compliance rules.",
+                isEmpty = findings.isEmpty(),
+            ) {
+                items(findings, key = { "${it.paragraphId}:${it.start}:${it.ruleId}:${it.occurrenceHash}" }) { item ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = item.ruleTitle,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 20.sp,
+                            ),
+                        )
+                        Text(
+                            text = item.message,
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (item.isNonTextFix && item.fixActionJson != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val fixPayload = JsonPayloadBuilder.obj(
+                                                "paragraphId" to item.paragraphId,
+                                                "start" to item.start,
+                                                "end" to item.end,
+                                                "fixAction" to JsonPayloadBuilder.rawJson(item.fixActionJson),
+                                                "expectedText" to item.expectedText,
+                                            )
+                                            dispatchCommand("proof.applyComplianceFix", fixPayload).onSuccess {
+                                                runAudit()
+                                            }.onFailure { err ->
+                                                isError = true
+                                                status = err.message
+                                            }
                                         }
-                                    }
-                                },
-                                modifier = Modifier.heightIn(min = 36.dp),
-                            ) {
-                                Text("Fix -> ${item.replacement}", fontSize = 13.sp, lineHeight = 20.sp)
-                            }
-                        }
-                        ActionTextButton("Ignore", onClick = {
-                            scope.launch {
-                                val ignorePayload = JsonPayloadBuilder.obj(
-                                    "paragraphId" to item.paragraphId,
-                                    "ruleId" to item.ruleId,
-                                    "occurrenceHash" to item.occurrenceHash,
-                                )
-                                dispatchCommand("proof.ignoreComplianceOccurrence", ignorePayload).onSuccess {
-                                    runAudit()
+                                    },
+                                    modifier = Modifier.heightIn(min = 36.dp),
+                                ) {
+                                    Text("Apply Fix", fontSize = 13.sp, lineHeight = 20.sp)
+                                }
+                            } else if (!item.replacement.isNullOrEmpty() && item.expectedText != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val fixPayload = JsonPayloadBuilder.obj(
+                                                "paragraphId" to item.paragraphId,
+                                                "start" to item.start,
+                                                "end" to item.end,
+                                                "replacement" to item.replacement,
+                                                "expectedText" to item.expectedText,
+                                            )
+                                            dispatchCommand("proof.applyComplianceFix", fixPayload).onSuccess {
+                                                runAudit()
+                                            }.onFailure { err ->
+                                                isError = true
+                                                status = err.message
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 36.dp),
+                                ) {
+                                    Text("Fix -> ${item.replacement}", fontSize = 13.sp, lineHeight = 20.sp)
                                 }
                             }
-                        })
+                            ActionTextButton("Ignore", onClick = {
+                                scope.launch {
+                                    val ignorePayload = JsonPayloadBuilder.obj(
+                                        "paragraphId" to item.paragraphId,
+                                        "ruleId" to item.ruleId,
+                                        "occurrenceHash" to item.occurrenceHash,
+                                    )
+                                    dispatchCommand("proof.ignoreComplianceOccurrence", ignorePayload).onSuccess {
+                                        runAudit()
+                                    }
+                                }
+                            })
+                        }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            }
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = configUi.checkWriting,
+                        onCheckedChange = { saveConfig(configUi.copy(checkWriting = it)) },
+                    )
+                    DialogRowLabel("Writing")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = configUi.checkOrthography,
+                        onCheckedChange = { saveConfig(configUi.copy(checkOrthography = it)) },
+                    )
+                    DialogRowLabel("Orthography")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = configUi.checkTypography,
+                        onCheckedChange = { saveConfig(configUi.copy(checkTypography = it)) },
+                    )
+                    DialogRowLabel("Typography")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = configUi.checkLayout,
+                        onCheckedChange = { saveConfig(configUi.copy(checkLayout = it)) },
+                    )
+                    DialogRowLabel("Layout")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = configUi.checkStructure,
+                        onCheckedChange = { saveConfig(configUi.copy(checkStructure = it)) },
+                    )
+                    DialogRowLabel("Structure")
+                }
+            }
+            StationaryBorderedLazyList(
+                height = 200.dp,
+                emptyText = "No compliance rule packs available.",
+                isEmpty = configUi.packs.isEmpty(),
+            ) {
+                items(configUi.packs, key = { it.id }) { pack ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = pack.locked || pack.enabled,
+                            enabled = !pack.locked,
+                            onCheckedChange = { checked ->
+                                if (!pack.locked) {
+                                    val nextEnabled = configUi.enabledPacks.toMutableSet().apply { remove(pack.id) }
+                                    val nextDisabled = configUi.disabledPacks.toMutableSet().apply { remove(pack.id) }
+                                    if (checked != pack.enabledByDefault) {
+                                        if (checked) nextEnabled.add(pack.id) else nextDisabled.add(pack.id)
+                                    }
+                                    saveConfig(
+                                        configUi.copy(
+                                            enabledPacks = nextEnabled,
+                                            disabledPacks = nextDisabled,
+                                        ),
+                                    )
+                                }
+                            },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            val title = pack.name.ifBlank { pack.id }
+                            val badge = if (pack.locked) " [Locked]" else ""
+                            Text(
+                                text = "$title$badge",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = 20.sp,
+                                ),
+                            )
+                            Text(
+                                text = "${pack.language} · ${pack.ruleCount} rules",
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                }
             }
         }
     }
@@ -2074,21 +2271,74 @@ private fun parseComplianceFindings(raw: String): List<ComplianceFindingUi> = ru
             val o = arr.optJSONObject(i) ?: continue
             val pid = o.optLong("paragraphId", -1L)
             if (pid < 0L) continue
+            val ruleId = o.optString("ruleId", "rule")
+            val fixObj = o.optJSONObject("fixAction")
+            val fixKind = fixObj?.optString("kind", "").orEmpty()
+            val firstSuggestion = o.optJSONArray("suggestions")?.optString(0)?.ifEmpty { null }
             add(
                 ComplianceFindingUi(
                     paragraphId = pid,
-                    start = o.optInt("start", 0),
-                    end = o.optInt("end", 0),
-                    ruleId = o.optString("ruleId", "rule"),
+                    start = o.optInt("utf16Start", o.optInt("start", 0)),
+                    end = o.optInt("utf16End", o.optInt("end", 0)),
+                    ruleId = ruleId,
+                    ruleTitle = o.optString("ruleTitle", ruleId).ifBlank { ruleId },
                     message = o.optString("message", ""),
-                    replacement = o.optString("replacement", "").ifEmpty { null },
-                    expectedText = o.optString("expectedText", "").ifEmpty { null },
+                    replacement = firstSuggestion ?: o.optString("replacement", "").ifEmpty { null },
+                    expectedText = o.optString("currentText", o.optString("expectedText", "")).ifEmpty { null },
                     occurrenceHash = o.optLong("occurrenceHash", 0L),
+                    fixActionJson = fixObj?.toString(),
+                    isNonTextFix = fixObj != null && fixKind != "replaceText",
                 ),
             )
         }
     }
 }.getOrDefault(emptyList())
+
+private fun parseCompliancePacksAndConfig(raw: String): ComplianceConfigUi = runCatching {
+    val root = JSONObject(raw)
+    val data = root.optJSONObject("data") ?: root
+    val cfg = data.optJSONObject("config") ?: JSONObject()
+    fun readSet(key: String): Set<String> {
+        val arr = cfg.optJSONArray(key) ?: return emptySet()
+        return buildSet {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) add(s)
+            }
+        }
+    }
+    val packsArr = data.optJSONArray("packs")
+    val packs = buildList {
+        if (packsArr != null) {
+            for (i in 0 until packsArr.length()) {
+                val p = packsArr.optJSONObject(i) ?: continue
+                val id = p.optString("id", "")
+                if (id.isBlank()) continue
+                add(
+                    CompliancePackUi(
+                        id = id,
+                        name = p.optString("name", id),
+                        language = p.optString("language", "*"),
+                        enabled = p.optBoolean("enabled", p.optBoolean("enabledByDefault", true)),
+                        enabledByDefault = p.optBoolean("enabledByDefault", true),
+                        locked = p.optBoolean("locked", false),
+                        ruleCount = p.optInt("ruleCount", 0),
+                    ),
+                )
+            }
+        }
+    }
+    ComplianceConfigUi(
+        checkWriting = cfg.optBoolean("checkWriting", true),
+        checkOrthography = cfg.optBoolean("checkOrthography", true),
+        checkTypography = cfg.optBoolean("checkTypography", true),
+        checkLayout = cfg.optBoolean("checkLayout", true),
+        checkStructure = cfg.optBoolean("checkStructure", true),
+        enabledPacks = readSet("enabledPacks"),
+        disabledPacks = readSet("disabledPacks"),
+        packs = packs,
+    )
+}.getOrDefault(ComplianceConfigUi())
 
 private fun parseSubDocuments(raw: String): List<SubDocumentUi> = runCatching {
     val root = JSONObject(raw)

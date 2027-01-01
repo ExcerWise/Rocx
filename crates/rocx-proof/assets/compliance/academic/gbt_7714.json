@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 2,
+  "id": "gbt.7714",
+  "name": "GB/T 7714-2015 Academic",
+  "description": "Chinese national bibliographic reference and academic thesis baseline (GB/T 7714-2015).",
+  "language": "zh-CN",
+  "mode": "additive",
+  "enabledByDefault": false,
+  "version": "1.0.0",
+  "sources": [
+    "GB/T 7714-2015 (信息与文献 参考文献著录规则)"
+  ],
+  "zones": {
+    "abstract": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^摘要\\s*$",
+      "endParagraphRegex": "^关键词[：:]"
+    },
+    "keywords": {
+      "kind": "paragraphPredicate",
+      "textRegex": "^关键词[：:]"
+    },
+    "references": {
+      "kind": "sectionByHeading",
+      "headingRegex": "^参考文献\\s*$"
+    }
+  },
+  "rules": [
+    {
+      "id": "gbt.7714.layout.page_a4",
+      "domain": "layout",
+      "title": "A4 paper size",
+      "description": "Use ISO A4 paper dimensions.",
+      "sourceRef": "GB/T 7714-2015",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "pageSetup",
+        "paper": "A4"
+      }
+    },
+    {
+      "id": "gbt.7714.typography.superscript_citations",
+      "domain": "typography",
+      "title": "Superscript numeric citations",
+      "description": "Format numeric citation markers such as [1] in superscript.",
+      "sourceRef": "GB/T 7714-2015 §10.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "scope": { "excludeZones": ["references"] },
+      "matcher": {
+        "kind": "runFormat",
+        "pattern": "\\[\\d+(?:[-–,]\\d+)*\\]",
+        "isRegex": true,
+        "requireSuperscript": true
+      }
+    },
+    {
+      "id": "gbt.7714.structure.abstract_metrics",
+      "domain": "structure",
+      "title": "Abstract followed by keywords",
+      "description": "Ensure the abstract section is followed by a 关键词 line.",
+      "sourceRef": "Chinese Academic Standard",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "zoneMetrics",
+        "zone": "abstract",
+        "maxParagraphs": 1,
+        "requireFollowedByZone": "keywords"
+      }
+    },
+    {
+      "id": "gbt.7714.structure.citation_crossref",
+      "domain": "structure",
+      "title": "Sequential numeric citations match 参考文献",
+      "description": "Verify cited bracketed numbers match entries in 参考文献.",
+      "sourceRef": "GB/T 7714-2015 §10.1",
+      "severity": "warning",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "crossReference",
+        "mode": "citationToBibliography",
+        "bibliographyZone": "references",
+        "citationRegex": "\\[(\\d+)\\]",
+        "entryKeyRegex": "^\\[(\\d+)\\]"
+      }
+    }
+  ]
+}

@@ -19,9 +19,7 @@ use rocx_fonts::{
     resolve_char_run_orientation, uax50_vertical_orientation,
 };
 use rocx_fonts::{Script, char_script};
-use rocx_proof::{
-    HyphenationWordOptions, HyphenatorRegistry, LanguageTag, ProofEngine, ProofRunInput, ProofSpan,
-};
+use rocx_proof::{HyphenationWordOptions, HyphenatorRegistry, LanguageTag, ProofEngine, ProofSpan};
 use rocx_store::{
     BibliographyStore, DocumentProtectionEdit, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage,
     XmlNamespace, read_bibliography_from_package, read_document_protection,

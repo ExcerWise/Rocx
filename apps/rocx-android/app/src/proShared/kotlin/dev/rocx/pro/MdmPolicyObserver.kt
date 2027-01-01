@@ -73,6 +73,7 @@ class MdmPolicyObserver internal constructor(
             bundle = bundle,
             forceAirgapped = forceAirgapped,
             resolveTemplateUri = { rawUri -> stageTemplateIfContentUri(ctx, rawUri) },
+            resolveCompliancePackUri = { rawUri -> stageCompliancePackIfContentUri(ctx, rawUri) },
         )
         latestPolicy = parsed
         return parsed
@@ -165,7 +166,47 @@ class MdmPolicyObserver internal constructor(
         }.getOrNull()
     }
 
+    private fun stageCompliancePackIfContentUri(ctx: Context, rawUri: String): String? {
+        if (!rawUri.startsWith("content://", ignoreCase = true)) {
+            return rawUri
+        }
+        return runCatching {
+            val uri = Uri.parse(rawUri)
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(rawUri.toByteArray(Charsets.UTF_8))
+            val prefix = digest.take(8).joinToString("") { "%02x".format(it) }
+            val managedDir = File(ctx.filesDir, "managed/compliance").apply { mkdirs() }
+            val tempFile = File(managedDir, "mdm_$prefix.json.tmp")
+            val destFile = File(managedDir, "mdm_$prefix.json")
+            ctx.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    val buffer = ByteArray(8192)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        require(total <= MAX_COMPLIANCE_PACK_BYTES) {
+                            "Managed compliance pack exceeds $MAX_COMPLIANCE_PACK_BYTES bytes"
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+            } ?: return@runCatching null
+
+            if (destFile.exists()) {
+                destFile.delete()
+            }
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+            destFile.absolutePath
+        }.getOrNull()
+    }
+
     companion object {
         private const val MAX_TEMPLATE_BYTES = 32L * 1024L * 1024L
+        private const val MAX_COMPLIANCE_PACK_BYTES = 1L * 1024L * 1024L
     }
 }
