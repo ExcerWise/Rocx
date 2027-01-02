@@ -2,6 +2,10 @@
 
 Rocx checks writing, spelling style, typography, page layout, and document structure right on your device using plain JSON rule-pack files (version 1 or 2). You do not need to write code: you can tweak an existing language pack, enforce your organization's brand fonts and margins, or create academic guidelines tailored to your school or publisher.
 
+![Compliance Rule Pack Transformation Demo](assets/compliance-demo.gif)
+
+*Enabling a custom brand rule pack, reviewing findings, applying a single rule, and running **Correct All Safe** to transform an unformatted draft into a brand-styled document.*
+
 - **JSON Schema (editor autocomplete & checks):** [`docs/schemas/compliance-pack.schema.json`](schemas/compliance-pack.schema.json) (also published at `https://rocx.dev/schemas/compliance-pack-v2.schema.json`)
 - **Starter examples:** [`company-brand-style.json`](examples/company-brand-style.json) and [`abnt-university-override.json`](examples/abnt-university-override.json)
 - **Safety limits:** [`docs/document-limits.md`](document-limits.md)
